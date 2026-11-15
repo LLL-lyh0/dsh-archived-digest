@@ -249,7 +249,7 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:58902/api/dsh-archived
 
 ```bash
 node scripts/selftest.mjs      # 解码 / 提炼 / 清理 / JSON 修复 / 截断收缩，22 项
-node scripts/hosttest.mjs      # 假 ctx 挂载整个 Host（含治理层），49 项
+node scripts/hosttest.mjs      # 假 ctx 挂载整个 Host（含治理层、整理开关），53 项
 node scripts/clienttest.mjs    # 迷你 React 渲染面板（含 6 个 tab），91 项
 node scripts/memorytest.mjs    # 事实合并 / 时效 / 主题 / 检索 / 权威加权，22 项
 node scripts/livetest.mjs      # 实时会话范围 / 静默窗口 / 清理不变式，21 项
@@ -269,7 +269,7 @@ node scripts/clustermetric.mjs # 在真实 facts.json 上打出聚类分布（�
 
 全部离线跑，不发网络请求，不碰真实 store。测试里临时改了 `DSH_HOME` 或 `DSH_ARCHIVED_DIGEST_SKILLS`，所以不会往你真实的 `~/.dsh/skills` 里丢假技能。
 
-记忆层的关键性质都配了**反向验证**——把实现改回错误的写法，对应用例必须变红。已验证的有：改回粗粒度分词会让三条用例红（同义复述被判为新事实）；让 `validUntil` 不落盘会让三条红；去掉检索相关性闸门会让「不相关查询返回 0 条」变红（它返回了全部 3 条）；去掉静默窗口会让「正在进行的会话不该被提炼」变红；去掉归档排除会让「实时清单不得包含归档会话」变红（它多吐了一条）；把流分片里的 `reasoning-delta` 改回写进 text 槽位会让 5 条红，忽略 `finish.reason` 会让 3 条红；让主题聚类的 `subject()` 无视显式主题名，会让「同一主题、毫无共同用词的两条事实必须聚到一起」变红（它裂成了 2 个主题）；把「截断后缩小输入」的循环停掉，会让「截断的提炼要缩小转录而不是只加预算」变红（它报 `MAX_TOKENS` 而不是成功）；把面板「一键整理」的确认框去掉，会让「整理必须先问过」变红；把记忆中心的分段开关删掉一个视图，会让「记忆中心提供三个视图」变红（`incrementaltest` 里另有 8 个 mutation 覆盖水位线与阈值）。
+记忆层的关键性质都配了**反向验证**——把实现改回错误的写法，对应用例必须变红。已验证的有：改回粗粒度分词会让三条用例红（同义复述被判为新事实）；让 `validUntil` 不落盘会让三条红；去掉检索相关性闸门会让「不相关查询返回 0 条」变红（它返回了全部 3 条）；去掉静默窗口会让「正在进行的会话不该被提炼」变红；去掉归档排除会让「实时清单不得包含归档会话」变红（它多吐了一条）；把流分片里的 `reasoning-delta` 改回写进 text 槽位会让 5 条红，忽略 `finish.reason` 会让 3 条红；让主题聚类的 `subject()` 无视显式主题名，会让「同一主题、毫无共同用词的两条事实必须聚到一起」变红（它裂成了 2 个主题）；把「截断后缩小输入」的循环停掉，会让「截断的提炼要缩小转录而不是只加预算」变红（它报 `MAX_TOKENS` 而不是成功）；把面板「一键整理」的确认框去掉，会让「整理必须先问过」变红；把记忆中心的分段开关删掉一个视图，会让「记忆中心提供三个视图」变红；把 `/organize` 路由的 `mergeSkills` 默认改回硬编码的 `true`，会让「不勾选就不该合并技能」变红（2 → 1），反过来固定成 `false` 会让「勾选了就必须真的合并」变红（`incrementaltest` 里另有 8 个 mutation 覆盖水位线与阈值）。
 
 治理层同样做过反向验证。`rulestest.mjs` 的两条判据都是写完之后**先失败才补对的**：`rulesForContext` 原本只按裁决过滤、忘了滤掉 `status: 'disabled'`，于是「已停用的规则不得进上下文」一开始就是红的，修好才转绿——把 `const live = rules.filter(...)` 改回 `const live = rules` 该用例立刻复红。另一条更隐蔽：`applyAdjudication` 原本在 `prefer_a` / `prefer_b` 分支里**只记录赢家、不排除输家**，结果裁决等于没裁；因为两个分支对称，只测一边会让另一边漏网——现在四条裁决（A / B / 都保留 / 都暂停）各有一条断言，把 `prefer_a` 分支里的 `excluded.add(conflict.b)` 删掉会精确地让「prefer_a drops the loser」变红。
 

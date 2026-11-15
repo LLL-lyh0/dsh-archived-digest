@@ -8,6 +8,7 @@
  * restart.
  */
 import { apply } from '../index.js';
+import { writeSkill } from '../lib/memory-store.js';
 import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -284,6 +285,46 @@ try {
 
   const unknownAction = await call('POST', '/api/dsh-archived-digest/rules', { action: 'nonsense' }, { 'x-dsh-archived-digest': '1' });
   check('an unknown rules action is refused', unknownAction.json?.ok === false, String(unknownAction.json?.error));
+
+  // ── tidy-up: the risky step must stay opt-in ──────────────────────────────
+  // `/organize` is an alias for `compact`, but only the route has a `mergeSkills`
+  // default to get wrong. Merging the skill catalogue cannot be undone from the
+  // panel, so a bare POST must not do it — this assertion exists because the
+  // default was once hard-coded to true, silently overriding the checkbox.
+  //
+  // Seed two skills with identical text but different slugs, otherwise the
+  // catalogue is empty and "was anything merged?" is unanswerable.
+  const twinSkill = {
+    title: 'Zstd frame walker',
+    description: 'Walk the frames of a zstd session log without decoding them all.',
+    whenToUse: 'The log is large and only the tail matters.',
+    steps: ['Read the magic bytes', 'Skip the frame header', 'Stop at the tail frame'],
+    pitfalls: ['Assuming one frame per file'],
+    verification: ['The decoded event count matches the log index'],
+  };
+  await writeSkill(storeRoot, { ...twinSkill, slug: 'zstd-frame-walker-a' });
+  await writeSkill(storeRoot, { ...twinSkill, slug: 'zstd-frame-walker-b' });
+  const seeded = await call('GET', '/api/dsh-archived-digest/skills');
+  check('the fixture has two mergeable skills', (seeded.json?.skills ?? []).length === 2,
+    `${seeded.json?.skills?.length} entries`);
+
+  const tidyBare = await call('POST', '/api/dsh-archived-digest/organize', {}, { 'x-dsh-archived-digest': '1' });
+  check('a bare tidy-up call does not merge skills',
+    tidyBare.status === 200 && tidyBare.json?.ok === true, tidyBare.json?.error ?? `status ${tidyBare.status}`);
+  if (tidyBare.json?.ok) {
+    // `compact` reports the skill count before and after; equal numbers prove
+    // nothing was folded away without being asked.
+    const before = tidyBare.json?.before?.skills?.skills;
+    const after = tidyBare.json?.after?.skills?.skills;
+    check('a bare tidy-up leaves the skill catalogue alone',
+      before === 2 && after === 2, `${before} → ${after}`);
+  }
+
+  // The opposite direction: asking for it must actually merge, or the flag is
+  // just as broken as a hard-coded default.
+  const tidyMerge = await call('POST', '/api/dsh-archived-digest/organize', { mergeSkills: true }, { 'x-dsh-archived-digest': '1' });
+  check('an explicit tidy-up merges the duplicate skills',
+    tidyMerge.json?.after?.skills?.skills === 1, `${tidyMerge.json?.before?.skills?.skills} → ${tidyMerge.json?.after?.skills?.skills}`);
 
   const failed = results.filter((entry) => !entry.ok);
   console.log(`\n${failed.length === 0 ? 'all' : failed.length + ' of'} ${results.length} checks passed`);

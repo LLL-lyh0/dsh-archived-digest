@@ -940,8 +940,11 @@ function buildOps(ctx, storeRootRef) {
     const afterContent = await contentStats(root);
     return {
       ok: true,
-      before: { facts: before.facts, memories: before.memories },
-      after: { facts: after.facts, memories: after.memories },
+      // `skills` travels with the before/after pair because merging the catalogue
+      // is the one tidy-up step the panel has to be able to show the cost of: a
+      // merged skill is gone from every future turn's prompt.
+      before: { facts: before.facts, memories: before.memories, skills: before.skills },
+      after: { facts: after.facts, memories: after.memories, skills: after.skills },
       retiredFacts: retired,
       content: { before: beforeContent.bytes, after: afterContent.bytes, sessions: afterContent.sessions },
     };
@@ -1627,7 +1630,15 @@ function routeHandler(ops) {
           sendJson(res, 200, await ops.space(body ?? {}));
           return;
         case '/organize':
-          sendJson(res, 200, await ops.compact({ mergeSkills: true, purgeTrash: false, pruneStale: true, retentionDays: Number(body?.retentionDays) > 0 ? Number(body.retentionDays) : 0 }));
+          // Merging duplicate skills is the riskiest step and cannot be undone from
+          // the panel, so it stays opt-in: only an explicit `true` enables it. A bare
+          // POST to this route therefore tidies without rewriting the skill catalogue.
+          sendJson(res, 200, await ops.compact({
+            mergeSkills: body?.mergeSkills === true,
+            purgeTrash: body?.purgeTrash === true,
+            pruneStale: true,
+            retentionDays: Number(body?.retentionDays) > 0 ? Number(body.retentionDays) : 0,
+          }));
           return;
         case '/archive/idle':
           sendJson(res, 200, await ops.archiveIdle(body ?? {}));
@@ -1782,7 +1793,9 @@ function registerTools(ctx, ops) {
           });
         case 'organize':
           return ops.compact({
-            mergeSkills: args?.mergeSkills !== false,
+            // Skill merging stays opt-in here too, so an agent call cannot rewrite the
+            // skill catalogue by accident.
+            mergeSkills: args?.mergeSkills === true,
             purgeTrash: args?.purgeTrash === true,
             retentionDays: Number(args?.retentionDays) > 0 ? Number(args.retentionDays) : 0,
           });
