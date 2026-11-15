@@ -44,13 +44,14 @@ window.__ModuleLoader__.load({
       facts: 'api/dsh-archived-digest/facts',
       topics: 'api/dsh-archived-digest/topics',
       recall: 'api/dsh-archived-digest/recall',
-      consolidate: 'api/dsh-archived-digest/consolidate',
-      exportMemory: 'api/dsh-archived-digest/export',
       forgetFact: 'api/dsh-archived-digest/fact/forget',
       live: 'api/dsh-archived-digest/live',
       liveDigest: 'api/dsh-archived-digest/live/digest',
-      selfCheck: 'api/dsh-archived-digest/selfcheck',
-      health: 'api/dsh-archived-digest/health',
+      rules: 'api/dsh-archived-digest/rules',
+      space: 'api/dsh-archived-digest/space',
+      organize: 'api/dsh-archived-digest/organize',
+      archiveIdle: 'api/dsh-archived-digest/archive/idle',
+      archive: 'api/dsh-archived-digest/archive',
     };
     /** Mutating fetches must carry this (server-side CSRF fence). */
     const MARKER = { 'x-dsh-archived-digest': '1' };
@@ -58,23 +59,56 @@ window.__ModuleLoader__.load({
     // ── copy ───────────────────────────────────────────────────────────────
     const COPY = {
       zh: {
-        entry: '归档会话提炼',
-        title: '归档会话提炼',
-        subtitle: '把已归档的会话压缩成一条记忆 + 可复用技能，统一存放在一个目录里，再回收日志占用的空间。',
+        entry: '工作记忆',
+        title: '工作记忆',
+        subtitle: '长期保留每个会话的完整原文，并把结论提炼成记忆、事实台账与可复用技能；支持从粗到细的多级检索。',
         loading: '加载中…',
         reload: '刷新',
-        tabOverview: '概览',
-        tabSessions: '归档会话',
+        tabOverview: '总览',
+        tabSessions: '会话',
         tabMemories: '记忆',
+        tabMemory: '记忆中心',
+        tabMaintain: '维护',
         tabTopics: '主题记忆',
         tabFacts: '事实',
         tabSkills: '技能',
         tabLive: '进行中',
-        tabSelfCheck: '自检',
+        tabRules: '规则',
+        rulesHint: '规则约束上下文：硬约束（必须 / 禁止）永远注入，不会被预算裁掉；规则生效不等于授权执行。',
+        rulesEmpty: '还没有规则。规则由提炼产生，或通过 working_memory 工具的 rules 动作添加。',
+        ruleReload: '刷新',
+        ruleWorking: '处理中…',
+        ruleDone: '规则已更新',
+        ruleStatActive: '生效中',
+        ruleStatCandidate: '待确认',
+        ruleStatConflicts: '冲突',
+        ruleConflictTitle: '规则冲突',
+        ruleConflictOpen: '未裁决',
+        ruleConflictDecided: '已裁决',
+        ruleSideA: 'A',
+        ruleSideB: 'B',
+        ruleConflictNote: '裁决不删除规则，双方与版本都会保留；它只决定本次上下文带入哪一条。',
+        ruleApprove: '确认生效',
+        ruleWithdraw: '停用',
+        ruleTypePreference: '偏好',
+        ruleTypeBoundary: '边界',
+        ruleTypeWorkflow: '流程',
+        ruleTypePrinciple: '原则',
+        ruleStatusActive: '生效',
+        ruleStatusCandidate: '待确认',
+        ruleStatusDisabled: '已停用',
+        ruleStrengthMust: '必须',
+        ruleStrengthMustNot: '禁止',
+        ruleStrengthPrefer: '优先',
+        ruleStrengthSuggest: '建议',
+        ruleResolveA: '采用 A',
+        ruleResolveB: '采用 B',
+        ruleResolveBoth: '都保留',
+        ruleResolveNone: '都暂停',
         tabSettings: '设置',
         // overview
-        statArchived: '归档会话',
-        statLogs: '归档日志占用',
+        statArchived: '会话',
+        statLogs: '原文归档占用',
         statDigested: '已提炼',
         statPending: '待提炼',
         statFreed: '已回收',
@@ -89,17 +123,10 @@ window.__ModuleLoader__.load({
         autoOffHint: '关闭后不会有任何后台任务，只能手动勾选会话提炼。',
         progress: '进行中',
         // memory layer
-        statTopics: '主题',
         statFacts: '事实',
-        factsHint: '每条事实带强度（越新、被越多会话印证越高）与来源会话；被新结论取代的旧事实保留在「已失效」里。',
         topicsEmpty: '还没有主题。先提炼几个会话，再点「重新整合」。',
         factsEmpty: '还没有事实。',
-        consolidate: '重新整合',
-        consolidating: '整合中…',
-        consolidated: '整合完成',
-        exportMemory: '导出到记忆后端',
-        exporting: '导出中…',
-        recallTitle: '检索记忆',
+          recallTitle: '检索记忆',
         recallPlaceholder: '问点什么，例如「zstd 日志怎么解」',
         recallRun: '检索',
         recallEmpty: '没有匹配的事实。',
@@ -109,28 +136,18 @@ window.__ModuleLoader__.load({
         showInvalidated: '显示已失效',
         hideInvalidated: '收起已失效',
         strength: '强度',
-        fromSessions: '来源',
         forgerFact: '忘记',
         confirmForgetFact: '确定删除这条事实？删除后不会保留历史。',
-        backendsNone: '没有检测到记忆插件，本地存储就是唯一落盘处。',
-        backendsTitle: '记忆后端',
         topicFacts: '条事实',
         setExtractFacts: '提炼时抽取事实',
         setExtractFactsHint: '把每个会话的结论拆成可去重、可被取代的事实行。',
         setAutoConsolidate: '提炼后自动整合主题',
-        setExport: '整合后导出到记忆插件',
-        setExportHint: '只有检测到记忆插件时才生效；本地存储始终是真相源。',
-        setLive: '提炼实时会话（未归档的）',
-        setLiveHint: '归档之前，会话不属于本插件；打开后你刚聊完的对话也会沉淀成记忆。每个会话花一次模型调用。',
+        setLive: '提炼实时会话（进行中的）',
+        setLiveHint: '打开后，进行中的会话也会被提炼并归档完整原文；你刚聊完的对话同样会沉淀成记忆。每个会话花一次模型调用。',
         setLiveMax: '每次自动跑批最多提炼几个实时会话',
         setLiveSettle: '实时会话静默多少秒后算结束',
         setLiveSettleHint: '正在进行的对话不会被提炼，避免只记住半截。',
-        liveEmpty: '没有未归档的会话。',
-        liveTab: '实时会话',
-        liveBadge: '未归档',
-        liveCount: '未归档会话',
-        liveReady: '已静默待提炼',
-        digestLive: '提炼最新的实时会话',
+        liveEmpty: '没有进行中的会话。',
         // sessions
         selectAll: '全选待提炼',
         selectNone: '取消选择',
@@ -138,9 +155,6 @@ window.__ModuleLoader__.load({
         digestSelected: '提炼所选',
         digestPending: '提炼全部待处理',
         filterSessions: '筛选会话…',
-        colSession: '会话',
-        colSize: '日志大小',
-        colState: '状态',
         stateDigested: '已提炼',
         statePending: '待提炼',
         stateCleaned: '已清理',
@@ -168,13 +182,11 @@ window.__ModuleLoader__.load({
         mirrorFailed: '发布失败',
         search: '搜索…',
         memorySource: '来源会话',
-        skillSources: '来自会话',
-        viewRaw: '查看原文',
         hideRaw: '收起原文',
         // settings
         settingsTitle: '设置',
         setAuto: '自动提炼',
-        setAutoHint: '定时扫描归档会话并自动提炼。关掉即完全手动。',
+        setAutoHint: '定时扫描会话、归档完整原文、提炼并整理记忆。关掉即完全手动。',
         setInterval: '扫描间隔（分钟）',
         setMaxPerRun: '每轮最多提炼',
         setRetry: '重试失败的会话',
@@ -185,7 +197,6 @@ window.__ModuleLoader__.load({
         setModel: 'model（留空自动）',
         setMaxChars: '送入模型的字符上限',
         setMaxTokens: '单次输出 token 上限',
-        save: '保存',
         saved: '已保存',
         // live (incremental) capture
         liveHint: '进行中的会话只读读取：只取上次提炼之后的新事件，会话日志一个字节都不会被改动。',
@@ -203,43 +214,104 @@ window.__ModuleLoader__.load({
         liveSeq: '已提炼到',
         // self-check
         selfCheckHint: '长期使用后记忆会累积成噪声。自检会先只读统计，再由你决定是否真的精简。',
-        selfCheckRun: '只统计，不改动',
-        selfCheckApply: '执行精简',
-        selfCheckFacts: '条重复事实',
-        selfCheckSkills: '组重复技能',
         selfCheckStale: '条陈旧待办',
-        selfCheckCatalog: '技能目录占用',
-        selfCheckTrash: '可回收磁盘',
-        selfCheckReported: '已生成报告（未改动任何数据）',
-        selfCheckApplied: '已精简',
-        selfCheckNone: '没有需要精简的内容',
         selfCheckMergeSkills: '同时合并重复技能',
-        selfCheckPurgeTrash: '同时清空回收站',
-        confirmSelfCheck: '确定执行精简？重复事实会被标记为失效（不删除，可在事实页查看历史），不会丢失原始记录。',
         // misc
         error: '出错了',
-        busy: '有任务正在进行，请等待完成。',
         stop: '停止',
         empty: '—',
         confirmCleanup: '确定清理这些已提炼会话的日志？删除后无法从本地恢复。',
+        // overview 3D space + one-click tidy / archive
+        spaceTitle: '记忆空间视图',
+        spaceHint: '以三维空间聚类展示主题、类、提炼内容与原始文档；拖动旋转、滚轮缩放。',
+        spaceTip: '拖动旋转视角，滚轮缩放，点击节点查看详情。',
+        spaceFiltered: '已按图例过滤部分分组；再次点击图例可恢复。',
+        spaceSpinOn: '自转中',
+        spaceSpinOff: '已暂停',
+        spaceReset: '复位视角',
+        spaceDensity: '密度',
+        spaceDetail: '节点详情',
+        organize: '一键整理',
+        organizing: '整理中…',
+        organizeDone: '整理完成，退休',
+        confirmOrganize: '确定执行整理？会重建主题、合并技能，并按保留期清理已失效事实。',
+        archiveIdle: '归档久未打开',
+        archiveIdleDays: '未打开天数',
+        archiveSelected: '归档所选原文',
+        archiving: '归档中…',
+        archiveDone: '已归档原文',
+        confirmArchive: '确定归档所选会话的完整原文？原文会写入长期归档以便随时调取。',
       },
       en: {
-        entry: 'Archived digest',
-        title: 'Archived session digest',
-        subtitle: 'Compress archived conversations into one memory + reusable skills in a single managed folder, then reclaim the log space.',
+        entry: 'Working memory',
+        title: 'Working memory',
+        subtitle: 'Keep the full transcript of every session long-term and distill conclusions into memories, a fact ledger and reusable skills; retrieval goes from coarse to fine.',
         loading: 'Loading…',
         reload: 'Reload',
         tabOverview: 'Overview',
-        tabSessions: 'Archived',
+        tabSessions: 'Sessions',
         tabMemories: 'Memories',
+        tabMemory: 'Memory',
+        tabMaintain: 'Maintenance',
         tabTopics: 'Topics',
         tabFacts: 'Facts',
         tabSkills: 'Skills',
         tabLive: 'Live',
-        tabSelfCheck: 'Self-check',
+        tabRules: 'Rules',
+        rulesHint: 'Rules constrain the context: hard constraints (must / must_not) are always injected and never trimmed by the budget. A rule being active does not authorise execution.',
+        rulesEmpty: 'No rules yet. Rules come from distillation, or are added through the working_memory tool\'s rules action.',
+        ruleReload: 'Reload',
+        ruleWorking: 'Working…',
+        ruleDone: 'Rules updated',
+        ruleStatActive: 'Active',
+        ruleStatCandidate: 'Pending',
+        ruleStatConflicts: 'Conflicts',
+        ruleConflictTitle: 'Rule conflict',
+        ruleConflictOpen: 'Undecided',
+        ruleConflictDecided: 'Decided',
+        ruleSideA: 'A',
+        ruleSideB: 'B',
+        ruleConflictNote: 'An adjudication never deletes a rule — both sides and their versions are kept. It only decides which one this context carries.',
+        ruleApprove: 'Approve',
+        ruleWithdraw: 'Disable',
+        ruleTypePreference: 'Preference',
+        ruleTypeBoundary: 'Boundary',
+        ruleTypeWorkflow: 'Workflow',
+        ruleTypePrinciple: 'Principle',
+        ruleStatusActive: 'Active',
+        ruleStatusCandidate: 'Pending',
+        ruleStatusDisabled: 'Disabled',
+        ruleStrengthMust: 'Must',
+        ruleStrengthMustNot: 'Must not',
+        ruleStrengthPrefer: 'Prefer',
+        ruleStrengthSuggest: 'Suggest',
+        ruleResolveA: 'Prefer A',
+        ruleResolveB: 'Prefer B',
+        ruleResolveBoth: 'Keep both',
+        ruleResolveNone: 'Disable both',
         tabSettings: 'Settings',
-        statArchived: 'Archived',
-        statLogs: 'Log size',
+        // overview 3D space + one-click tidy / archive
+        spaceTitle: 'Memory space',
+        spaceHint: 'A 3D cluster view of topics, categories, refined content and original documents. Drag to rotate, wheel to zoom.',
+        spaceTip: 'Drag to rotate, wheel to zoom, click a node for details.',
+        spaceFiltered: 'Some groups are hidden — click the legend again to restore.',
+        spaceSpinOn: 'Spinning',
+        spaceSpinOff: 'Paused',
+        spaceReset: 'Reset view',
+        spaceDensity: 'Density',
+        spaceDetail: 'Node detail',
+        organize: 'Tidy up',
+        organizing: 'Tidying…',
+        organizeDone: 'Tidied, retired',
+        confirmOrganize: 'Tidy now? It rebuilds topics, merges skills and clears stale facts by retention.',
+        archiveIdle: 'Archive idle',
+        archiveIdleDays: 'Days idle',
+        archiveSelected: 'Archive selected',
+        archiving: 'Archiving…',
+        archiveDone: 'Archived',
+        confirmArchive: 'Archive the full transcripts of the selected sessions? They are stored for long-term recall.',
+        statArchived: 'Sessions',
+        statLogs: 'Archive size',
         statDigested: 'Digested',
         statPending: 'Pending',
         statFreed: 'Reclaimed',
@@ -254,17 +326,10 @@ window.__ModuleLoader__.load({
         autoOffHint: 'Nothing runs in the background. Only sessions you tick are digested.',
         progress: 'Running',
         // memory layer
-        statTopics: 'Topics',
         statFacts: 'Facts',
-        factsHint: 'Each fact carries a strength (fresher and more corroborated ranks higher) and its source sessions. Facts replaced by newer conclusions are kept under "invalidated".',
         topicsEmpty: 'No topics yet. Digest a few sessions, then press "Re-consolidate".',
         factsEmpty: 'No facts yet.',
-        consolidate: 'Re-consolidate',
-        consolidating: 'Consolidating…',
-        consolidated: 'Consolidated',
-        exportMemory: 'Export to memory backend',
-        exporting: 'Exporting…',
-        recallTitle: 'Search memory',
+          recallTitle: 'Search memory',
         recallPlaceholder: 'e.g. how do we decode the zstd logs',
         recallRun: 'Search',
         recallEmpty: 'No matching fact.',
@@ -274,37 +339,24 @@ window.__ModuleLoader__.load({
         showInvalidated: 'Show invalidated',
         hideInvalidated: 'Hide invalidated',
         strength: 'strength',
-        fromSessions: 'From',
         forgerFact: 'Forget',
         confirmForgetFact: 'Delete this fact? Its history will not be kept.',
-        backendsNone: 'No memory plugin detected; the local store is the only sink.',
-        backendsTitle: 'Memory backends',
         topicFacts: 'facts',
         setExtractFacts: 'Extract facts when digesting',
         setExtractFactsHint: 'Split each session\'s conclusions into fact rows that can be deduplicated and superseded.',
         setAutoConsolidate: 'Consolidate topics after digesting',
-        setExport: 'Export to memory plugin after consolidating',
-        setExportHint: 'Only takes effect when a memory plugin is detected; the local store is always the source of truth.',
-        setLive: 'Distil live (not-yet-archived) sessions',
-        setLiveHint: 'A session is outside this plugin until it is archived; switch this on and the conversation you just finished also reaches memory. Costs one model call per session.',
+        setLive: 'Distil live (in-progress) sessions',
+        setLiveHint: 'Switch this on and sessions that are still in progress also get distilled and their full transcripts archived; the conversation you just finished reaches memory too. Costs one model call per session.',
         setLiveMax: 'Live sessions per automatic pass',
         setLiveSettle: 'Seconds a live session must be quiet before it counts as finished',
         setLiveSettleHint: 'A conversation still in progress is never digested, so half of it cannot be remembered.',
-        liveEmpty: 'No unarchived sessions.',
-        liveTab: 'Live',
-        liveBadge: 'unarchived',
-        liveCount: 'Live sessions',
-        liveReady: 'settled & pending',
-        digestLive: 'Distil newest live sessions',
+        liveEmpty: 'No in-progress sessions.',
         selectAll: 'Select pending',
         selectNone: 'Clear',
         selected: 'selected',
         digestSelected: 'Digest selected',
         digestPending: 'Digest all pending',
         filterSessions: 'Filter sessions…',
-        colSession: 'Session',
-        colSize: 'Log size',
-        colState: 'State',
         stateDigested: 'Digested',
         statePending: 'Pending',
         stateCleaned: 'Cleaned',
@@ -313,7 +365,7 @@ window.__ModuleLoader__.load({
         stateFailed: 'Failed',
         inspect: 'Preview',
         inspecting: 'Reading…',
-        noSessions: 'No archived session matches.',
+        noSessions: 'No session matches.',
         cleanupTitle: 'Reclaim log space',
         cleanupHint: 'Only sessions that already have a memory are cleaned, and only past the minimum age.',
         cleanupModeOff: 'Do not clean',
@@ -330,12 +382,10 @@ window.__ModuleLoader__.load({
         mirrorFailed: 'Publish failed',
         search: 'Search…',
         memorySource: 'Source session',
-        skillSources: 'From sessions',
-        viewRaw: 'Show original',
         hideRaw: 'Hide original',
         settingsTitle: 'Settings',
         setAuto: 'Auto digest',
-        setAutoHint: 'Scan archived sessions on a timer and distil them. Off means fully manual.',
+        setAutoHint: 'Scan sessions on a timer, archive full transcripts and distil them. Off means fully manual.',
         setInterval: 'Scan interval (min)',
         setMaxPerRun: 'Max per pass',
         setRetry: 'Retry failed sessions',
@@ -346,7 +396,6 @@ window.__ModuleLoader__.load({
         setModel: 'model (blank = auto)',
         setMaxChars: 'Transcript chars to model',
         setMaxTokens: 'Output token ceiling',
-        save: 'Save',
         saved: 'Saved',
         // live (incremental) capture
         liveHint: 'Read-only: only events newer than the last pass are taken, and the session log is never modified.',
@@ -364,21 +413,9 @@ window.__ModuleLoader__.load({
         liveSeq: 'Captured to',
         // self-check
         selfCheckHint: 'Memory accumulates into noise over long use. The self-check measures first, read-only; you decide whether to compact.',
-        selfCheckRun: 'Measure only',
-        selfCheckApply: 'Compact now',
-        selfCheckFacts: 'duplicate facts',
-        selfCheckSkills: 'redundant skill pairs',
         selfCheckStale: 'stale open items',
-        selfCheckCatalog: 'Skill catalog cost',
-        selfCheckTrash: 'Reclaimable disk',
-        selfCheckReported: 'Report ready (nothing changed)',
-        selfCheckApplied: 'Compacted',
-        selfCheckNone: 'Nothing needs compacting',
         selfCheckMergeSkills: 'Also merge duplicate skills',
-        selfCheckPurgeTrash: 'Also empty the trash',
-        confirmSelfCheck: 'Compact now? Duplicate facts are marked invalid rather than deleted — the history stays visible on the facts tab, so no original record is lost.',
         error: 'Something went wrong',
-        busy: 'A job is running, wait for it to finish.',
         stop: 'Stop',
         empty: '—',
         confirmCleanup: 'Reclaim the logs of these digested sessions? Deleted logs cannot be restored locally.',
@@ -430,6 +467,55 @@ window.__ModuleLoader__.load({
     });
 
     // ── styles ─────────────────────────────────────────────────────────────
+    const spaceCssConst = "\n    .ad-space { display: flex; flex-direction: column; gap: 8px; position: relative; }\n    .ad-space-canvas {\n      width: 100%; height: 380px; display: block; border-radius: 10px;\n      background: #0e1320; cursor: grab; touch-action: none;\n    }\n    .ad-space-canvas:active { cursor: grabbing; }\n    .ad-space-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }\n    .ad-space-tool {\n      font-size: 12px; padding: 3px 10px; border-radius: 999px; cursor: pointer;\n      border: 1px solid #2b3448; background: transparent; color: #8b93a7;\n    }\n    .ad-space-tool:hover { border-color: #3f4b66; color: #c8d2e6; }\n    .ad-space-tool-on { border-color: #4f7d6d; color: #7fd1b9; }\n    .ad-space-range { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #8b93a7; }\n    .ad-space-range input { width: 96px; accent-color: #7fd1b9; }\n    .ad-space-legend { display: flex; flex-wrap: wrap; gap: 8px; }\n    .ad-space-legend-item {\n      display: inline-flex; align-items: center; gap: 6px; font-size: 12px;\n      color: #8b93a7; padding: 2px 8px; border-radius: 999px;\n      border: 1px solid transparent; background: transparent; cursor: pointer;\n    }\n    .ad-space-legend-item:hover { border-color: #2b3448; color: #c8d2e6; }\n    .ad-space-legend-off { opacity: 0.38; text-decoration: line-through; }\n    .ad-space-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: 0 0 auto; }\n    .ad-space-detail {\n      border: 1px solid #232c3e; border-radius: 10px; padding: 10px 12px;\n      background: rgba(16,21,34,0.9); display: flex; flex-direction: column; gap: 6px;\n    }\n    .ad-space-detail-head { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #dfe6ff; }\n    .ad-space-detail-head strong { flex: 1 1 auto; font-weight: 600; }\n    .ad-space-detail-x {\n      border: none; background: transparent; color: #7c869a;\n      font-size: 16px; line-height: 1; cursor: pointer; padding: 0 2px;\n    }\n    .ad-space-detail-x:hover { color: #dfe6ff; }\n    .ad-space-detail-body { font-size: 12px; color: #9aa4ba; line-height: 1.55; }\n";
+
+    const foldCssConst = `
+.ad-seg { display: flex; gap: 6px; margin: 4px 0 10px; }
+.ad-seg-item { flex: 0 0 auto; border: 1px solid var(--dsh-border, #2a2f3a); background: transparent; color: inherit; padding: 4px 10px; border-radius: 6px; font-size: 12px; cursor: pointer; opacity: 0.72; }
+.ad-seg-item:hover { opacity: 1; }
+.ad-seg-on { background: var(--dsh-accent, #3b6ef0); border-color: var(--dsh-accent, #3b6ef0); color: #fff; opacity: 1; }
+.ad-fold { border-top: 1px solid var(--dsh-border, #2a2f3a); margin-top: 12px; padding-top: 8px; }
+.ad-fold-head { cursor: pointer; font-weight: 600; font-size: 12px; opacity: 0.82; }
+.ad-fold-head:hover { opacity: 1; }
+.ad-fold-body { padding: 8px 0 0 4px; }
+`;
+    const ruleCssConst = `
+    .ad-rule-conflicts { display: flex; flex-direction: column; gap: 10px; }
+    .ad-rule-conflict {
+      border: 1px solid #5a4a2a; border-radius: 10px; padding: 10px 12px;
+      background: rgba(40,32,16,0.55); display: flex; flex-direction: column; gap: 8px;
+    }
+    .ad-rule-conflict-head { display: flex; align-items: center; gap: 10px; font-size: 13px; color: #ecd9a6; }
+    .ad-rule-conflict-head .ad-hint { margin: 0; }
+    .ad-rule-conflict-pair { display: flex; flex-wrap: wrap; gap: 8px; }
+    .ad-rule-side {
+      flex: 1 1 220px; display: flex; gap: 8px; align-items: flex-start;
+      font-size: 12px; color: #c8d2e6; background: rgba(0,0,0,0.22);
+      border-radius: 8px; padding: 6px 8px;
+    }
+    .ad-rule-side-tag {
+      flex: 0 0 auto; font-weight: 600; color: #9fb4e0;
+      border: 1px solid #2b3448; border-radius: 4px; padding: 0 5px;
+    }
+    .ad-rule-list { display: flex; flex-direction: column; gap: 8px; }
+    .ad-rule-row {
+      border: 1px solid #232c3e; border-radius: 10px; padding: 9px 12px;
+      background: rgba(16,21,34,0.72); display: flex; flex-direction: column; gap: 6px;
+    }
+    .ad-rule-row-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; }
+    .ad-rule-pill {
+      font-size: 11px; padding: 1px 7px; border-radius: 999px;
+      border: 1px solid #2b3448; color: #8b93a7;
+    }
+    .ad-rule-pill-active { border-color: #3f6b5b; color: #7fd1b9; }
+    .ad-rule-pill-candidate { border-color: #5a4a2a; color: #ecd9a6; }
+    .ad-rule-pill-disabled { border-color: #40364a; color: #9c8db0; }
+    .ad-rule-type { font-size: 11px; color: #8ea2c8; }
+    .ad-rule-strength { font-size: 11px; color: #b8a179; }
+    .ad-rule-text { flex: 1 1 240px; color: #dfe6ff; line-height: 1.5; }
+    .ad-btn-sm { padding: 3px 10px; font-size: 12px; }
+`;
+
     const CSS = `
 .ad-view{height:100%;min-height:0;display:flex;flex-direction:column;overflow:auto;padding:18px 22px;gap:14px;box-sizing:border-box}
 .ad-head{display:flex;flex-direction:column;gap:4px}
@@ -664,6 +750,429 @@ window.__ModuleLoader__.load({
       );
     }
 
+
+    const GROUP_COLOR = {
+      category: '#f2a65b',
+      topic: '#7fd1b9',
+      refined: '#8fb0ff',
+      doc: '#e08fb0',
+    };
+
+    /**
+     * Interactive 3D word cloud of the memory store.
+     *
+     * Behaviour borrowed from Galaxy Brain's cortex mount: the scene never sits
+     * perfectly still (a slow auto-rotation, pausable), every camera change is
+     * eased rather than snapped, near words bloom while far ones recede into the
+     * haze, and the legend doubles as a visibility filter. Plain 2D canvas so the
+     * panel stays dependency-free — `project()` is the whole "3D".
+     */
+    function SpaceView({ graph, loading, onSelect }) {
+      const canvasRef = React.useRef(null);
+      const stateRef = React.useRef({
+        yaw: 0.6, pitch: -0.35, zoom: 1,
+        tYaw: 0.6, tPitch: -0.35, tZoom: 1,
+        w: 0, h: 0, dragging: false, lastX: 0, lastY: 0, moved: false,
+        spin: false, introUntil: 0, t: 0, last: 0,
+      });
+      const mouseRef = React.useRef({ x: -1, y: -1, hover: null });
+      const wordsRef = React.useRef([]);
+      const rafRef = React.useRef(0);
+      const loopRef = React.useRef(0);
+      const [hidden, setHidden] = React.useState({});
+      const [density, setDensity] = React.useState(100);
+      const [selected, setSelected] = React.useState(null);
+      const [spin, setSpin] = React.useState(false);
+      const hiddenRef = React.useRef({});
+      const densityRef = React.useRef(100);
+      const selectedRef = React.useRef(null);
+
+      hiddenRef.current = hidden;
+      densityRef.current = density;
+      selectedRef.current = selected;
+      stateRef.current.spin = spin;
+
+      const project = (node, st, drift) => {
+        const cosY = Math.cos(st.yaw);
+        const sinY = Math.sin(st.yaw);
+        const x1 = node.x * cosY - node.z * sinY;
+        const z1 = node.x * sinY + node.z * cosY;
+        const cosP = Math.cos(st.pitch);
+        const sinP = Math.sin(st.pitch);
+        const y1 = (node.y + drift) * cosP - z1 * sinP;
+        const z2 = (node.y + drift) * sinP + z1 * cosP;
+        const depth = z2 + 400;
+        return { x: st.w / 2 + (x1 * 2.4 * st.zoom) / depth, y: st.h / 2 - (y1 * 2.4 * st.zoom) / depth, depth };
+      };
+
+      /** Clip a label so it never overflows the cloud's readable width. */
+      const fitText = (ctx, label, maxWidth) => {
+        if (ctx.measureText(label).width <= maxWidth) return label;
+        let cut = label.length;
+        while (cut > 2 && ctx.measureText(`${label.slice(0, cut)}…`).width > maxWidth) cut -= 1;
+        return `${label.slice(0, cut)}…`;
+      };
+
+      const wordFont = (ctx, size, weight) => {
+        ctx.font = `${weight} ${size.toFixed(1)}px system-ui, sans-serif`;
+      };
+
+      /** Font size for a word at a given depth — shared by paint and hit-testing. */
+      const sizeAt = (word, depth, zoom) => {
+        const base = (word.size ?? 4) * 4.2;
+        return Math.max(9, Math.min(44, (base * zoom) / Math.max(1, depth / 300)));
+      };
+
+      const draw = () => {
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        const st = stateRef.current;
+        st.w = canvas.width;
+        st.h = canvas.height;
+
+        // A soft vertical wash instead of a flat fill, so far words sit in haze.
+        const bg = ctx.createLinearGradient(0, 0, 0, canvas.height);
+        bg.addColorStop(0, '#0f1524');
+        bg.addColorStop(0.55, '#0d1220');
+        bg.addColorStop(1, '#080b14');
+        ctx.fillStyle = bg;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        let words = wordsRef.current;
+        for (const kind of Object.keys(hiddenRef.current)) {
+          if (hiddenRef.current[kind]) words = words.filter((word) => word.node.kind !== kind);
+        }
+        if (words.length === 0) {
+          ctx.fillStyle = '#7c869a';
+          ctx.font = '13px system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(loading ? '…' : '还没有记忆', canvas.width / 2, canvas.height / 2);
+          return;
+        }
+
+        const now = st.t;
+        // Deterministic per-word bob, phase-shifted by index, so the cloud
+        // breathes without any per-frame randomness.
+        const projected = words.map((word, index) => ({
+          word,
+          ...project(word.node, st, Math.sin(now / 1400 + index * 1.7) * 6),
+        }));
+
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const order = projected.slice().sort((a, b) => b.depth - a.depth);
+        const selId = selectedRef.current;
+        const hoverId = mouseRef.current.hover;
+        const nearest = projected.reduce((min, p) => (p.depth < min ? p.depth : min), Infinity);
+        const farthest = projected.reduce((max, p) => (p.depth > max ? p.depth : max), -Infinity);
+        const span = Math.max(1, farthest - nearest);
+
+        for (const p of order) {
+          const id = p.word.node.id;
+          const isHover = hoverId === id;
+          const isSel = selId === id;
+          const size = sizeAt(p.word, p.depth, st.zoom);
+          // Depth haze: near words are crisp and bright, far ones fade into the
+          // background. A hovered or selected word always wins the fade.
+          const near = 1 - Math.min(1, Math.max(0, (p.depth - nearest) / span));
+          const alpha = isHover || isSel ? 1 : 0.22 + 0.78 * near * near;
+          const text = fitText(ctx, p.word.label, 210);
+
+          if (isHover || isSel) {
+            // Soft bloom behind the active word: stacked translucent passes.
+            ctx.save();
+            ctx.globalAlpha = 0.16;
+            ctx.fillStyle = p.word.color;
+            wordFont(ctx, size * 1.06, '700');
+            ctx.fillText(text, p.x, p.y);
+            ctx.globalAlpha = 0.1;
+            wordFont(ctx, size * 1.16, '700');
+            ctx.fillText(text, p.x, p.y);
+            ctx.restore();
+          }
+
+          wordFont(ctx, size, isHover || isSel ? '700' : '600');
+          ctx.globalAlpha = alpha;
+          ctx.fillStyle = p.word.color;
+          ctx.fillText(text, p.x, p.y);
+          ctx.globalAlpha = 1;
+
+          if (isSel) {
+            ctx.lineWidth = 1.4;
+            ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+            ctx.strokeText(text, p.x, p.y);
+          } else if (isHover) {
+            ctx.lineWidth = 1;
+            ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+            ctx.strokeText(text, p.x, p.y);
+          }
+        }
+
+        // Tooltip for the hovered word.
+        if (hoverId) {
+          const hoverWord = words.find((w) => w.node.id === hoverId);
+          const p = projected.find((x) => x.word.node.id === hoverId);
+          if (hoverWord && p) {
+            const label = String(hoverWord.node.label ?? hoverWord.node.id);
+            ctx.font = '12px system-ui, sans-serif';
+            const width = Math.min(280, ctx.measureText(label).width + 18);
+            ctx.fillStyle = 'rgba(10,14,24,0.94)';
+            ctx.fillRect(p.x + 10, p.y - 24, width, 21);
+            ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(p.x + 10.5, p.y - 23.5, width, 21);
+            ctx.fillStyle = '#dfe6ff';
+            ctx.textAlign = 'left';
+            ctx.fillText(label, p.x + 19, p.y - 9);
+            ctx.textAlign = 'center';
+          }
+        }
+      };
+
+      const requestDraw = React.useCallback(() => {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = requestAnimationFrame(draw);
+      }, [loading]);
+
+      /** Ease the camera toward its target and repaint; self-cancels when idle. */
+      /**
+       * Ease the camera toward its target and repaint.
+       *
+       * The loop self-cancels the moment nothing is moving: a settled camera with
+       * no spin, no hover and the intro drift finished stops scheduling frames.
+       * That matters beyond battery — a panel that always requests another frame
+       * can never let an event loop drain (it hangs headless smoke tests).
+       */
+      const tick = React.useCallback((timestamp) => {
+        const st = stateRef.current;
+        const dt = st.last ? Math.min(80, timestamp - st.last) : 16;
+        st.last = timestamp;
+        st.t += dt;
+
+        if (st.spin && !st.dragging && mouseRef.current.hover === null) {
+          st.tYaw += dt * 0.00012;
+        }
+        const ease = Math.min(1, dt / 90);
+        st.yaw += (st.tYaw - st.yaw) * ease;
+        st.pitch += (st.tPitch - st.pitch) * ease;
+        st.zoom += (st.tZoom - st.zoom) * ease;
+
+        const settled = Math.abs(st.tYaw - st.yaw) < 0.0005
+          && Math.abs(st.tPitch - st.pitch) < 0.0005
+          && Math.abs(st.tZoom - st.zoom) < 0.0005;
+        const intro = st.t < st.introUntil;
+        const animating = !settled || st.spin || intro || mouseRef.current.hover !== null;
+        draw();
+        if (animating) {
+          loopRef.current = requestAnimationFrame(tick);
+        } else {
+          loopRef.current = 0;
+        }
+      }, []);
+
+      const ensureLoop = React.useCallback(() => {
+        if (loopRef.current) return;
+        stateRef.current.last = 0;
+        loopRef.current = requestAnimationFrame(tick);
+      }, [tick]);
+
+      const fitZoom = React.useCallback(() => {
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        const s = Math.max(120, Math.min(canvas.width, canvas.height)) / 2;
+        let maxR = 200;
+        for (const word of wordsRef.current) {
+          const r = Math.hypot(word.node.x ?? 0, word.node.y ?? 0, word.node.z ?? 0) || 0;
+          if (r > maxR) maxR = r;
+        }
+        stateRef.current.tZoom = Math.max(0.2, Math.min(6, (s - 40) / (maxR * 2.4 / 320)));
+      }, []);
+
+      const buildWords = React.useCallback(() => {
+        const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
+        const sorted = nodes.slice().sort((a, b) => (Number(b.size) || 0) - (Number(a.size) || 0));
+        const keep = Math.max(20, Math.round((sorted.length * densityRef.current) / 100));
+        wordsRef.current = sorted.slice(0, keep).map((node) => ({
+          node,
+          label: String(node.label ?? node.id),
+          size: Number(node.size) || 4,
+          color: GROUP_COLOR[node.kind] ?? '#9fb4ff',
+        }));
+        // Bounded intro: settle the camera then stop. Never a permanent frame loop.
+        stateRef.current.introUntil = stateRef.current.t + 900;
+      }, [graph]);
+
+      React.useEffect(() => {
+        buildWords();
+        fitZoom();
+        ensureLoop();
+      }, [graph, density, buildWords, fitZoom, ensureLoop]);
+
+      React.useEffect(() => {
+        const canvas = canvasRef.current;
+        if (!canvas) return undefined;
+        const resize = () => {
+          const rect = canvas.getBoundingClientRect();
+          canvas.width = Math.max(300, Math.floor(rect.width || 500));
+          canvas.height = Math.max(300, Math.floor(rect.height || 400));
+          fitZoom();
+          ensureLoop();
+        };
+        resize();
+        window.addEventListener('resize', resize);
+        return () => {
+          window.removeEventListener('resize', resize);
+          cancelAnimationFrame(loopRef.current);
+          loopRef.current = 0;
+          cancelAnimationFrame(rafRef.current);
+        };
+      }, [fitZoom, ensureLoop]);
+
+      const onPointerDown = (event) => {
+        const st = stateRef.current;
+        st.dragging = true;
+        st.moved = false;
+        st.lastX = event.clientX;
+        st.lastY = event.clientY;
+        try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* ignore */ }
+      };
+      const onPointerMove = (event) => {
+        const canvas = event.currentTarget;
+        const st = stateRef.current;
+        const rect = canvas.getBoundingClientRect();
+        mouseRef.current.x = event.clientX - rect.left;
+        mouseRef.current.y = event.clientY - rect.top;
+        if (st.dragging) {
+          const dx = event.clientX - st.lastX;
+          const dy = event.clientY - st.lastY;
+          if (Math.abs(dx) + Math.abs(dy) > 2) st.moved = true;
+          st.tYaw += dx * 0.01;
+          st.yaw = st.tYaw;
+          st.tPitch = Math.max(-1.4, Math.min(1.4, st.tPitch - dy * 0.01));
+          st.pitch = st.tPitch;
+          st.lastX = event.clientX;
+          st.lastY = event.clientY;
+          ensureLoop();
+          return;
+        }
+        st.w = canvas.width;
+        st.h = canvas.height;
+        const mx = mouseRef.current.x;
+        const my = mouseRef.current.y;
+        // Hit-test nearest-first so an overlapping near word wins over a far one.
+        const near = wordsRef.current
+          .map((word) => ({ word, p: project(word.node, st, 0) }))
+          .sort((a, b) => a.p.depth - b.p.depth);
+        let found = null;
+        for (const { word, p } of near) {
+          const size = sizeAt(word, p.depth, st.zoom);
+          const r = Math.max(size * 0.62, 12);
+          if (Math.hypot(p.x - mx, p.y - my) < r) { found = word.node.id; break; }
+        }
+        if (found !== mouseRef.current.hover) {
+          mouseRef.current.hover = found;
+          ensureLoop();
+        }
+      };
+      const onPointerUp = (event) => {
+        const st = stateRef.current;
+        const wasDrag = st.moved;
+        st.dragging = false;
+        try { event.currentTarget.releasePointerCapture(event.pointerId); } catch { /* ignore */ }
+        if (wasDrag) return;
+        const found = mouseRef.current.hover;
+        if (found) {
+          const word = wordsRef.current.find((w) => w.node.id === found);
+          if (word) {
+            setSelected((prev) => (prev === found ? null : found));
+            if (onSelect) onSelect(word.node);
+          }
+        } else {
+          setSelected(null);
+        }
+        ensureLoop();
+      };
+      const onWheel = (event) => {
+        event.preventDefault();
+        const st = stateRef.current;
+        st.tZoom = Math.max(0.2, Math.min(6, st.tZoom * (event.deltaY < 0 ? 1.12 : 0.89)));
+        ensureLoop();
+      };
+      const resetView = () => {
+        const st = stateRef.current;
+        st.tYaw = 0.6;
+        st.tPitch = -0.35;
+        setSelected(null);
+        fitZoom();
+        ensureLoop();
+      };
+
+      const groups = Array.isArray(graph?.groups) ? graph.groups : [];
+      const anyHidden = Object.values(hidden).some(Boolean);
+      return h('div', { className: 'ad-space' },
+        h('div', { className: 'ad-space-tools' },
+          h('button', {
+            type: 'button',
+            className: `ad-space-tool${spin ? ' ad-space-tool-on' : ''}`,
+            onClick: () => setSpin((prev) => !prev),
+          }, spin ? t.spaceSpinOn : t.spaceSpinOff),
+          h('button', { type: 'button', className: 'ad-space-tool', onClick: resetView }, t.spaceReset),
+          h('label', { className: 'ad-space-range' },
+            h('span', null, t.spaceDensity),
+            h('input', {
+              type: 'range',
+              min: 20,
+              max: 100,
+              step: 10,
+              value: density,
+              onChange: (event) => setDensity(Number(event.target.value) || 100),
+            }),
+          ),
+        ),
+        h('canvas', {
+          ref: canvasRef,
+          className: 'ad-space-canvas',
+          onPointerDown,
+          onPointerMove,
+          onPointerUp,
+          onPointerLeave: () => { mouseRef.current.hover = null; ensureLoop(); },
+          onWheel,
+        }),
+        groups.length > 0
+          ? h('div', { className: 'ad-space-legend' }, groups.map((group) => h('button', {
+            type: 'button',
+            key: group.kind,
+            className: `ad-space-legend-item${hidden[group.kind] ? ' ad-space-legend-off' : ''}`,
+            onClick: () => setHidden((prev) => ({ ...prev, [group.kind]: !prev[group.kind] })),
+          },
+            h('i', { className: 'ad-space-dot', style: { background: GROUP_COLOR[group.kind] } }),
+            `${group.label} (${group.count})`,
+          )))
+          : null,
+        selected
+          ? (() => {
+            const word = wordsRef.current.find((w) => w.node.id === selected);
+            if (!word) return null;
+            const node = word.node;
+            return h('div', { className: 'ad-space-detail' },
+              h('div', { className: 'ad-space-detail-head' },
+                h('i', { className: 'ad-space-dot', style: { background: word.color } }),
+                h('strong', null, String(node.label ?? node.id)),
+                h('button', { type: 'button', className: 'ad-space-detail-x', onClick: () => setSelected(null) }, '×'),
+              ),
+              h('div', { className: 'ad-hint' }, `${node.kind ?? ''}${node.topic ? ` · ${node.topic}` : ''}${node.count ? ` · ${node.count}` : ''}`),
+              node.body ? h('div', { className: 'ad-space-detail-body' }, String(node.body)) : null,
+            );
+          })()
+          : null,
+        h('div', { className: 'ad-hint' }, anyHidden ? t.spaceFiltered : t.spaceTip),
+      );
+    }
+
+
     // ── main page ──────────────────────────────────────────────────────────
     function PanelPage() {
       const [tab, setTab] = React.useState('overview');
@@ -689,18 +1198,28 @@ window.__ModuleLoader__.load({
       const [invalidated, setInvalidated] = React.useState([]);
       const [factStats, setFactStats] = React.useState(null);
       const [showInvalidated, setShowInvalidated] = React.useState(false);
+      const [memoryView, setMemoryView] = React.useState('topics');
       const [recallQuery, setRecallQuery] = React.useState('');
       const [recallResult, setRecallResult] = React.useState(null);
       const [consolidating, setConsolidating] = React.useState(false);
-      const [exporting, setExporting] = React.useState(false);
       // incremental live capture + self-check
       const [liveList, setLiveList] = React.useState([]);
       const [liveStats, setLiveStats] = React.useState(null);
       const [liveBusy, setLiveBusy] = React.useState(false);
-      const [health, setHealth] = React.useState(null);
       const [checkReport, setCheckReport] = React.useState(null);
-      const [checking, setChecking] = React.useState(false);
       const [mergeSkillsOn, setMergeSkillsOn] = React.useState(false);
+      // overview 3D space + one-click tidy / archive
+      const [spaceGraph, setSpaceGraph] = React.useState(null);
+      const [spaceLoading, setSpaceLoading] = React.useState(false);
+      const [organizing, setOrganizing] = React.useState(false);
+      const [archiving, setArchiving] = React.useState(false);
+      const [archiveDays, setArchiveDays] = React.useState(30);
+      const [spaceDetail, setSpaceDetail] = React.useState(null);
+      // governance layer: rules / conflicts / adjudication
+      const [ruleList, setRuleList] = React.useState([]);
+      const [ruleConflicts, setRuleConflicts] = React.useState([]);
+      const [rulesLoading, setRulesLoading] = React.useState(false);
+      const [ruleBusy, setRuleBusy] = React.useState('');
 
       const loadStatus = React.useCallback(() => {
         return fetchView(API.status)
@@ -757,11 +1276,7 @@ window.__ModuleLoader__.load({
           .catch((caught) => setError(String(caught?.message ?? caught)));
       }, []);
 
-      const loadHealth = React.useCallback(() => {
-        return fetchView(API.health)
-          .then((data) => setHealth(data ?? null))
-          .catch((caught) => setError(String(caught?.message ?? caught)));
-      }, []);
+
 
       React.useEffect(() => {
         loadStatus();
@@ -770,8 +1285,56 @@ window.__ModuleLoader__.load({
         loadSkills();
         loadMemoryLayer();
         loadLive();
-        loadHealth();
-      }, [loadStatus, loadSessions, loadMemories, loadSkills, loadMemoryLayer, loadLive, loadHealth]);
+      }, [loadStatus, loadSessions, loadMemories, loadSkills, loadMemoryLayer, loadLive]);
+
+      const loadSpace = React.useCallback(() => {
+        setSpaceLoading(true);
+        return fetchView(API.space)
+          .then((data) => setSpaceGraph(data?.ok ? data : null))
+          .catch((caught) => setError(String(caught?.message ?? caught)))
+          .finally(() => setSpaceLoading(false));
+      }, []);
+      // The space graph is a derived view; refresh it whenever the store changes.
+      React.useEffect(() => {
+        loadSpace();
+      }, [loadSpace]);
+
+      /**
+       * Load the governance layer (rules, conflicts).
+       *
+       * Lazy by tab: nothing about rules is fetched until the panel is opened, so
+       * a profile that never uses rules pays nothing.
+       */
+      const loadRules = React.useCallback(() => {
+        setRulesLoading(true);
+        return fetchView(`${API.rules}?action=list`)
+          .then((data) => {
+            setRuleList(Array.isArray(data?.rules) ? data.rules : []);
+            setRuleConflicts(Array.isArray(data?.conflicts) ? data.conflicts : []);
+          })
+          .catch((caught) => setError(String(caught?.message ?? caught)))
+          .finally(() => setRulesLoading(false));
+      }, []);
+
+      React.useEffect(() => {
+        if (tab !== 'settings') return;
+        loadRules();
+      }, [tab, loadRules]);
+
+      const ruleAction = async (payload, label) => {
+        setRuleBusy(label);
+        try {
+          const data = await postJson(API.rules, payload);
+          if (data?.ok === false) throw new Error(data?.error ?? 'rule action failed');
+          await loadRules();
+          setNotice(t.ruleDone);
+          setTimeout(() => setNotice(''), 2200);
+        } catch (caught) {
+          setError(String(caught?.message ?? caught));
+        } finally {
+          setRuleBusy('');
+        }
+      };
 
       // Poll only while a batch is running: a permanent interval here would spin
       // the machine for a panel nobody is looking at.
@@ -839,6 +1402,55 @@ window.__ModuleLoader__.load({
           await Promise.all([loadStatus(), loadSessions()]);
         } catch (caught) {
           setError(String(caught?.message ?? caught));
+        }
+      };
+
+
+      const runOrganize = async () => {
+        if (!window.confirm(t.confirmOrganize)) return;
+        setOrganizing(true);
+        setError('');
+        setNotice('');
+        try {
+          const result = await postJson(API.organize, { mergeSkills: mergeSkillsOn, pruneStale: true });
+          setCheckReport(result ?? null);
+          setNotice(`${t.organizeDone}: ${result?.retiredFacts ?? 0}`);
+          await Promise.all([loadMemoryLayer(), loadStatus(), loadSpace()]);
+        } catch (caught) {
+          setError(String(caught?.message ?? caught));
+        } finally {
+          setOrganizing(false);
+        }
+      };
+
+      const runArchiveIdle = async () => {
+        setArchiving(true);
+        setError('');
+        setNotice('');
+        try {
+          const result = await postJson(API.archiveIdle, { days: archiveDays });
+          setNotice(`${t.archiveDone}: ${result?.archived ?? 0}`);
+          await Promise.all([loadStatus(), loadSessions(), loadSpace()]);
+        } catch (caught) {
+          setError(String(caught?.message ?? caught));
+        } finally {
+          setArchiving(false);
+        }
+      };
+
+      const runArchiveSelected = async (ids) => {
+        if (!window.confirm(t.confirmArchive)) return;
+        setArchiving(true);
+        setError('');
+        setNotice('');
+        try {
+          const result = await postJson(API.archive, { sessionIds: ids });
+          setNotice(`${t.archiveDone}: ${result?.archived ?? 0}`);
+          await Promise.all([loadStatus(), loadSessions(), loadSpace()]);
+        } catch (caught) {
+          setError(String(caught?.message ?? caught));
+        } finally {
+          setArchiving(false);
         }
       };
 
@@ -1015,6 +1627,48 @@ window.__ModuleLoader__.load({
             }, t.cleanupRun),
           ),
         ),
+        h('div', { className: 'ad-card' },
+          h('div', { className: 'ad-row' },
+            h('div', { className: 'ad-card-title', style: { flex: '1 1 auto' } }, t.spaceTitle),
+            h('button', { type: 'button', className: 'ad-btn ad-btn-ghost', onClick: loadSpace, disabled: spaceLoading }, t.reload),
+          ),
+          h('div', { className: 'ad-hint' }, t.spaceHint),
+          h(SpaceView, { graph: spaceGraph, loading: spaceLoading, onSelect: setSpaceDetail }),
+          spaceDetail
+            ? h('div', { className: 'ad-item' },
+                h('div', { className: 'ad-item-title', onClick: () => setSpaceDetail(null) }, `${t.spaceDetail} — ${spaceDetail.kind}`),
+                h('div', { className: 'ad-session-facts' },
+                  h('span', null, spaceDetail.label ?? spaceDetail.id),
+                  h('span', null, spaceDetail.kind),
+                  spaceDetail.factCount != null ? h('span', null, `${spaceDetail.factCount} facts`) : null,
+                ),
+                typeof spaceDetail.text === 'string' && spaceDetail.text ? h('div', { className: 'ad-pre' }, spaceDetail.text) : null,
+              )
+            : null,
+          h('div', { className: 'ad-row' },
+            h('button', {
+              type: 'button',
+              className: 'ad-btn ad-btn-primary',
+              disabled: organizing,
+              onClick: runOrganize,
+            }, organizing ? t.organizing : t.organize),
+            h('span', { className: 'ad-hint' }, t.archiveIdleDays),
+            h('input', {
+              className: 'ad-input ad-input-num',
+              type: 'number',
+              min: 1,
+              max: 3650,
+              value: archiveDays,
+              onChange: (event) => setArchiveDays(Math.max(1, Math.min(3650, Number(event.target.value) || 30))),
+            }),
+            h('button', {
+              type: 'button',
+              className: 'ad-btn ad-btn-ghost',
+              disabled: archiving,
+              onClick: runArchiveIdle,
+            }, archiving ? t.archiving : t.archiveIdle),
+          ),
+        ),
       );
 
       const sessionsTab = h('div', { className: 'ad-card' },
@@ -1040,6 +1694,12 @@ window.__ModuleLoader__.load({
             disabled: running || selected.size === 0,
             onClick: () => startDigest([...selected]),
           }, `${t.digestSelected} (${selected.size})`),
+          h('button', {
+            type: 'button',
+            className: 'ad-btn ad-btn-ghost',
+            disabled: running || archiving || selected.size === 0,
+            onClick: () => runArchiveSelected([...selected]),
+          }, archiving ? t.archiving : `${t.archiveSelected} (${selected.size})`),
         ),
         preview
           ? h('div', { className: 'ad-item' },
@@ -1068,41 +1728,6 @@ window.__ModuleLoader__.load({
               inspecting: inspecting === session.sessionId,
             })),
       );
-
-      const consolidateNow = async () => {
-        setConsolidating(true);
-        setError('');
-        setNotice('');
-        try {
-          const result = await postJson(API.consolidate, {});
-          setNotice(`${t.consolidated}: ${result?.topics ?? 0}`);
-          await loadMemoryLayer();
-        } catch (caught) {
-          setError(String(caught?.message ?? caught));
-        } finally {
-          setConsolidating(false);
-        }
-      };
-
-      const exportNow = async () => {
-        setExporting(true);
-        setError('');
-        setNotice('');
-        try {
-          const result = await postJson(API.exportMemory, {});
-          const ok = (result?.results ?? []).filter((entry) => entry.ok).length;
-          const total = (result?.backends ?? []).length;
-          setNotice(total === 0 ? t.backendsNone : `${t.exportMemory}: ${ok}/${total}`);
-          // A backend that refuses is worth showing, not swallowing.
-          const refused = (result?.results ?? []).find((entry) => !entry.ok);
-          if (refused) setError(`${refused.backend}: ${refused.code} — ${refused.message}`);
-          await loadStatus();
-        } catch (caught) {
-          setError(String(caught?.message ?? caught));
-        } finally {
-          setExporting(false);
-        }
-      };
 
       const runRecall = async () => {
         setError('');
@@ -1146,29 +1771,6 @@ window.__ModuleLoader__.load({
        * that can retire facts must be inspectable before it runs. The report is kept
        * on screen either way — that is what makes the next decision possible.
        */
-      const runSelfCheck = async ({ apply = false, mergeSkills = false, purgeTrash = false } = {}) => {
-        if (apply && !window.confirm(t.confirmSelfCheck)) return;
-        setChecking(true);
-        setError('');
-        setNotice('');
-        try {
-          const result = await postJson(API.selfCheck, { apply, mergeSkills, purgeTrash });
-          setCheckReport(result ?? null);
-          if (apply) {
-            setNotice(`${t.selfCheckApplied}: ${result?.facts?.retiredDuplicates ?? 0} ${t.selfCheckFacts}`);
-            await loadMemoryLayer();
-            await loadStatus();
-            await loadHealth();
-          } else {
-            setNotice(t.selfCheckReported);
-          }
-        } catch (caught) {
-          setError(String(caught?.message ?? caught));
-        } finally {
-          setChecking(false);
-        }
-      };
-
       const forgetOneFact = async (id) => {
         if (!window.confirm(t.confirmForgetFact)) return;
         setError('');
@@ -1179,153 +1781,143 @@ window.__ModuleLoader__.load({
         }
       };
 
-      const memoriesTab = h('div', { className: 'ad-card' },
+      // ── memory: topics / facts / session notes, one surface ──
+      const memoryTab = h('div', { className: 'ad-card' },
         h('div', { className: 'ad-row' },
-          h('div', { className: 'ad-card-title', style: { flex: '1 1 auto' } }, `${t.tabMemories} (${memoryList.length})`),
-        ),
-        h('div', { className: 'ad-row' },
-          h('input', {
-            className: 'ad-input',
-            type: 'search',
-            placeholder: t.search,
-            value: memoryFilter,
-            onChange: (event) => setMemoryFilter(event.target.value),
-          }),
-          h('button', { type: 'button', className: 'ad-btn ad-btn-ghost', onClick: loadMemories }, t.reload),
-        ),
-        visibleMemories.length === 0
-          ? h('div', { className: 'ad-hint' }, t.memoriesEmpty)
-          : visibleMemories.map((entry) => h('div', { className: 'ad-item', key: entry.sessionId },
-              h('div', { className: 'ad-item-title', onClick: () => openMemoryDetail(entry.sessionId) }, entry.title),
-              h('div', { className: 'ad-session-facts' },
-                h('span', null, formatBytes(entry.chars)),
-                h('span', null, relativeDate(entry.digestedAt)),
-                Array.isArray(entry.tags) ? entry.tags.slice(0, 6).map((tag) => h('span', { className: 'ad-tag', key: tag }, tag)) : null,
-                h('span', { className: 'ad-hint' }, `${t.memorySource}: ${shortId(entry.sessionId)}`),
-              ),
-              entry.summary ? h('div', { className: 'ad-item-body' }, entry.summary) : null,
-              openMemory && openMemory.entry && openMemory.entry.sessionId === entry.sessionId
-                ? h('div', { className: 'ad-pre' }, openMemory.text ?? '')
-                : null,
-            )),
-      );
-
-      // ── consolidated topics ──
-      const topicsTab = h('div', { className: 'ad-card' },
-        h('div', { className: 'ad-row' },
-          h('div', { className: 'ad-card-title', style: { flex: '1 1 auto' } },
-            `${t.tabTopics} (${topicList.length})`),
+          h('div', { className: 'ad-card-title', style: { flex: '1 1 auto' } }, t.tabMemory),
           h('button', {
             type: 'button',
             className: 'ad-btn ad-btn-primary',
-            disabled: consolidating,
-            onClick: consolidateNow,
-          }, consolidating ? t.consolidating : t.consolidate),
-          h('button', {
+            disabled: organizing,
+            onClick: runOrganize,
+          }, organizing ? t.organizing : t.organize),
+          h('button', { type: 'button', className: 'ad-btn ad-btn-ghost', onClick: loadMemoryLayer }, t.reload),
+        ),
+        h('div', { className: 'ad-row ad-seg' },
+          ['topics', 'facts', 'memories'].map((view) => h('button', {
             type: 'button',
-            className: 'ad-btn ad-btn-ghost',
-            disabled: exporting,
-            onClick: exportNow,
-          }, exporting ? t.exporting : t.exportMemory),
+            key: view,
+            className: `ad-seg-item${memoryView === view ? ' ad-seg-on' : ''}`,
+            onClick: () => setMemoryView(view),
+          }, {
+            topics: `${t.tabTopics} (${topicList.length})`,
+            facts: `${t.tabFacts} (${factList.length})`,
+            memories: `${t.tabMemories} (${memoryList.length})`,
+          }[view])),
         ),
-        h('div', { className: 'ad-hint' }, t.factsHint),
-        // Backend detection is per composition; say plainly when there is none
-        // rather than offering an export that cannot go anywhere.
-        (() => {
-          const ids = status?.memory?.backends ?? [];
-          return ids.length === 0
-            ? h('div', { className: 'ad-hint' }, t.backendsNone)
-            : h('div', { className: 'ad-session-facts' },
-                h('span', { className: 'ad-hint' }, t.backendsTitle),
-                ids.map((id) => h('span', { className: 'ad-tag ad-tag-ok', key: id }, id)),
-              );
-        })(),
-        h('div', { className: 'ad-row' },
-          h('input', {
-            className: 'ad-input',
-            type: 'search',
-            placeholder: t.recallPlaceholder,
-            value: recallQuery,
-            onChange: (event) => setRecallQuery(event.target.value),
-            onKeyDown: (event) => { if (event.key === 'Enter') runRecall(); },
-          }),
-          h('button', { type: 'button', className: 'ad-btn', onClick: runRecall }, t.recallRun),
-        ),
-        recallResult
-          ? h('div', { className: 'ad-item' },
-              h('div', { className: 'ad-item-title' },
-                `${t.recallHits}: ${(recallResult.topics?.length ?? 0) + (recallResult.facts?.length ?? 0)}`),
-              (recallResult.facts ?? []).length === 0
-                ? h('div', { className: 'ad-hint' }, t.recallEmpty)
-                : (recallResult.facts ?? []).map((fact) => h('div', { className: 'ad-session-facts', key: fact.id },
-                    h('span', { className: 'ad-tag' }, fact.kind),
-                    h('span', { className: 'ad-tag ad-tag-ok' }, `${t.strength} ${fact.strength}`),
-                    h('span', null, fact.text),
+        memoryView === 'topics'
+          ? h('div', null,
+              h('div', { className: 'ad-row' },
+                h('input', {
+                  className: 'ad-input',
+                  type: 'search',
+                  placeholder: t.recallPlaceholder,
+                  value: recallQuery,
+                  onChange: (event) => setRecallQuery(event.target.value),
+                  onKeyDown: (event) => { if (event.key === 'Enter') runRecall(); },
+                }),
+                h('button', { type: 'button', className: 'ad-btn', onClick: runRecall }, t.recallRun),
+              ),
+              recallResult
+                ? h('div', { className: 'ad-item' },
+                    h('div', { className: 'ad-item-title' },
+                      `${t.recallHits}: ${(recallResult.topics?.length ?? 0) + (recallResult.facts?.length ?? 0)}`),
+                    (recallResult.facts ?? []).length === 0
+                      ? h('div', { className: 'ad-hint' }, t.recallEmpty)
+                      : (recallResult.facts ?? []).map((fact) => h('div', { className: 'ad-session-facts', key: fact.id },
+                          h('span', { className: 'ad-tag' }, fact.kind),
+                          h('span', { className: 'ad-tag ad-tag-ok' }, `${t.strength} ${fact.strength}`),
+                          h('span', null, fact.text),
+                        )),
+                  )
+                : null,
+              topicList.length === 0
+                ? h('div', { className: 'ad-hint' }, t.topicsEmpty)
+                : topicList.map((topic) => h('div', { className: 'ad-item', key: topic.id },
+                    h('div', { className: 'ad-item-title' }, topic.label),
+                    h('div', { className: 'ad-session-facts' },
+                      h('span', { className: 'ad-tag ad-tag-ok' }, `${topic.factIds?.length ?? 0} ${t.topicFacts}`),
+                      h('span', { className: 'ad-tag' }, `${t.strength} ${topic.strength}`),
+                      (topic.kinds ?? []).map((kind) => h('span', { className: 'ad-tag ad-tag-mute', key: kind }, kind)),
+                      h('span', null, relativeDate(topic.updatedAt)),
+                    ),
+                    h('div', { className: 'ad-pre' }, topic.body ?? ''),
                   )),
             )
           : null,
-        topicList.length === 0
-          ? h('div', { className: 'ad-hint' }, t.topicsEmpty)
-          : topicList.map((topic) => h('div', { className: 'ad-item', key: topic.id },
-              h('div', { className: 'ad-item-title' }, topic.label),
-              h('div', { className: 'ad-session-facts' },
-                h('span', { className: 'ad-tag ad-tag-ok' }, `${topic.factIds?.length ?? 0} ${t.topicFacts}`),
-                h('span', { className: 'ad-tag' }, `${t.strength} ${topic.strength}`),
-                (topic.kinds ?? []).map((kind) => h('span', { className: 'ad-tag ad-tag-mute', key: kind }, kind)),
-                h('span', null, relativeDate(topic.updatedAt)),
-              ),
-              h('div', { className: 'ad-pre' }, topic.body ?? ''),
-            )),
-      );
-
-      // ── fact ledger ──
-      const factsTab = h('div', { className: 'ad-card' },
-        h('div', { className: 'ad-row' },
-          h('div', { className: 'ad-card-title', style: { flex: '1 1 auto' } },
-            `${t.tabFacts} (${factList.length})`),
-          h('button', { type: 'button', className: 'ad-btn ad-btn-ghost', onClick: loadMemoryLayer }, t.reload),
-          h('button', {
-            type: 'button',
-            className: 'ad-btn ad-btn-ghost',
-            onClick: () => setShowInvalidated((current) => !current),
-          }, showInvalidated ? t.hideInvalidated : `${t.showInvalidated} (${invalidated.length})`),
-        ),
-        factStats
-          ? h('div', { className: 'ad-session-facts' },
-              h('span', { className: 'ad-tag ad-tag-ok' }, `${t.statFacts} ${factStats.live}`),
-              h('span', { className: 'ad-tag ad-tag-mute' }, `${t.invalidated} ${factStats.invalidated}`),
-              (factStats.byKind ? Object.entries(factStats.byKind) : []).map(([kind, count]) =>
-                h('span', { className: 'ad-tag', key: kind }, `${kind} ${count}`)),
-            )
-          : null,
-        factList.length === 0
-          ? h('div', { className: 'ad-hint' }, t.factsEmpty)
-          : factList.map((fact) => h('div', { className: 'ad-item', key: fact.id },
-              h('div', { className: 'ad-item-body' }, fact.text),
-              h('div', { className: 'ad-session-facts' },
-                h('span', { className: 'ad-tag ad-tag-mute' }, fact.kind),
-                h('span', { className: 'ad-tag ad-tag-ok' }, `${t.strength} ${fact.strength}`),
-                h('span', { className: 'ad-hint' }, `^${fact.id}`),
-                (fact.sources ?? []).slice(0, 5).map((source) => h('span', { className: 'ad-tag', key: source }, shortId(source))),
-                h('button', {
-                  type: 'button',
-                  className: 'ad-btn ad-btn-ghost ad-btn-danger',
-                  onClick: () => forgetOneFact(fact.id),
-                }, t.forgerFact),
-              ),
-            )),
-        showInvalidated
-          ? h('div', { className: 'ad-card' },
-              h('div', { className: 'ad-card-title' }, `${t.invalidated} (${invalidated.length})`),
-              invalidated.length === 0
-                ? h('div', { className: 'ad-hint' }, t.invalidatedEmpty)
-                : invalidated.map((fact) => h('div', { className: 'ad-item', key: fact.id },
+        memoryView === 'facts'
+          ? h('div', null,
+              factStats
+                ? h('div', { className: 'ad-session-facts' },
+                    h('span', { className: 'ad-tag ad-tag-ok' }, `${t.statFacts} ${factStats.live}`),
+                    h('span', { className: 'ad-tag ad-tag-mute' }, `${t.invalidated} ${factStats.invalidated}`),
+                    (factStats.byKind ? Object.entries(factStats.byKind) : []).map(([kind, count]) =>
+                      h('span', { className: 'ad-tag', key: kind }, `${kind} ${count}`)),
+                    h('button', {
+                      type: 'button',
+                      className: 'ad-btn ad-btn-ghost ad-btn-sm',
+                      onClick: () => setShowInvalidated((current) => !current),
+                    }, showInvalidated ? t.hideInvalidated : `${t.showInvalidated} (${invalidated.length})`),
+                  )
+                : null,
+              factList.length === 0
+                ? h('div', { className: 'ad-hint' }, t.factsEmpty)
+                : factList.map((fact) => h('div', { className: 'ad-item', key: fact.id },
                     h('div', { className: 'ad-item-body' }, fact.text),
                     h('div', { className: 'ad-session-facts' },
                       h('span', { className: 'ad-tag ad-tag-mute' }, fact.kind),
-                      h('span', { className: 'ad-hint' }, `^${fact.id} → ${fact.supersededBy ?? '—'}`),
-                      h('span', null, relativeDate(fact.validUntil)),
+                      h('span', { className: 'ad-tag ad-tag-ok' }, `${t.strength} ${fact.strength}`),
+                      h('span', { className: 'ad-hint' }, `^${fact.id}`),
+                      (fact.sources ?? []).slice(0, 5).map((source) => h('span', { className: 'ad-tag', key: source }, shortId(source))),
+                      h('button', {
+                        type: 'button',
+                        className: 'ad-btn ad-btn-ghost ad-btn-danger',
+                        onClick: () => forgetOneFact(fact.id),
+                      }, t.forgerFact),
                     ),
+                  )),
+              showInvalidated
+                ? h('div', { className: 'ad-subcard' },
+                    h('div', { className: 'ad-subcard-title' }, `${t.invalidated} (${invalidated.length})`),
+                    invalidated.length === 0
+                      ? h('div', { className: 'ad-hint' }, t.invalidatedEmpty)
+                      : invalidated.map((fact) => h('div', { className: 'ad-item', key: fact.id },
+                          h('div', { className: 'ad-item-body' }, fact.text),
+                          h('div', { className: 'ad-session-facts' },
+                            h('span', { className: 'ad-tag ad-tag-mute' }, fact.kind),
+                            h('span', { className: 'ad-hint' }, `^${fact.id} → ${fact.supersededBy ?? '—'}`),
+                            h('span', null, relativeDate(fact.validUntil)),
+                          ),
+                        )),
+                  )
+                : null,
+            )
+          : null,
+        memoryView === 'memories'
+          ? h('div', null,
+              h('div', { className: 'ad-row' },
+                h('input', {
+                  className: 'ad-input',
+                  type: 'search',
+                  placeholder: t.search,
+                  value: memoryFilter,
+                  onChange: (event) => setMemoryFilter(event.target.value),
+                }),
+              ),
+              visibleMemories.length === 0
+                ? h('div', { className: 'ad-hint' }, t.memoriesEmpty)
+                : visibleMemories.map((entry) => h('div', { className: 'ad-item', key: entry.sessionId },
+                    h('div', { className: 'ad-item-title', onClick: () => openMemoryDetail(entry.sessionId) }, entry.title),
+                    h('div', { className: 'ad-session-facts' },
+                      h('span', null, formatBytes(entry.chars)),
+                      h('span', null, relativeDate(entry.digestedAt)),
+                      Array.isArray(entry.tags) ? entry.tags.slice(0, 6).map((tag) => h('span', { className: 'ad-tag', key: tag }, tag)) : null,
+                      h('span', { className: 'ad-hint' }, `${t.memorySource}: ${shortId(entry.sessionId)}`),
+                    ),
+                    entry.summary ? h('div', { className: 'ad-item-body' }, entry.summary) : null,
+                    openMemory && openMemory.entry && openMemory.entry.sessionId === entry.sessionId
+                      ? h('div', { className: 'ad-pre' }, openMemory.text ?? '')
+                      : null,
                   )),
             )
           : null,
@@ -1414,74 +2006,10 @@ window.__ModuleLoader__.load({
           ),
       );
 
-      /**
-       * Self-check tab.
-       *
-       * Two distinct buttons on purpose: measuring is free and safe, compacting
-       * changes stored memory. Keeping them separate is what lets the user see the
-       * plan before authorising it.
-       */
-      const reportCard = (() => {
-        if (checkReport === null) return null;
-        const facts = checkReport.facts ?? {};
-        const skills = checkReport.skills ?? {};
-        const catalog = skills.catalog ?? {};
-        return h('div', { className: 'ad-subcard' },
-          h('div', { className: 'ad-subcard-title' }, checkReport.applied ? t.selfCheckApplied : t.selfCheckReported),
-          h('div', { className: 'ad-stats' },
-            h(Stat, { label: t.selfCheckFacts, value: String(facts.retiredDuplicates ?? 0) }),
-            h(Stat, { label: t.selfCheckSkills, value: String(skills.redundantCount ?? 0) }),
-            h(Stat, { label: t.selfCheckStale, value: String(facts.stalePruned ?? 0) }),
-            h(Stat, { label: t.selfCheckCatalog, value: `${catalog.skills ?? 0} / ~${catalog.tokens ?? 0} tok` }),
-            h(Stat, { label: t.selfCheckTrash, value: formatBytes(checkReport.trash?.freed || checkReport.trash?.pendingBytes || 0) }),
-          ),
-          facts.before || facts.after
-            ? h('div', { className: 'ad-session-facts' },
-              h('span', { className: 'ad-tag ad-tag-ok' },
-                `${t.tabFacts}: ${facts.before?.live ?? 0} → ${facts.after?.live ?? 0}`),
-              h('span', null, `${t.tabTopics}: ${facts.after?.topics ?? 0}`),
-              h('span', null, facts.retiredDuplicates > 0 ? t.selfCheckFacts : t.selfCheckNone),
-            )
-            : null,
-        );
-      })();
-
-      const mergeToggle = h('label', { className: 'ad-check-row' },
-        h('input', {
-          type: 'checkbox',
-          className: 'ad-check',
-          checked: mergeSkillsOn,
-          onChange: (event) => setMergeSkillsOn(event.target.checked === true),
-        }),
-        h('span', null, t.selfCheckMergeSkills),
-      );
-
-      const selfCheckTab = h('div', { className: 'ad-card' },
-        h('div', { className: 'ad-card-title' }, t.tabSelfCheck),
-        h('div', { className: 'ad-hint' }, t.selfCheckHint),
-        h('div', { className: 'ad-stats' },
-          h(Stat, { label: t.tabFacts, value: String(health?.facts?.live ?? status?.counts?.facts ?? 0) }),
-          h(Stat, { label: t.tabTopics, value: String(health?.facts?.topics ?? status?.counts?.topics ?? 0) }),
-          h(Stat, { label: t.tabSkills, value: String(health?.skills?.skills ?? status?.counts?.skills ?? 0) }),
-          h(Stat, { label: t.selfCheckCatalog, value: `~${health?.skills?.tokens ?? 0} tok` }),
-        ),
-        h('div', { className: 'ad-toolbar' },
-          h('button', {
-            type: 'button',
-            className: 'ad-btn ad-btn-ghost',
-            disabled: checking,
-            onClick: () => runSelfCheck({ apply: false }),
-          }, t.selfCheckRun),
-          h('button', {
-            type: 'button',
-            className: 'ad-btn',
-            disabled: checking,
-            onClick: () => runSelfCheck({ apply: true, mergeSkills: mergeSkillsOn }),
-          }, t.selfCheckApply),
-        ),
-        mergeToggle,
-        reportCard,
-      );
+      const RULE_TYPE_LABEL = { preference: t.ruleTypePreference, boundary: t.ruleTypeBoundary, workflow: t.ruleTypeWorkflow, principle: t.ruleTypePrinciple };
+      const RULE_STATUS_LABEL = { active: t.ruleStatusActive, candidate: t.ruleStatusCandidate, disabled: t.ruleStatusDisabled };
+      const STRENGTH_LABEL = { must: t.ruleStrengthMust, must_not: t.ruleStrengthMustNot, prefer: t.ruleStrengthPrefer, suggest: t.ruleStrengthSuggest };
+      const RESOLUTION_LABEL = { prefer_a: t.ruleResolveA, prefer_b: t.ruleResolveB, keep_both: t.ruleResolveBoth, disable_both: t.ruleResolveNone };
 
       const settingsTab = h('div', { className: 'ad-card' },
         h('div', { className: 'ad-card-title' }, t.settingsTitle),
@@ -1529,12 +2057,6 @@ window.__ModuleLoader__.load({
           checked: settings.autoConsolidate !== false,
           label: t.setAutoConsolidate,
           onChange: (next) => saveSettings({ autoConsolidate: next }),
-        }),
-        h(Switch, {
-          checked: settings.exportToBackend !== false,
-          label: t.setExport,
-          hint: t.setExportHint,
-          onChange: (next) => saveSettings({ exportToBackend: next }),
         }),
         // Live capture is opt-in and costs a model call per session: on a machine
         // with hundreds of unarchived sessions, turning it on silently would be
@@ -1624,10 +2146,122 @@ window.__ModuleLoader__.load({
           }),
         ),
         h('div', { className: 'ad-hint' }, t.llmHint),
+        // Maintenance lives here rather than in tabs of its own. Both the one-click
+        // tidy and the rule centre are things you touch rarely; folding them into
+        // collapsed sections keeps the tab bar short without losing the machinery.
+        h('details', { className: 'ad-fold' },
+          h('summary', { className: 'ad-fold-head' }, t.tabMaintain),
+          h('div', { className: 'ad-fold-body' },
+            h('div', { className: 'ad-hint' }, t.selfCheckHint),
+            h('div', { className: 'ad-stats' },
+              h(Stat, { label: t.tabFacts, value: String(factStats?.live ?? status?.counts?.facts ?? 0) }),
+              h(Stat, { label: t.tabTopics, value: String(topicList.length) }),
+              h(Stat, { label: t.tabSkills, value: String(skillList.length) }),
+            ),
+            // Folding duplicate skills rewrites the skill catalogue, so it stays an
+            // explicit opt-in rather than something the default tidy does.
+            h('label', { className: 'ad-check-row' },
+              h('input', {
+                type: 'checkbox',
+                className: 'ad-check',
+                checked: mergeSkillsOn,
+                onChange: (event) => setMergeSkillsOn(event.target.checked === true),
+              }),
+              h('span', null, t.selfCheckMergeSkills),
+            ),
+            checkReport
+              ? h('div', { className: 'ad-subcard' },
+                  h('div', { className: 'ad-subcard-title' }, t.organizeDone),
+                  h('div', { className: 'ad-session-facts' },
+                    // `before`/`after` come from the health reader, so `facts` is an
+                    // object ({live, invalidated, topics, byKind}) — print the live count,
+                    // never the object itself.
+                    h('span', { className: 'ad-tag ad-tag-ok' }, `${t.tabFacts}: ${checkReport.before?.facts?.live ?? checkReport.before?.facts ?? 0} → ${checkReport.after?.facts?.live ?? checkReport.after?.facts ?? 0}`),
+                    h('span', null, `${t.tabMemories}: ${checkReport.before?.memories ?? 0} → ${checkReport.after?.memories ?? 0}`),
+                    h('span', null, `${t.selfCheckStale} ${checkReport.retiredFacts ?? 0}`),
+                  ),
+                )
+              : null,
+          ),
+        ),
+        h('details', { className: 'ad-fold' },
+          h('summary', { className: 'ad-fold-head' }, `${t.tabRules}${ruleConflicts.length > 0 ? ` (${ruleConflicts.length})` : ''}`),
+          h('div', { className: 'ad-fold-body' },
+            h('div', { className: 'ad-hint' }, t.rulesHint),
+            h('div', { className: 'ad-stats' },
+              h(Stat, { label: t.ruleStatActive, value: String(ruleList.filter((r) => r.status === 'active').length) }),
+              h(Stat, { label: t.ruleStatCandidate, value: String(ruleList.filter((r) => r.status === 'candidate').length) }),
+              h(Stat, { label: t.ruleStatConflicts, value: String(ruleConflicts.length) }),
+            ),
+            h('div', { className: 'ad-toolbar' },
+              h('button', { type: 'button', className: 'ad-btn ad-btn-ghost', disabled: rulesLoading, onClick: loadRules }, t.ruleReload),
+              ruleBusy ? h('span', { className: 'ad-hint' }, t.ruleWorking) : null,
+            ),
+            ruleConflicts.length > 0
+              ? h('div', { className: 'ad-rule-conflicts' }, ruleConflicts.map((conflict) => h('div', { key: conflict.key, className: 'ad-rule-conflict' },
+                h('div', { className: 'ad-rule-conflict-head' },
+                  h('strong', null, t.ruleConflictTitle),
+                  h('span', { className: 'ad-hint' }, conflict.resolution && conflict.resolution !== 'unresolved'
+                    ? `${t.ruleConflictDecided}: ${RESOLUTION_LABEL[conflict.resolution] ?? conflict.resolution}`
+                    : t.ruleConflictOpen),
+                ),
+                h('div', { className: 'ad-rule-conflict-pair' },
+                  h('div', { className: 'ad-rule-side' },
+                    h('span', { className: 'ad-rule-side-tag' }, t.ruleSideA),
+                    h('span', null, String(conflict.a?.text ?? conflict.a?.action ?? conflict.a?.id ?? '')),
+                  ),
+                  h('div', { className: 'ad-rule-side' },
+                    h('span', { className: 'ad-rule-side-tag' }, t.ruleSideB),
+                    h('span', null, String(conflict.b?.text ?? conflict.b?.action ?? conflict.b?.id ?? '')),
+                  ),
+                ),
+                h('div', { className: 'ad-toolbar' },
+                  ['prefer_a', 'prefer_b', 'keep_both', 'disable_both'].map((resolution) => h('button', {
+                    type: 'button',
+                    key: resolution,
+                    className: 'ad-btn ad-btn-ghost ad-btn-sm',
+                    disabled: Boolean(ruleBusy),
+                    onClick: () => ruleAction({ action: 'resolve', key: conflict.key, resolution }, `resolve:${resolution}`),
+                  }, RESOLUTION_LABEL[resolution])),
+                ),
+                h('div', { className: 'ad-hint' }, t.ruleConflictNote),
+              )))
+              : null,
+            ruleList.length === 0
+              ? h('div', { className: 'ad-hint' }, rulesLoading ? '…' : t.rulesEmpty)
+              : h('div', { className: 'ad-rule-list' }, ruleList.map((rule) => h('div', { key: rule.id, className: 'ad-rule-row' },
+                h('div', { className: 'ad-rule-row-head' },
+                  h('span', { className: `ad-rule-pill ad-rule-pill-${rule.status ?? 'candidate'}` }, RULE_STATUS_LABEL[rule.status] ?? rule.status),
+                  h('span', { className: 'ad-rule-type' }, RULE_TYPE_LABEL[rule.type] ?? rule.type ?? ''),
+                  h('span', { className: 'ad-rule-strength' }, STRENGTH_LABEL[rule.strength] ?? rule.strength ?? ''),
+                  h('span', { className: 'ad-rule-text' }, String(rule.text ?? rule.action ?? rule.id)),
+                ),
+                rule.reason ? h('div', { className: 'ad-hint' }, String(rule.reason)) : null,
+                h('div', { className: 'ad-toolbar' },
+                  rule.status === 'candidate'
+                    ? h('button', {
+                      type: 'button',
+                      className: 'ad-btn ad-btn-ghost ad-btn-sm',
+                      disabled: Boolean(ruleBusy),
+                      onClick: () => ruleAction({ action: 'approve', id: rule.id }, `approve:${rule.id}`),
+                    }, t.ruleApprove)
+                    : null,
+                  rule.status === 'active'
+                    ? h('button', {
+                      type: 'button',
+                      className: 'ad-btn ad-btn-ghost ad-btn-sm',
+                      disabled: Boolean(ruleBusy),
+                      onClick: () => ruleAction({ action: 'withdraw', id: rule.id }, `withdraw:${rule.id}`),
+                    }, t.ruleWithdraw)
+                    : null,
+                ),
+              ))),
+          ),
+        ),
       );
 
       return h('div', { className: 'ad-view', 'data-dsh-plugin': PANEL_ID },
-        h('style', null, CSS),
+        h('style', null, CSS + spaceCssConst + ruleCssConst + foldCssConst),
         h('div', { className: 'ad-head' },
           h('div', { className: 'ad-title-row' },
             h('div', { className: 'ad-title' }, t.title),
@@ -1636,7 +2270,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'ad-sub' }, t.subtitle),
         ),
         h('div', { className: 'ad-tabs' },
-          ['overview', 'sessions', 'live', 'topics', 'facts', 'memories', 'skills', 'selfcheck', 'settings'].map((key) => h('button', {
+          ['overview', 'sessions', 'memory', 'live', 'skills', 'settings'].map((key) => h('button', {
             type: 'button',
             key,
             className: `ad-tab${tab === key ? ' ad-tab-on' : ''}`,
@@ -1645,11 +2279,8 @@ window.__ModuleLoader__.load({
             overview: t.tabOverview,
             sessions: `${t.tabSessions}${sessionList.length > 0 ? ` (${sessionList.length})` : ''}`,
             live: `${t.tabLive}${(liveStats?.pending ?? 0) > 0 ? ` (${liveStats.pending})` : ''}`,
-            topics: `${t.tabTopics}${topicList.length > 0 ? ` (${topicList.length})` : ''}`,
-            facts: `${t.tabFacts}${factList.length > 0 ? ` (${factList.length})` : ''}`,
-            memories: `${t.tabMemories}${memoryList.length > 0 ? ` (${memoryList.length})` : ''}`,
+            memory: `${t.tabMemory}${topicList.length + factList.length > 0 ? ` (${topicList.length + factList.length})` : ''}`,
             skills: `${t.tabSkills}${skillList.length > 0 ? ` (${skillList.length})` : ''}`,
-            selfcheck: t.tabSelfCheck,
             settings: t.tabSettings,
           }[key])),
         ),
@@ -1658,12 +2289,9 @@ window.__ModuleLoader__.load({
         loading ? h('div', { className: 'ad-hint' }, t.loading) : null,
         tab === 'overview' ? overview : null,
         tab === 'sessions' ? sessionsTab : null,
+        tab === 'memory' ? memoryTab : null,
         tab === 'live' ? liveTab : null,
-        tab === 'topics' ? topicsTab : null,
-        tab === 'facts' ? factsTab : null,
-        tab === 'memories' ? memoriesTab : null,
         tab === 'skills' ? skillsTab : null,
-        tab === 'selfcheck' ? selfCheckTab : null,
         tab === 'settings' ? settingsTab : null,
       );
     }

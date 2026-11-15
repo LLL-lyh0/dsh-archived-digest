@@ -1,4 +1,4 @@
-# dsh-archived-digest · 归档会话提炼
+# dsh-archived-digest · 工作记忆
 
 把**已归档的会话**压缩成一条条记忆和可复用技能，统一存放管理；再可选地回收那些日志占用的磁盘空间。自动清理可以整个关掉，也可以手动挑选要提炼哪几个归档会话。
 
@@ -15,7 +15,6 @@ DSH 的归档只是把会话从列表里收起来——日志文件仍然完整�
 - **事实级写入（mem0）**——把每个会话的结论拆成一条条事实，逐条决定 `ADD / UPDATE / NOOP`。同一件事换个说法说是 **UPDATE**（旧结论标 `validUntil` 退役，不删），一模一样是 **NOOP**（只刷新 `lastSeenAt`），只有新话题才 **ADD**。这样纠正过的结论不会和错误的旧结论并排躺着。</br>参考：[mem0 的 ADD/UPDATE/DELETE 抽取管线](https://github.com/mem0ai/mem0)
 - **时效而非覆盖（Zep/Graphiti）**——退役的事实保留 `validUntil` 和 `supersededBy`，所以"八月时我们以为是什么"仍然答得出来。</br>参考：[Zep: A Temporal Knowledge Graph Architecture for Agent Memory](https://arxiv.org/abs/2501.13956)
 - **主题聚合**——事实按主题聚成尽量少的几块，每块正文里的每个条目都带 `^f00012` 这样的出处，可以追回产生它的会话。整合是**幂等**的：主题是事实的纯函数，跑两遍不会变成两份。
-- **可选导出**——检测到本机装了记忆插件（OpenViking / Mnemon）时可以把聚合结果推过去；**本地台账始终是真相源**，推送失败只记录原因，不回写。
 
 聚合这一层有两个坑，都靠能在真实台账上跑的数字才发现：
 
@@ -46,17 +45,14 @@ $DSH_HOME/archived-digest/
 
 ## 面板
 
-左侧栏多一个「归档会话提炼」入口（`order: 12`，在 github-manager 之后），九个标签页：
+左侧栏多一个「工作记忆」入口（`order: 12`，在 github-manager 之后），六个标签页：
 
-- **总览** — 归档条数、磁盘占用、提炼进度、自动开关状态、最近几次跑批记录。
-- **归档会话** — 一列所有归档会话，带状态徽章（待提炼 / 已提炼 / 已清理 / 失败 / 缺失 / 已固定）。前有复选框，可以手动勾选要提炼哪几个；顶部有「全选待提炼」「提炼所选」。
+- **总览** — 归档条数、磁盘占用、提炼进度、自动开关状态、最近几次跑批记录，以及可交互的 3D 记忆词云（类 → 主题 → 提炼内容 → 原始文档）。词云可拖拽旋转、滚轮缩放、点图例过滤分组、拖密度滑杆控制显示条数；默认不自转，按「自动旋转」才转。
+- **会话** — 一列所有归档会话，带状态徽章（待提炼 / 已提炼 / 已清理 / 失败 / 缺失 / 已固定）。前有复选框，可以手动勾选要提炼哪几个；顶部有「全选待提炼」「提炼所选」「归档所选」。
+- **记忆中心** — 主题、事实、记忆三张表其实是同一个库的三个视图，所以合成一页，用分段开关切换；顶部是「一键整理」和刷新。主题档带检索框，条目里的 `^f00001` 出处可以追回会话；事实档带「显示已失效」与逐条「忘记」（唯一会真正删行的操作，会二次确认）。
 - **进行中** — 未归档的实时会话（见下节）。每行显示水位线 `lastSeq`、待提炼字节数，带「只读」徽章；可以整批提炼，也可以只提炼某一条的**新内容**。
-- **主题记忆** — 聚合出的主题，每个条目带 `^f00001` 出处；顶部有「重新整合」「导出到记忆后端」和检索框。
-- **事实** — 事实台账：文本、类型、强度、出处；「显示已失效」展开被取代的旧事实（带 `→ 新 id`）；每条可以「忘记」（唯一会真正删行的操作，会二次确认）。
-- **记忆** — 逐会话的 markdown 记忆，可搜索、可展开看原文。
 - **技能** — 已提炼的技能，标注是否已发布到技能中心。
-- **自检** — 测量与压缩记忆本身（见下节）。「只统计，不改动」和「执行精简」是两个分开的按钮。
-- **设置** — 下面那些开关，改完即存。
+- **设置** — 那些开关，改完即存。页面底部有两个折叠区：**维护**（一键整理、技能合并选项、上次整理前后的报告）与**规则**（治理层，未裁决冲突排最前，四个裁决按钮只记录不删除；规则列表带状态徽章与「确认生效 / 停用」）。这两块都是低频操作，收进折叠区才不至于把标签栏撑长。
 
 ## 设置
 
@@ -71,17 +67,11 @@ $DSH_HOME/archived-digest/
 | `extractSkills` | `true` | 是否顺带提炼可复用技能 |
 | `extractFacts` | `true` | 是否把结论拆成事实行进台账（去重/可被取代） |
 | `autoConsolidate` | `true` | 提炼后是否自动重算主题 |
-| `exportToBackend` | `true` | 整合后是否推给已挂载的记忆插件（没有就跳过） |
 | `captureLiveSessions` | `false` | 是否也提炼**未归档**的实时会话（见下节） |
 | `liveMaxPerRun` | `2` | 每次自动跑批最多提炼几个实时会话 |
 | `liveSettleSeconds` | `90` | 实时会话静默多少秒后算结束 |
-| `incrementalLiveCapture` | `false` | 对**进行中**会话做增量提炼（只读，见下节） |
-| `incrementalMinEvents` | `40` | 新事件少于这么多就不值得调一次模型 |
-| `selfCheckEnabled` | `false` | 后台定期自检精简 |
-| `selfCheckIntervalMinutes` | `720` | 自检间隔 |
-| `selfCheckApply` | `false` | 后台自检是否真的执行（关着就只测量） |
-| `selfCheckMergeSkills` | `false` | 自检时是否合并重复技能（风险最高的一步，默认不做） |
-| `selfCheckPurgeTrash` | `false` | 自检时是否清空回收站 |
+| `selfCheckMergeSkills` | `false` | 整理时是否合并重复技能（风险最高的一步，默认不做） |
+| `selfCheckPurgeTrash` | `false` | 整理时是否清空回收站 |
 | `maxSourceChars` | `14000` | 送给模型的原始转录上限（从尾部往前截，结论在尾部） |
 | `maxTokens` | `2400` | 模型输出上限 |
 | `provider` / `model` | 空 | 自动跑批用哪条路由；留空则按 provider 注册顺序兜底 |
@@ -130,25 +120,25 @@ $DSH_HOME/archived-digest/
 
 **部分提炼的会话不能被清理。** 只提炼到 `seq=9646` 的会话，它的完整内容还没进记忆；`cleanupSession` 因此加了一道 `PARTIAL_DIGEST` 门禁，拒绝删这种会话的日志。同时 `needsDigest` 让 partial 会话仍然可以接受一次**完整**提炼——否则它会卡在「既不能清理、也不会再提炼」的死角里。
 
-## 自检精简：记忆自己也会变脏
+## 整理：记忆自己也会变脏
 
-提炼会不断往里加东西，时间一长记忆自己就成了新的噪声源。自检就是回头收拾它。先测量，再决定要不要动手——这两个动作在面板上是两个分开的按钮。
+提炼会不断往里加东西，时间一长记忆自己就成了新的噪声源。整理就是回头收拾它。面板上只有一个「一键整理」按钮（记忆中心页），执行前会二次确认——因为这一步会重建主题、合并技能、按保留期清理已失效事实，不会静默发生。
 
-**为什么技能目录是最大的成本。** 技能会被宿主注入每一轮对话，所以它是**永久**开销，而且单调增长。本机实测：142 个技能、12841 字符、**约 3669 token 每一轮**。这比 facts 台账的噪声严重得多，所以自检把它排第一位。
+**为什么技能目录是最大的成本。** 技能会被宿主注入每一轮对话，所以它是**永久**开销，而且单调增长。本机实测：142 个技能、12841 字符、**约 3669 token 每一轮**。这比 facts 台账的噪声严重得多，所以整理把它排第一位。
 
 **三类动作，风险递增：**
 
 | 动作 | 做什么 | 默认 |
 | --- | --- | --- |
-| 重复事实合并 | 文本高度相似的同 kind 事实，保留强的、把弱的标 `validUntil` + `supersededBy` | 测量时只报告 |
-| 失效事实清理 | 强度低于地板的 `open` 类事实标为失效 | 同上 |
-| 重复技能合并 | 名字/描述高度相似的技能合成一个 | **默认关**，需显式勾选 |
+| 重复事实合并 | 文本高度相似的同 kind 事实，保留强的、把弱的标 `validUntil` + `supersededBy` | 整理时执行 |
+| 失效事实清理 | 强度低于地板的 `open` 类事实标为失效 | 整理时执行 |
+| 重复技能合并 | 名字/描述高度相似的技能合成一个 | **默认关**，需在维护折叠区显式勾选 |
 
-**永远不会 delete。** 除了用户手动「忘记」，自检对事实只做 supersede——保留 `validUntil`、`supersededBy`、`supersededReason`，所以随时能看见「这条为什么被取代」。
+**永远不会 delete。** 除了用户手动「忘记」，整理对事实只做 supersede——保留 `validUntil`、`supersededBy`、`supersededReason`，所以随时能看见「这条为什么被取代」。
 
 **阈值为什么是 0.75 而不是写入期的 0.5。** 在真实 1755 条事实上标定过：0.5–0.6 是「同话题不同事实」的假阳性带（例如 0.510 的「把代码注释里的历史断言与 git 提交版本对质」vs「会话未提供 git 是否可用的信息」——这显然是两件事）。0.9 以上才是真复述。写入期用 0.5 是因为那条路径有人看着、且合并是可逆的；无人值守的 housekeeping 不能拿 0.5 赌，静默毁掉两条不同事实不可接受。实测在 0.75 下 100 个候选对收敛到 **8 组真重复**。
 
-**「只统计」也会算完整代价。** 测量那一次仍然要比较 153 万个事实对（本机实测 `pairsCompared: 1539135`）——所以它是按钮，不是每秒轮询的东西。后台自检默认关闭（`selfCheckEnabled: false`）。
+**整理本身也会算完整代价。** 一次整理仍然要比较 153 万个事实对（本机实测 `pairsCompared: 1539135`）——所以它是按钮，不是每秒轮询的东西。
 
 ## Agent 工具
 
@@ -167,28 +157,61 @@ action: topics       # 聚合出的主题
 action: facts        # 事实台账（含失效历史）
 action: recall       # 检索记忆（query=...）
 action: remember     # 手动加一条事实，走同一套合并管线
-action: consolidate  # 重算主题
-action: export       # 推给已挂载的记忆插件
-# 进行中会话与自检
+action: compact      # 一键整理：重算主题、合并技能、按保留期退休失效事实
+# 进行中会话
 action: live         # 未归档的实时会话（含水位线）
 action: live-digest  # 对进行中会话做只读增量提炼
-action: selfcheck    # 测量或执行记忆精简（apply / mergeSkills / purgeTrash）
-action: health       # 一次拿全：事实、技能目录成本、回收站、游标
+# 治理层
+action: rules        # 规则中心：list / add / approve / withdraw / conflicts / resolve / context
+action: space        # 3D 记忆图谱（类 → 主题 → 提炼内容 → 原始文档）
+action: content      # 原文归档：按会话或关键词取原文片段
+action: organize     # 同 compact（面板「一键整理」走这条路）
+action: archive-idle # 归档久未打开的会话原文（只增不删）
+action: archive      # 归档指定会话的原文
+action: organize     # 一键整理：重算主题 + 精简技能 + 剪枝过期事实
+action: archive-idle # 归档久未打开的会话原文（不删任何东西）
+action: archive      # 归档指定会话原文
 ```
 
 `inspect` 只是解码加去噪，不调模型，适合先看看这个会话到底有没有值得留的东西。`remember` 也走同一个合并管线，所以你补一条和已有结论同义的事实会更新它，而不是并存。
 
+## 治理层：权威链、规则、冲突
+
+事实台账回答「我知道什么」，治理层回答「谁的结论优先，以及哪些话是硬的」。
+
+**权威链**（`lib/authority.js`）：每条事实都带一个来源等级，冲突时按它排序而不是按新旧或强度——同样的问题每次都得到同样的答案：
+
+```
+current_instruction (6) > task_constraint (5) > project_rule (4)
+      > domain_rule (3) > personal_preference (2)
+      > model_suggestion (1) > imported_unconfirmed (0)
+```
+
+等级从显式 `authority` 取，否则从 `confirmation` / `source` / `kind` 推导；**说不出出处的按 `model_suggestion` 算**，所以一条没标注的事实永远不会盖过用户确认过的结论。
+
+**规则中心**（`lib/rules.js` + `lib/rules-store.js`）：条件是**受限 JSON 树**，不是自由文本也不是 SQL。算子被白名单限定在 `and/or/not/eq/ne/gt/gte/lt/lte/in/exists`，每个叶子路径必须在 `CONDITION_FIELDS`（`kind/topic/scope/object/source/state/priority`）里，取值走 `hasOwnProperty` 所以碰不到原型链。没有 `eval`，没有查询拼接。
+
+三条硬性质：
+
+| 性质 | 做法 | 为什么 |
+| --- | --- | --- |
+| 裁决不删数据 | 冲突裁决只写 `adjudications`，规则本体与版本保留；`withdraw` 是 `status` 变更 + `validUntil` | 一次判断失误不该让一条规则永久消失 |
+| 硬约束不被预算裁掉 | `must`/`must_not` 超出预算时返回 `hard_constraints_exceed_budget` 并报 `required`/`overflow`，**不静默丢弃** | 悄悄丢掉一条「禁止」比报错危险得多 |
+| 生效 ≠ 授权 | 规则只影响上下文，不触发任何动作 | 一条被提炼出来的偏好不该变成执行许可 |
+
+审核三档 `auto / semi / manual`，默认 `semi`：硬约束与高影响范围进候选等人工确认，软偏好直接生效——放走一条建议很便宜，让一条没确认的约束去指挥提示词不便宜。
+
+面板设置页的「规则」折叠区把未裁决冲突排在最前，四个按钮（采用 A / 采用 B / 都保留 / 都暂停）都只记录裁决，并明确写着「裁决不删除规则」。
+
 ## 和记忆插件的关系
 
-本机装过三个记忆插件，但它们的状态不一样，这决定了插件怎么对接：
+本机装过三个记忆插件。本插件**不向任何后端写数据**：本地台账是唯一真相源，导出层已经移除（原来那套「检测到 OpenViking / Mnemon 就推过去」的逻辑，本机从头到尾没成功推送过一次——`state.exports` 从未产生记录，`lib/backends.js` 也已删除）。所以这里只留一份状态说明，帮助你知道本机还有哪些记忆实现：
 
-| 插件 | 本机状态 | 对接方式 |
+| 插件 | 本机状态 | 说明 |
 | --- | --- | --- |
-| `@openviking/dsh-memory-plugin` | 已启用，但服务端 `127.0.0.1:1933` **从未监听** | 只做检测：它 `provide('openvikingMemory')` 但**没有文档写入 API**，只有会话捕获。明确返回 `NO_WRITE_API` 而不是伪造一次调用 |
-| `dsh-mnemon` | 已安装但**未启用**（不在 bundles 里） | 检测 `mnemon_*` 工具，有就调 `mnemon_remember` |
+| `@openviking/dsh-memory-plugin` | profile 里已 `disabled: true` | 原来只做检测，且它没有文档写入 API（只有会话捕获） |
+| `dsh-mnemon` | 已安装但**未启用**（不在 bundles 里） | 未对接 |
 | `memory-eternal` | 已安装但**未启用** | 未对接 |
-
-判据写在 `lib/backends.js` 里：**本地台账是真相源，后端只是镜像**。导出失败记录原因并显示，不回写台账；没有后端时面板直接说「本地存储就是唯一落盘处」，而不是给一个点了没反应的按钮。
 
 ## 安装
 
@@ -226,13 +249,14 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:58902/api/dsh-archived
 
 ```bash
 node scripts/selftest.mjs      # 解码 / 提炼 / 清理 / JSON 修复 / 截断收缩，22 项
-node scripts/hosttest.mjs      # 假 ctx 挂载整个 Host，37 项
-node scripts/clienttest.mjs    # 迷你 React 渲染面板（含 9 个 tab），90 项
-node scripts/memorytest.mjs    # 事实合并 / 时效 / 主题 / 检索 / 后端，27 项
+node scripts/hosttest.mjs      # 假 ctx 挂载整个 Host（含治理层），49 项
+node scripts/clienttest.mjs    # 迷你 React 渲染面板（含 6 个 tab），91 项
+node scripts/memorytest.mjs    # 事实合并 / 时效 / 主题 / 检索 / 权威加权，22 项
 node scripts/livetest.mjs      # 实时会话范围 / 静默窗口 / 清理不变式，21 项
-node scripts/incrementaltest.mjs # 水位线 / 增量取数 / 回退 / 部分提炼门禁 / 自检阈值，27 项
+node scripts/incrementaltest.mjs # 水位线 / 增量取数 / 回退 / 部分提炼门禁 / 阈值，27 项
 node scripts/assemblertest.mjs # 流式分片归类 / 降级 shim / 预算升级，27 项
 node scripts/copytest.mjs      # 面板语言：中文界面必须是中文，16 项
+node scripts/rulestest.mjs     # 权威链 / 受限期条件 / 冲突裁决 / 硬约束预算，56 项
 node scripts/skillcompat.mjs  # SKILL.md 对技能中心可解析，23 项
 node scripts/mirrortest.mjs   # 技能发布与不覆盖用户技能，14 项
 node scripts/e2e.mjs          # 真实归档会话（63.6 MB / 4063 轮）走完提炼 → 事实 → 主题
@@ -245,7 +269,11 @@ node scripts/clustermetric.mjs # 在真实 facts.json 上打出聚类分布（�
 
 全部离线跑，不发网络请求，不碰真实 store。测试里临时改了 `DSH_HOME` 或 `DSH_ARCHIVED_DIGEST_SKILLS`，所以不会往你真实的 `~/.dsh/skills` 里丢假技能。
 
-记忆层的关键性质都配了**反向验证**——把实现改回错误的写法，对应用例必须变红。已验证的有：改回粗粒度分词会让三条用例红（同义复述被判为新事实）；让 `validUntil` 不落盘会让三条红；去掉检索相关性闸门会让「不相关查询返回 0 条」变红（它返回了全部 3 条）；去掉静默窗口会让「正在进行的会话不该被提炼」变红；去掉归档排除会让「实时清单不得包含归档会话」变红（它多吐了一条）；把流分片里的 `reasoning-delta` 改回写进 text 槽位会让 5 条红，忽略 `finish.reason` 会让 3 条红；让主题聚类的 `subject()` 无视显式主题名，会让「同一主题、毫无共同用词的两条事实必须聚到一起」变红（它裂成了 2 个主题）；把「截断后缩小输入」的循环停掉，会让「截断的提炼要缩小转录而不是只加预算」变红（它报 `MAX_TOKENS` 而不是成功）；把面板「只统计」的 `apply: false` 改成 `true`，会让「测量不得改动数据」变红（`incrementaltest` 里另有 8 个 mutation 覆盖水位线与自检阈值）。
+记忆层的关键性质都配了**反向验证**——把实现改回错误的写法，对应用例必须变红。已验证的有：改回粗粒度分词会让三条用例红（同义复述被判为新事实）；让 `validUntil` 不落盘会让三条红；去掉检索相关性闸门会让「不相关查询返回 0 条」变红（它返回了全部 3 条）；去掉静默窗口会让「正在进行的会话不该被提炼」变红；去掉归档排除会让「实时清单不得包含归档会话」变红（它多吐了一条）；把流分片里的 `reasoning-delta` 改回写进 text 槽位会让 5 条红，忽略 `finish.reason` 会让 3 条红；让主题聚类的 `subject()` 无视显式主题名，会让「同一主题、毫无共同用词的两条事实必须聚到一起」变红（它裂成了 2 个主题）；把「截断后缩小输入」的循环停掉，会让「截断的提炼要缩小转录而不是只加预算」变红（它报 `MAX_TOKENS` 而不是成功）；把面板「一键整理」的确认框去掉，会让「整理必须先问过」变红；把记忆中心的分段开关删掉一个视图，会让「记忆中心提供三个视图」变红（`incrementaltest` 里另有 8 个 mutation 覆盖水位线与阈值）。
+
+治理层同样做过反向验证。`rulestest.mjs` 的两条判据都是写完之后**先失败才补对的**：`rulesForContext` 原本只按裁决过滤、忘了滤掉 `status: 'disabled'`，于是「已停用的规则不得进上下文」一开始就是红的，修好才转绿——把 `const live = rules.filter(...)` 改回 `const live = rules` 该用例立刻复红。另一条更隐蔽：`applyAdjudication` 原本在 `prefer_a` / `prefer_b` 分支里**只记录赢家、不排除输家**，结果裁决等于没裁；因为两个分支对称，只测一边会让另一边漏网——现在四条裁决（A / B / 都保留 / 都暂停）各有一条断言，把 `prefer_a` 分支里的 `excluded.add(conflict.b)` 删掉会精确地让「prefer_a drops the loser」变红。
+
+权威加权也验过。`recall` 给 `searchFacts` 传 `authorityWeight: 2`，让「用户确认过的话」压过「模型猜的、但恰好词更像的一条」。这条测试刻意让低权威的那条**更贴题**：于是不加权时它以 `relevance` 领先，加权后必须被反超。把 `lib/facts.js` 里那行 `score += (authorityRank(factAuthority(fact)) / 6) * authorityWeight;` 注释掉，用例立刻报「the user-stated fact should lead once authority is weighted」；恢复后转绿。权重为 0 时必须与旧行为逐字节一致，这一条也一并断言，免得默认调用方被悄悄改排序。
 
 ## 十四个实现上的坑（都已在代码里处理）
 

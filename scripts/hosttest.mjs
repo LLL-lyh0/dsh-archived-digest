@@ -52,7 +52,7 @@ try {
   apply(fakeCtx, config);
 
   check('apply() registered the HTTP surface', registered.routes.length === 1, registered.routes[0]?.path);
-  check('apply() registered the agent tool', registered.tools.some((tool) => tool.name === 'archived_digest'),
+  check('apply() registered the agent tool', registered.tools.some((tool) => tool.name === 'working_memory'),
     registered.tools.map((tool) => tool.name).join(','));
   check('every registration is wrapped in ctx.effect()', registered.effects.length >= 2, registered.effects.join(' | '));
 
@@ -200,7 +200,7 @@ try {
     (afterStatus.json?.failures ?? []).map((entry) => entry.code).join(','));
 
   // ── the agent tool ───────────────────────────────────────────────────────
-  const tool = registered.tools.find((entry) => entry.name === 'archived_digest');
+  const tool = registered.tools.find((entry) => entry.name === 'working_memory');
   const toolStatus = await tool.execute({ action: 'status' });
   check('tool status works', toolStatus?.ok === true && toolStatus.counts.archived > 0, `archived=${toolStatus?.counts?.archived}`);
   const toolSessions = await tool.execute({ action: 'sessions' });
@@ -209,8 +209,81 @@ try {
   check('tool rejects an unknown action', toolBad?.ok === false, toolBad?.code);
   const toolInspect = await tool.execute({ action: 'inspect', sessionIds: [target] });
   check('tool inspect works', toolInspect?.ok === true, `${toolInspect?.chars} chars`);
-  const rendered = tool.output.render(toolBad);
+  // DSH core calls `output.render(args, value)`: the RESULT is the second argument.
+  // Always render with two arguments here — a one-argument call passed the args
+  // object as the value and echoed the call parameters back to the model, which is
+  // exactly how the 2026-11-15 render regression stayed invisible to this file.
+  const renderedStatus = tool.output.render({ action: 'status' }, toolStatus);
+  check('tool render projects the RESULT, not the call arguments',
+    Array.isArray(renderedStatus)
+      && renderedStatus[0]?.text?.includes('counts')
+      && !renderedStatus[0]?.text?.includes('"action"'),
+    renderedStatus[0]?.text?.slice(0, 80));
+  const rendered = tool.output.render({ action: 'nope' }, toolBad);
   check('tool render handles failures', Array.isArray(rendered) && rendered[0]?.text?.includes('失败'), rendered[0]?.text?.slice(0, 60));
+
+  // ── governance: the rules surface and the tool action ────────────────────
+  // The rule center is only useful if both entry points reach the same ledger,
+  // so drive the HTTP route and the agent tool against one store.
+  const rulesEmpty = await call('GET', '/api/dsh-archived-digest/rules?action=list');
+  check('/rules lists an empty center', rulesEmpty.status === 200 && Array.isArray(rulesEmpty.json?.rules)
+    && rulesEmpty.json.rules.length === 0, `status ${rulesEmpty.status}, ${rulesEmpty.json?.rules?.length} rules`);
+
+  const added = await call('POST', '/api/dsh-archived-digest/rules', {
+    action: 'add',
+    type: 'boundary',
+    strength: 'must_not',
+    action_text: 'never force-push a shared branch',
+    reason: 'stated by the user',
+    authority: 'current_instruction',
+    condition: { path: 'scope', op: 'eq', value: 'shared' },
+  }, { 'x-dsh-archived-digest': '1' });
+  check('/rules adds a rule', added.status === 200 && added.json?.ok === true, added.json?.error ?? `status ${added.status}`);
+  const addedId = added.json?.rule?.id;
+  check('a hard rule is held for review under the default mode', added.json?.rule?.status === 'candidate',
+    String(added.json?.rule?.status));
+
+  const badCondition = await call('POST', '/api/dsh-archived-digest/rules', {
+    action: 'add',
+    type: 'boundary',
+    strength: 'must',
+    action_text: 'x',
+    condition: { path: 'nonsense', op: 'eq', value: 1 },
+  }, { 'x-dsh-archived-digest': '1' });
+  check('a malformed condition is refused over HTTP', badCondition.json?.ok === false, JSON.stringify(badCondition.json).slice(0, 120));
+
+  const approved = await call('POST', '/api/dsh-archived-digest/rules', { action: 'approve', id: addedId }, { 'x-dsh-archived-digest': '1' });
+  check('/rules approves a candidate', approved.json?.ok === true && approved.json?.rule?.status === 'active', String(approved.json?.rule?.status));
+
+  // The agent tool must reach the same ledger — one store, two entry points.
+  const toolRules = await tool.execute({ action: 'rules', rulesAction: 'list' });
+  check('the tool lists the same rules the route added',
+    toolRules?.ok === true && (toolRules?.rules ?? []).some((rule) => rule.id === addedId),
+    `${toolRules?.rules?.length} rules via tool`);
+
+  const contextViaTool = await tool.execute({ action: 'rules', rulesAction: 'context' });
+  check('the tool compiles a context containing the hard constraint',
+    contextViaTool?.ok === true && String(contextViaTool?.text ?? '').includes('never force-push'),
+    String(contextViaTool?.text ?? '').slice(0, 60));
+
+  // A hard constraint that cannot fit must fail loudly rather than be dropped.
+  const squeezed = await call('POST', '/api/dsh-archived-digest/rules', {
+    action: 'context', maxChars: 5,
+  }, { 'x-dsh-archived-digest': '1' });
+  check('an over-budget hard constraint is reported, not trimmed',
+    squeezed.json?.ok === false && squeezed.json?.error === 'hard_constraints_exceed_budget',
+    String(squeezed.json?.error));
+
+  // Withdraw is a status change; the rule must remain in the ledger.
+  const withdrawn = await call('POST', '/api/dsh-archived-digest/rules', { action: 'withdraw', id: addedId }, { 'x-dsh-archived-digest': '1' });
+  check('/rules withdraws without deleting', withdrawn.json?.ok === true && withdrawn.json?.rule?.status === 'disabled',
+    String(withdrawn.json?.rule?.status));
+  const afterWithdraw = await call('GET', '/api/dsh-archived-digest/rules?action=list');
+  check('the withdrawn rule is still in the ledger',
+    (afterWithdraw.json?.rules ?? []).some((rule) => rule.id === addedId), 'retained');
+
+  const unknownAction = await call('POST', '/api/dsh-archived-digest/rules', { action: 'nonsense' }, { 'x-dsh-archived-digest': '1' });
+  check('an unknown rules action is refused', unknownAction.json?.ok === false, String(unknownAction.json?.error));
 
   const failed = results.filter((entry) => !entry.ok);
   console.log(`\n${failed.length === 0 ? 'all' : failed.length + ' of'} ${results.length} checks passed`);

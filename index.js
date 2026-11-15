@@ -52,6 +52,7 @@ import {
   applyWrite,
   forgetFact,
   strengthOf,
+  tokensOf,
   FACT_KINDS,
 } from './lib/facts.js';
 import {
@@ -60,11 +61,35 @@ import {
   ingestDigestFacts,
   pruneTopics,
 } from './lib/consolidate.js';
-import { detectBackends, exportAll, buildExportDocument } from './lib/backends.js';
+import { readContentIndex, readArchivedTranscript, contentStats, archiveTranscript } from './lib/content-archive.js';
+import { buildSpaceGraph } from './lib/space-graph.js';
+import { extractFullSource } from './lib/session-log.js';
+import { factAuthority, authorityRank } from './lib/authority.js';
+import {
+  readRules,
+  writeRules,
+  createRule,
+  approveRule,
+  withdrawRule,
+  resolveConflict,
+  listConflicts,
+  activeRules,
+} from './lib/rules-store.js';
+import { compileRulesContext } from './lib/rules.js';
 
 export const inject = ['webServer', 'tools'];
 
 const NS = 'dsh-archived-digest';
+
+/**
+ * Automatic passes.
+ *
+ * These used to be settings, but nothing in the panel could change them, so in
+ * practice they were constants with extra steps. Keeping them here makes the
+ * schedule readable in one place instead of spread across a JSON file.
+ */
+const COMPACT_INTERVAL_MINUTES = 720;
+const INCREMENTAL_MIN_EVENTS = 40;
 const ROUTE_BASE = '/api/dsh-archived-digest';
 /**
  * Build stamp for the running instance. Exposed in /status so a stale host — one
@@ -74,7 +99,7 @@ const ROUTE_BASE = '/api/dsh-archived-digest';
 // Bumped whenever the plugin's own behaviour changes. The panel shows it, and
 // scripts/reload.sh asserts it, so "the fix did not help" can never secretly mean
 // "the host is still executing the previous module graph".
-const BUILD = 'selfcheck-tabs-12';
+const BUILD = 'render-contract-13';
 /** Mutating requests must carry this header (client marker, CSRF fence). */
 const CLIENT_MARKER_HEADER = 'x-dsh-archived-digest';
 const MAX_BODY_BYTES = 1 << 20;
@@ -99,8 +124,6 @@ const DEFAULT_SETTINGS = {
   extractFacts: true,
   /** Re-cluster topics automatically after a digest batch. */
   autoConsolidate: true,
-  /** Push consolidated memory to a mounted memory backend when one exists. */
-  exportToBackend: true,
   /**
    * Also digest *live* (not-yet-archived) sessions, so the conversation you just
    * had reaches memory. Off by default: this machine has 426 live sessions and
@@ -111,24 +134,6 @@ const DEFAULT_SETTINGS = {
   liveMaxPerRun: 2,
   /** A live log must be quiet this long before it counts as finished. */
   liveSettleSeconds: 90,
-  /**
-   * Digest the *new* part of a session that is still running.
-   *
-   * Separate from `captureLiveSessions`, which waits for a session to stop
-   * changing. This one reads a session mid-conversation, only takes events newer
-   * than its cursor, and never writes to the session — so it can remember a long
-   * conversation as it happens instead of forgetting the beginning by the time it
-   * ends. Off by default because it spends a model call per pass.
-   */
-  incrementalLiveCapture: false,
-  /** Minimim new events before a running session is worth another pass. */
-  incrementalMinEvents: 40,
-  /** Assess accumulated memory and compact it (self-check). */
-  selfCheckEnabled: false,
-  /** Minutes between automatic self-checks. */
-  selfCheckIntervalMinutes: 720,
-  /** Apply the self-check's repairs automatically (vs. only reporting them). */
-  selfCheckApply: false,
   /** Let a self-check merge near-duplicate skills (visible in the skills center). */
   selfCheckMergeSkills: false,
   /** Let a self-check purge quarantined trash directories. */
@@ -258,6 +263,41 @@ function createRunRegistry() {
 // ── operational functions (shared by HTTP and tools) ────────────────────────
 
 function buildOps(ctx, storeRootRef) {
+  /**
+   * Extract the windows of `text` that contain query tokens.
+   *
+   * Used to drill from a coarse memory hit into the original transcript without
+   * shipping the whole archived conversation back to the model. Intervals around
+   * hits are merged so overlapping matches become one readable excerpt.
+   */
+  function matchWindows(text, needles, { window = 260, max = 4 } = {}) {
+    if (!text || needles.size === 0) return [];
+    const lower = text.toLowerCase();
+    const intervals = [];
+    for (const needle of needles) {
+      const token = String(needle).toLowerCase();
+      if (token.length < 1) continue;
+      let from = 0;
+      let seen = 0;
+      while (seen < 20) {
+        const at = lower.indexOf(token, from);
+        if (at < 0) break;
+        intervals.push([Math.max(0, at - Math.floor(window / 2)), Math.min(text.length, at + Math.ceil(window / 2))]);
+        from = at + token.length;
+        seen += 1;
+      }
+    }
+    if (intervals.length === 0) return [];
+    intervals.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const merged = [];
+    for (const [start, end] of intervals) {
+      const last = merged[merged.length - 1];
+      if (last && start <= last[1]) last[1] = Math.max(last[1], end);
+      else merged.push([start, end]);
+    }
+    return merged.slice(0, max).map(([start, end]) => ({ text: text.slice(start, end).trim() }));
+  }
+
   const runs = createRunRegistry();
   const storeRoot = () => storeRootRef.value;
 
@@ -278,13 +318,12 @@ function buildOps(ctx, storeRootRef) {
       maxAttempts: 3,
     });
     const all = totalLogBytes();
-    let memory = { facts: null, topics: 0, backends: [] };
+    let memory = { facts: null, topics: 0 };
     try {
       const ledger = await readFacts(root);
       memory = {
         facts: factStats(ledger),
         topics: ledger.topics.length,
-        backends: detectBackends(ctx).map((backend) => backend.id),
       };
     } catch {
       /* a broken ledger must not blank the whole overview */
@@ -382,16 +421,42 @@ function buildOps(ctx, storeRootRef) {
     };
   }
 
+  /**
+   * List per-session memories. With a query this is a token-overlap search over
+   * title + summary + tags (ranked by hit ratio, then recency), not a raw
+   * substring scan, so a query for a concept still finds the memory that
+   * describes it in different words.
+   */
   async function memories(query) {
     const root = storeRoot();
     const index = await readMemoryIndex(root);
-    const q = String(query ?? '').trim().toLowerCase();
-    let list = Object.values(index.entries);
+    const contentIndex = await readContentIndex(root);
+    const all = Object.values(index.entries ?? {});
+    const q = String(query ?? '').trim();
+    let list = all;
     if (q !== '') {
-      list = list.filter((entry) => `${entry.title} ${entry.summary} ${(entry.tags ?? []).join(' ')}`.toLowerCase().includes(q));
+      const needles = tokensOf(q);
+      const scored = all.map((entry) => {
+        const haystack = `${entry.title ?? ''} ${entry.summary ?? ''} ${(entry.tags ?? []).join(' ')}`;
+        const tokens = tokensOf(haystack);
+        let hits = 0;
+        for (const needle of needles) if (tokens.has(needle)) hits += 1;
+        return { entry, hits, size: tokens.size };
+      }).filter((row) => row.hits > 0);
+      scored.sort((a, b) => {
+        const ra = a.hits / Math.max(1, a.size);
+        const rb = b.hits / Math.max(1, b.size);
+        if (rb !== ra) return rb - ra;
+        return String(b.entry.digestedAt ?? '').localeCompare(String(a.entry.digestedAt ?? ''));
+      });
+      list = scored.map((row) => row.entry);
     }
-    list.sort((a, b) => String(b.digestedAt ?? '').localeCompare(String(a.digestedAt ?? '')));
-    return { ok: true, memories: list, total: Object.keys(index.entries).length };
+    const out = list.slice(0, 50).map((entry) => ({
+      ...entry,
+      archived: Boolean(contentIndex.entries?.[entry.sessionId]),
+    }));
+    out.sort((a, b) => String(b.digestedAt ?? '').localeCompare(String(a.digestedAt ?? '')));
+    return { ok: true, memories: out, total: Object.keys(index.entries ?? {}).length, matched: q === '' ? null : out.length };
   }
 
   async function memory(sessionId) {
@@ -573,17 +638,8 @@ function buildOps(ctx, storeRootRef) {
     const topics = buildTopics(ledger, { subjectOf });
     ledger.topics = topics;
     await writeFacts(root, ledger);
-    let exportResult = null;
-    const settings = await readSettings(root);
-    if (settings.exportToBackend) {
-      try {
-        exportResult = await exportAll(ctx, root, { ledger });
-      } catch (error) {
-        exportResult = { ok: false, results: [], error: String(error?.message ?? error) };
-      }
-    }
     const state = await readState(root);
-    pushRun(state, { kind: 'consolidate', code: 'OK', topics: topics.length, exported: exportResult?.results ?? [] });
+    pushRun(state, { kind: 'consolidate', code: 'OK', topics: topics.length });
     await writeState(root, state);
     return {
       ok: true,
@@ -593,15 +649,99 @@ function buildOps(ctx, storeRootRef) {
     };
   }
 
-  /** Search consolidated memory: topics first (they carry context), facts as fallback. */
+  /**
+   * Multi-tier recall, coarse → fine:
+   *
+   * 1. **Topics** — the clustered, high-signal layer; cheap to scan and gives the
+   *    context around a query.
+   * 2. **Facts** — merged, de-duplicated statements.
+   * 3. **Session memories** — per-session digests, so a query about one specific
+   *    conversation is found even when no single fact mentions it.
+   * 4. **Archived transcripts** — the deep layer. Only sessions that matched
+   *    above are opened, and only the windows around the query terms come back,
+   *    so the full text is reachable without scanning every archive.
+   */
   async function recall(query, options = {}) {
     const root = storeRoot();
     const ledger = await readFacts(root);
-    const topics = findTopics(ledger, query, { limit: options.topicLimit ?? 5 });
-    const facts = searchFacts(ledger, query, { limit: options.factLimit ?? 20, kind: options.kind ?? null });
+    const q = String(query ?? '').trim();
+    const topics = findTopics(ledger, q, { limit: options.topicLimit ?? 5 });
+    // Facts are ranked with the authority chain ahead of relevance: a
+    // user-confirmed statement must not lose its slot to a model guess that
+    // happens to share more words with the query.
+    const facts = searchFacts(ledger, q, {
+      limit: options.factLimit ?? 20,
+      kind: options.kind ?? null,
+      authorityWeight: 2,
+    });
+
+    const memoryIndex = await readMemoryIndex(root);
+    const contentIndex = await readContentIndex(root);
+    const rulesStore = await readRules(root);
+    const rulesCtx = activeRules(rulesStore);
+    const needles = q === '' ? new Set() : tokensOf(q);
+
+    const memories = [];
+    if (q === '') {
+      memories.push(...Object.values(memoryIndex.entries ?? {}).slice(-5));
+    } else {
+      const scored = Object.values(memoryIndex.entries ?? {}).map((entry) => {
+        const haystack = `${entry.title ?? ''} ${entry.summary ?? ''} ${(entry.tags ?? []).join(' ')}`;
+        const tokens = tokensOf(haystack);
+        let hits = 0;
+        for (const needle of needles) if (tokens.has(needle)) hits += 1;
+        return { entry, hits, size: tokens.size };
+      }).filter((row) => row.hits > 0);
+      scored.sort((a, b) => {
+        const ra = a.hits / Math.max(1, a.size);
+        const rb = b.hits / Math.max(1, b.size);
+        if (rb !== ra) return rb - ra;
+        return String(b.entry.digestedAt ?? '').localeCompare(String(a.entry.digestedAt ?? ''));
+      });
+      memories.push(...scored.slice(0, options.memoryLimit ?? 5).map((row) => row.entry));
+    }
+
+    const excerpts = [];
+    const candidateIds = [...new Set([
+      ...memories.map((entry) => entry.sessionId),
+      ...facts.map((entry) => entry.fact?.source)
+        .filter((source) => typeof source === 'string' && source.startsWith('session:'))
+        .map((source) => source.slice('session:'.length)),
+    ])].filter((id) => contentIndex.entries?.[id]);
+    for (const sessionId of candidateIds.slice(0, options.excerptLimit ?? 3)) {
+      try {
+        const archived = await readArchivedTranscript(root, sessionId);
+        if (!archived.ok) continue;
+        for (const window of matchWindows(archived.transcript, needles, { window: 260, max: 4 })) {
+          excerpts.push({ sessionId, title: archived.title ?? null, ...window });
+        }
+      } catch {
+        /* a bad archive must not fail the whole recall */
+      }
+    }
+
+    const block = [
+      topics.length > 0
+        ? `## Topics\n${topics.map((topic) => `- **${topic.label}**: ${topic.body}`).join('\n')}`
+        : '',
+      facts.length > 0 ? renderFacts(facts, { heading: 'Facts' }) : '',
+      // Hard constraints (must / must_not) are carried ahead of prose. If the
+      // hard block alone blows the budget, say so instead of dropping a
+      // constraint — the same refusal @fuxing/dsh-brain makes.
+      rulesCtx.ok
+        ? rulesCtx.text
+        : `## 规则约束\n（硬约束超出预算，未注入：${rulesCtx.error}）`,
+      memories.length > 0
+        ? `## Session memories\n${memories.map((entry) => `- **${entry.title ?? entry.sessionId}** (${entry.sessionId}): ${entry.summary ?? ''}`).join('\n')}`
+        : '',
+      excerpts.length > 0
+        ? `## Original transcript excerpts\n${excerpts.map((entry) => `- **${entry.title ?? entry.sessionId}** (${entry.sessionId}):\n\n${entry.text}`).join('\n\n')}`
+        : '',
+    ].filter(Boolean).join('\n\n');
+
     return {
       ok: true,
-      query: String(query ?? ''),
+      query: q,
       topics,
       facts: facts.map((entry) => ({
         ...entry.fact,
@@ -609,8 +749,29 @@ function buildOps(ctx, storeRootRef) {
         strength: Number(entry.strength.toFixed(3)),
         score: Number(entry.score.toFixed(3)),
       })),
-      block: renderFacts(facts, { heading: 'Relevant memory' }),
-      stats: factStats(ledger),
+      memories: memories.map((entry) => ({
+        sessionId: entry.sessionId,
+        title: entry.title,
+        summary: entry.summary,
+        tags: entry.tags ?? [],
+        digestedAt: entry.digestedAt,
+        archived: Boolean(contentIndex.entries?.[entry.sessionId]),
+      })),
+      excerpts,
+      block,
+      rules: {
+        active: rulesStore.rules.filter((rule) => rule.status === 'active').length,
+        candidate: rulesStore.rules.filter((rule) => rule.status === 'candidate').length,
+        disabled: rulesStore.rules.filter((rule) => rule.status === 'disabled').length,
+        conflicts: rulesCtx.conflicts ?? [],
+        adjudications: rulesCtx.adjudications ?? [],
+        injected: rulesCtx.ok,
+      },
+      stats: {
+        ...factStats(ledger),
+        memories: Object.keys(memoryIndex.entries ?? {}).length,
+        archived: Object.keys(contentIndex.entries ?? {}).length,
+      },
     };
   }
 
@@ -628,6 +789,8 @@ function buildOps(ctx, storeRootRef) {
         topic: typeof item?.topic === 'string' ? item.topic : null,
         tags: Array.isArray(item?.tags) ? item.tags : [],
         source: typeof item?.source === 'string' && item.source !== '' ? item.source : 'manual',
+        authority: typeof item?.authority === 'string' ? item.authority : undefined,
+        confirmation: typeof item?.confirmation === 'string' ? item.confirmation : undefined,
       });
       applied.push({ op: result.op, id: result.fact?.id ?? null, text: result.fact?.text ?? '' });
     }
@@ -645,6 +808,269 @@ function buildOps(ctx, storeRootRef) {
       liveAfter: ledger.facts.filter((fact) => !fact.validUntil).length,
       stats: factStats(ledger),
     };
+  }
+
+  /**
+   * Rule center operations.
+   *
+   * Exposes the migrated governance layer: a rule's condition is a restricted
+   * JSON tree (validated against an ontology path whitelist, so no `eval` and no
+   * SQL), important rules need confirmation under `semi`, and a conflict is
+   * resolved by *recording* an adjudication that filters the context — never by
+   * deleting a rule.
+   */
+  async function rules(payload = {}) {
+    const root = storeRoot();
+    const action = typeof payload?.action === 'string' ? payload.action : 'list';
+    const store = await readRules(root);
+    const reviewMode = payload?.reviewMode ?? 'semi';
+
+    /**
+     * The rule's own text and the operation name are both called "action", so the
+     * incoming payload has to be normalised before it reaches the engine —
+     * otherwise every rule is stored with the literal text "add". Several spellings
+     * are accepted because the HTTP body, the agent tool and a hand-written curl
+     * call do not agree on one.
+     */
+    const rulePayload = {
+      ...payload,
+      action: String(
+        payload?.actionText ?? payload?.action_text ?? payload?.ruleAction ?? payload?.text ?? payload?.rule ?? '',
+      ).trim(),
+    };
+
+    switch (action) {
+      case 'list':
+        return { ok: true, action, rules: store.rules, conflicts: listConflicts(store), adjudications: store.adjudications };
+
+      case 'add': {
+        const created = createRule(store, rulePayload, { reviewMode });
+        if (!created.ok) return { ok: false, action, errors: created.errors };
+        // createRule allocates the id and validates, but does not append: the
+        // caller owns the ledger. Forgetting this pushed writes an empty array and
+        // every later approve/withdraw reports rule_not_found.
+        store.rules.push(created.rule);
+        await writeRules(root, store);
+        return { ok: true, action, rule: created.rule, conflicts: listConflicts(store) };
+      }
+
+      case 'approve': {
+        const result = approveRule(store, payload?.id, { now: payload?.now });
+        if (!result.ok) return { ok: false, action, error: result.error };
+        await writeRules(root, store);
+        return { ok: true, action, rule: result.rule };
+      }
+
+      case 'withdraw': {
+        const result = withdrawRule(store, payload?.id, { now: payload?.now });
+        if (!result.ok) return { ok: false, action, error: result.error };
+        await writeRules(root, store);
+        return { ok: true, action, rule: result.rule };
+      }
+
+      case 'conflicts':
+        return { ok: true, action, conflicts: listConflicts(store) };
+
+      case 'resolve': {
+        const result = resolveConflict(store, payload?.key, payload?.resolution, { now: payload?.now, actor: payload?.actor });
+        if (!result.ok) return { ok: false, action, error: result.error };
+        await writeRules(root, store);
+        return { ok: true, action, record: result.record, kept: result.kept, excluded: result.excluded };
+      }
+
+      case 'context': {
+        const maxChars = Number(payload?.maxChars) > 0 ? Number(payload.maxChars) : 20000;
+        const compiled = compileRulesContext(store.rules, {
+          maxChars,
+          adjudications: Object.fromEntries((store.adjudications ?? []).map((entry) => [entry.key, entry.resolution])),
+        });
+        return { ok: compiled.ok, action, ...compiled };
+      }
+
+      default:
+        return { ok: false, action, error: `unknown_rules_action: ${action}` };
+    }
+  }
+
+  /**
+   * Self-cleanup + compaction of the memory store.
+   *
+   * Runs without an LLM call: it re-clusters facts and topics, retires stale open
+   * items, optionally folds duplicate skills and reclaims trash, and recomputes
+   * the content-archive index. It never deletes content that is still
+   * referenced — superseded facts are only forgotten past `retentionDays`.
+   */
+  async function compact({ mergeSkills = false, purgeTrash: purgeToo = false, pruneStale = true, retentionDays = 0 } = {}) {
+    const root = storeRoot();
+    const before = await memoryHealth();
+    const beforeContent = await contentStats(root);
+    let ledger = await readFacts(root);
+
+    // 1. Re-cluster and merge.
+    const subjectOf = await memorySubjectOf(root);
+    pruneTopics(ledger);
+    ledger.topics = buildTopics(ledger, { subjectOf });
+
+    // 2. Fact merge / stale prune through the self-check pipeline.
+    if (pruneStale || mergeSkills || purgeToo) {
+      await selfCheckNow({ apply: true, mergeSkillDuplicates: mergeSkills, purgeTrash: purgeToo, pruneStale });
+    }
+
+    // selfCheckNow wrote the ledger; reload before the retention filter so the
+    // rows it merged or re-clustered are not dropped from the stale copy.
+    ledger = await readFacts(root);
+
+    // 3. Optionally drop invalidated facts past the retention window.
+    let retired = 0;
+    const floor = retentionDays > 0 ? Date.now() - retentionDays * 86400000 : 0;
+    if (floor > 0) {
+      const beforeCount = ledger.facts.length;
+      ledger.facts = ledger.facts.filter((fact) => !fact.validUntil || Number(fact.validUntil) > floor);
+      retired = beforeCount - ledger.facts.length;
+      pruneTopics(ledger);
+      ledger.topics = buildTopics(ledger, { subjectOf });
+    }
+    await writeFacts(root, ledger);
+
+    const state = await readState(root);
+    pushRun(state, { kind: 'compact', code: 'OK', retiredFacts: retired, topics: ledger.topics.length });
+    await writeState(root, state);
+
+    const after = await memoryHealth();
+    const afterContent = await contentStats(root);
+    return {
+      ok: true,
+      before: { facts: before.facts, memories: before.memories },
+      after: { facts: after.facts, memories: after.memories },
+      retiredFacts: retired,
+      content: { before: beforeContent.bytes, after: afterContent.bytes, sessions: afterContent.sessions },
+    };
+  }
+
+  /** Read back archived full transcripts — the deep layer of long-term memory. */
+  async function content({ sessionIds, query, full = false, limit = 4 } = {}) {
+    const root = storeRoot();
+    const index = await readContentIndex(root);
+    const all = Object.keys(index.entries ?? {});
+    let ids = Array.isArray(sessionIds) && sessionIds.length > 0
+      ? sessionIds.map(String).filter((id) => index.entries?.[id])
+      : all;
+    let needles = new Set();
+    if (query) {
+      needles = tokensOf(String(query));
+      // Title first (cheap); only if nothing matches do we scan recent archives.
+      const byTitle = ids.filter((id) => [...tokensOf(String(index.entries[id].title ?? ''))]
+        .some((token) => needles.has(token)));
+      ids = byTitle.length > 0 ? byTitle : ids.slice(-10);
+    }
+    const results = [];
+    for (const id of ids.slice(0, limit)) {
+      const archived = await readArchivedTranscript(root, id);
+      if (!archived.ok) continue;
+      if (full === true) {
+        results.push({ sessionId: id, title: archived.title, chars: archived.transcript.length, transcript: archived.transcript });
+      } else {
+        results.push({
+          sessionId: id,
+          title: archived.title,
+          chars: archived.transcript.length,
+          excerpts: matchWindows(archived.transcript, needles, { window: 400, max: 4 }),
+        });
+      }
+    }
+    return { ok: true, total: all.length, results };
+  }
+
+
+  /** 3D spatial graph of the store for the overview panel. */
+  async function space(options = {}) {
+    const root = storeRoot();
+    return buildSpaceGraph(root, {
+      maxRefined: Number(options.maxRefined) > 0 ? Number(options.maxRefined) : undefined,
+      maxDocs: Number(options.maxDocs) > 0 ? Number(options.maxDocs) : undefined,
+    });
+  }
+
+  /** Archive the full transcripts of sessions not opened for `days`. */
+  async function archiveIdle({ days = 30, limit = 20 } = {}) {
+    const root = storeRoot();
+    const dayCount = Math.max(1, Math.round(Number(days) || 30));
+    const state = await readState(root);
+    const inventory = listArchivedSessions({ digested: state.digested, cleaned: state.cleaned, storeRoot: root });
+    const cutoff = Date.now() - dayCount * 86400000;
+    const index = await readContentIndex(root);
+    const candidates = inventory.sessions
+      .filter((session) => session.present && Number(session.mtimeMs) > 0 && Number(session.mtimeMs) <= cutoff)
+      .sort((a, b) => Number(a.mtimeMs) - Number(b.mtimeMs));
+    const results = [];
+    let archived = 0;
+    for (const session of candidates.slice(0, Math.max(1, Math.round(Number(limit) || 20)))) {
+      if (index.entries?.[session.sessionId]) {
+        results.push({ sessionId: session.sessionId, ok: true, code: 'ALREADY_ARCHIVED' });
+        continue;
+      }
+      const read = readSessionSource(session.dir);
+      if (!read.ok) {
+        results.push({ sessionId: session.sessionId, ok: false, code: read.code ?? 'READ_FAILED' });
+        continue;
+      }
+      const full = extractFullSource(read.eventList, {});
+      const out = await archiveTranscript(root, {
+        sessionId: session.sessionId,
+        extracted: full,
+        workspace: session.workspaceSlug,
+        cwd: full.cwd,
+        createdAt: full.startedAt,
+        title: full.title,
+        live: false,
+      });
+      if (out.ok === true) archived += 1;
+      results.push({ sessionId: session.sessionId, ok: out.ok === true, code: out.ok ? 'OK' : (out.code ?? 'ARCHIVE_FAILED') });
+    }
+    const next = await readState(root);
+    pushRun(next, { kind: 'archive-idle', code: 'OK', days: dayCount, archived });
+    await writeState(root, next);
+    return { ok: true, days: dayCount, candidates: candidates.length, archived, results };
+  }
+
+  /** Archive the full transcripts of specific sessions. */
+  async function archiveSessions({ sessionIds = [] } = {}) {
+    const root = storeRoot();
+    const index = await readContentIndex(root);
+    const results = [];
+    let archived = 0;
+    for (const id of sessionIds.map(String)) {
+      if (index.entries?.[id]) {
+        results.push({ sessionId: id, ok: true, code: 'ALREADY_ARCHIVED' });
+        continue;
+      }
+      const located = findSessionDir(id);
+      if (!located) {
+        results.push({ sessionId: id, ok: false, code: 'MISSING_DIR' });
+        continue;
+      }
+      const read = readSessionSource(located.dir);
+      if (!read.ok) {
+        results.push({ sessionId: id, ok: false, code: read.code ?? 'READ_FAILED' });
+        continue;
+      }
+      const full = extractFullSource(read.eventList, {});
+      const out = await archiveTranscript(root, {
+        sessionId: id,
+        extracted: full,
+        workspace: located.workspaceSlug,
+        cwd: full.cwd,
+        createdAt: full.startedAt,
+        title: full.title,
+        live: false,
+      });
+      if (out.ok === true) archived += 1;
+      results.push({ sessionId: id, ok: out.ok === true, code: out.ok ? 'OK' : (out.code ?? 'ARCHIVE_FAILED') });
+    }
+    const next = await readState(root);
+    pushRun(next, { kind: 'archive', code: 'OK', archived });
+    await writeState(root, next);
+    return { ok: true, archived, results };
   }
 
   /** List every live fact (panel browsing), grouped by topic. */
@@ -684,13 +1110,6 @@ function buildOps(ctx, storeRootRef) {
     const root = storeRoot();
     const ledger = await readFacts(root);
     return { ok: true, topics: ledger.topics, stats: factStats(ledger) };
-  }
-
-  async function exportMemory() {
-    const root = storeRoot();
-    const ledger = await readFacts(root);
-    const result = await exportAll(ctx, root, { ledger });
-    return { ...result, document: buildExportDocument(ledger), backends: detectBackends(ctx) };
   }
 
   /**
@@ -816,7 +1235,9 @@ function buildOps(ctx, storeRootRef) {
     const explicit = Array.isArray(sessionIds) && sessionIds.length > 0
       ? new Set(sessionIds.map(String))
       : null;
-    const minEvents = Math.max(1, Number(settings.incrementalMinEvents) || 40);
+    // The threshold is a constant now: the setting that used to hold it had no
+    // control in the panel, so it only ever read 40.
+    const minEvents = INCREMENTAL_MIN_EVENTS;
     const chosen = [];
     for (const entry of candidates) {
       if (explicit !== null && !explicit.has(entry.session.sessionId)) continue;
@@ -933,7 +1354,7 @@ function buildOps(ctx, storeRootRef) {
       stats: cursorStats(cursors),
       bytes: inventory.totalBytes,
       settings: {
-        incrementalLiveCapture: (await readSettings(root)).incrementalLiveCapture === true,
+        incrementalCapture: true,
       },
     };
   }
@@ -984,6 +1405,7 @@ function buildOps(ctx, storeRootRef) {
         redundant: findRedundantSkills(skillIndex).length,
       },
       memories: Object.keys(memoryIndex.entries ?? {}).length,
+      content: await contentStats(root),
       live: cursorStats(cursors),
     };
   }
@@ -1022,9 +1444,14 @@ function buildOps(ctx, storeRootRef) {
   return {
     runs, snapshot, sessions, memories, memory, skills, skill, digest, cleanup, updateSettings, forget, inspect,
     // memory layer
-    consolidate, recall, remember, listFacts, forgetFactById, topics, exportMemory,
-    // incremental live capture + self-check
-    digestIncremental, liveCursors, selfCheckNow, memoryHealth,
+    recall, remember, listFacts, forgetFactById, topics,
+    // governance layer: rules / conflicts / adjudication
+    rules,
+    compact, content,
+    // overview 3D view + one-click tidy / archive
+    space, archiveIdle, archiveSessions,
+    // incremental live capture + self-clean
+    digestIncremental, liveCursors, selfCheckNow,
     // host services
     renameSession,
   };
@@ -1177,11 +1604,8 @@ function routeHandler(ops) {
         case '/remember':
           sendJson(res, 200, await ops.remember(body ?? {}));
           return;
-        case '/consolidate':
-          sendJson(res, 200, await ops.consolidate());
-          return;
-        case '/export':
-          sendJson(res, 200, await ops.exportMemory());
+        case '/rules':
+          sendJson(res, 200, await ops.rules({ ...(body ?? {}), ...(search.action ? { action: search.action } : {}) }));
           return;
         case '/fact/forget':
           sendJson(res, 200, await ops.forgetFactById(body ?? {}));
@@ -1193,11 +1617,23 @@ function routeHandler(ops) {
         case '/live/digest':
           sendJson(res, 200, await ops.digestIncremental(body ?? {}));
           return;
-        case '/selfcheck':
-          sendJson(res, 200, await ops.selfCheckNow(body ?? {}));
+        case '/compact':
+          sendJson(res, 200, await ops.compact(body ?? {}));
           return;
-        case '/health':
-          sendJson(res, 200, await ops.memoryHealth());
+        case '/content':
+          sendJson(res, 200, await ops.content(body ?? {}));
+          return;
+        case '/space':
+          sendJson(res, 200, await ops.space(body ?? {}));
+          return;
+        case '/organize':
+          sendJson(res, 200, await ops.compact({ mergeSkills: true, purgeTrash: false, pruneStale: true, retentionDays: Number(body?.retentionDays) > 0 ? Number(body.retentionDays) : 0 }));
+          return;
+        case '/archive/idle':
+          sendJson(res, 200, await ops.archiveIdle(body ?? {}));
+          return;
+        case '/archive':
+          sendJson(res, 200, await ops.archiveSessions(body ?? {}));
           return;
         case '/rename':
           sendJson(res, 200, await ops.renameSession(body ?? {}));
@@ -1213,24 +1649,27 @@ function routeHandler(ops) {
 
 // ── agent tools ─────────────────────────────────────────────────────────────
 
-function textRender(value) {
+// DSH invokes `output.render(args, value)`: the tool RESULT is the second parameter.
+// Declaring `textRender(value)` here silently binds the arguments object instead and
+// echoes the call parameters back to the model (the 2026-11-15 self-check bug).
+function textRender(_args, value) {
   if (value && value.ok === false) {
-    return [{ type: 'text', text: `归档提炼失败${typeof value.code === 'string' ? ` (${value.code})` : ''}: ${value.error ?? value.message ?? '未知错误'}` }];
+    return [{ type: 'text', text: `工作记忆失败${typeof value.code === 'string' ? ` (${value.code})` : ''}: ${value.error ?? value.message ?? '未知错误'}` }];
   }
   return [{ type: 'text', text: JSON.stringify(value, null, 2) }];
 }
 
 function registerTools(ctx, ops) {
   ctx.effect(() => ctx.tools.register({
-    name: 'archived_digest',
-    description: 'Manage this machine\'s archived DSH conversations: list what is archived and how big it is, distill archived sessions into stored memories + reusable skills, and reclaim the log disk space afterwards. Use when the user asks about archived/history sessions, wants old conversations summarized or cleaned up, or asks where distilled memories and skills are stored. Distilling spends model tokens; cleanup deletes logs and is refused when a session has no stored memory.',
+    name: 'working_memory',
+    description: 'Long-term working memory for this machine\'s DSH conversations. List archived sessions and their size, distill them into per-session memories plus reusable skills, and keep the FULL denoised transcript of every digested session for deep retrieval. Recall searches four tiers coarse→fine (topics, facts, session memories, original transcript windows); content reads archived transcripts back. compact self-cleans and merges the memory store. cleanup reclaims log disk space and is refused unless the session\'s full transcript is already archived. Use when the user asks about history/archived sessions, wants old conversations remembered or searched, or asks where memories and skills live.',
     parameters: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['status', 'sessions', 'digest', 'cleanup', 'memories', 'skills', 'inspect', 'topics', 'facts', 'recall', 'remember', 'consolidate', 'export', 'live', 'live-digest', 'selfcheck', 'health'],
-          description: 'status = overview + settings; sessions = archived list; digest = distill sessions into memories; cleanup = reclaim log bytes; memories/skills = read the store; inspect = preview one session\'s digest source without spending tokens. Memory layer: topics/facts = consolidated memory; recall = search memory; remember = add one fact through the merge pipeline; consolidate = re-cluster topics; export = push memory to a mounted backend. Incremental: live = progress of running sessions (read-only cursors); live-digest = digest only the events a running session accumulated since its last pass. Self-check: health = read-only diagnosis of accumulated memory; selfcheck = report (and with apply:true, compact) duplicate facts, stale open items, redundant skills and trash.',
+          enum: ['status', 'sessions', 'digest', 'cleanup', 'memories', 'skills', 'inspect', 'topics', 'facts', 'recall', 'remember', 'rules', 'compact', 'content', 'organize', 'archive-idle', 'archive', 'space', 'live', 'live-digest'],
+          description: 'status = overview + settings; sessions = archived list; digest = distill sessions into memories and archive their full transcripts; cleanup = reclaim log bytes (refused unless the full transcript is archived); memories/skills = read the store; inspect = preview one session\'s digest source without spending tokens. Memory layer (coarse→fine): topics/facts = consolidated memory; recall = four-tier search (topics, facts, session memories, original transcript windows); remember = add one fact through the merge pipeline; compact = one-click tidy (re-cluster topics, merge duplicates, retire stale facts); content = read archived full transcripts back; archive-idle = archive full transcripts of sessions not opened for N days; archive = archive specific sessions; space = 3D spatial graph of the memory (topics, categories, refined content, original documents) for the overview panel. Incremental: live = progress of running sessions (read-only cursors); live-digest = digest only the events a running session accumulated since its last pass. Governance: rules = the rule centre (list / add / approve / withdraw / conflicts / resolve / context).',
         },
         sessionIds: { type: 'array', items: { type: 'string' }, description: 'Target session ids. Omit for digest=next-pending and cleanup=digested-only. live-digest: which running sessions to take.' },
         limit: { type: 'number', description: 'Max sessions to process in this call (digest, live-digest).' },
@@ -1242,8 +1681,26 @@ function registerTools(ctx, ops) {
         query: { type: 'string', description: 'recall: what to look for in consolidated memory (topics + facts).' },
         text: { type: 'string', description: 'remember: the fact text. Passed through the same merge pipeline as digested facts, so a restatement updates the existing fact instead of duplicating it.' },
         kind: { type: 'string', enum: ['decision', 'fact', 'preference', 'pitfall', 'procedure', 'open'], description: 'remember: fact kind (decides decay and ranking).' },
+        rulesAction: {
+          type: 'string',
+          enum: ['list', 'add', 'approve', 'withdraw', 'conflicts', 'resolve', 'context'],
+          description: 'rules: list = all rules + conflicts; add = create (condition must be a restricted JSON tree); approve = confirm a candidate rule; withdraw = disable a rule without deleting it; conflicts = detected conflicts; resolve = record an adjudication (prefer_a/prefer_b/keep_both/disable_both); context = compile the rules block injected by recall.',
+        },
+        type: { type: 'string', enum: ['preference', 'boundary', 'workflow', 'principle'], description: 'rules add: rule type.' },
+        strength: { type: 'string', enum: ['must', 'must_not', 'prefer', 'suggest'], description: 'rules add: must/must_not are hard constraints that are never trimmed from context.' },
+        scope: { type: 'string', description: 'rules add: scope (task/artifact/project/domain/personal).' },
+        reason: { type: 'string', description: 'rules add: why this rule exists.' },
+        condition: { type: 'object', description: 'rules add: restricted condition tree, e.g. {op:"eq",path:"kind",value:"decision"}. Only and/or/not/eq/ne/gt/gte/lt/lte/in/exists, and paths must be ontology fields.' },
+        id: { type: 'string', description: 'rules approve/withdraw: rule id.' },
+        key: { type: 'string', description: 'rules resolve: conflict key from conflicts.' },
+        resolution: { type: 'string', enum: ['prefer_a', 'prefer_b', 'keep_both', 'disable_both'], description: 'rules resolve: adjudication. Rules are kept either way; this only filters the context.' },
+        authority: { type: 'string', description: 'remember: override the authority grade (current_instruction/task_constraint/project_rule/domain_rule/personal_preference/model_suggestion/imported_unconfirmed).' },
+        confirmation: { type: 'string', description: 'remember: confirmation state (stated/suggested/ambiguous).' },
         topic: { type: 'string', description: 'remember: optional topic label to file the fact under.' },
         facts: { type: 'array', items: { type: 'object' }, description: 'remember: batch form, each {text, kind?, topic?}.' },
+        days: { type: 'number', description: 'archive-idle: archive sessions not opened for this many days (default 30).' },
+        maxRefined: { type: 'number', description: 'space: max refined nodes in the 3D graph (default 400).' },
+        maxDocs: { type: 'number', description: 'space: max document nodes in the 3D graph (default 200).' },
       },
       required: ['action'],
       additionalProperties: false,
@@ -1265,7 +1722,7 @@ function registerTools(ctx, ops) {
             mode: args?.mode,
           });
         case 'memories':
-          return ops.memories('');
+          return ops.memories(String(args?.query ?? ''));
         case 'skills':
           return ops.skills();
         case 'inspect':
@@ -1274,8 +1731,6 @@ function registerTools(ctx, ops) {
           }
           return ops.inspect(args.sessionIds[0]);
         // ── memory layer ──
-        case 'consolidate':
-          return ops.consolidate();
         case 'recall':
           return ops.recall(String(args?.query ?? ''));
         case 'remember':
@@ -1285,30 +1740,64 @@ function registerTools(ctx, ops) {
             topic: args?.topic,
             facts: Array.isArray(args?.facts) ? args.facts : undefined,
           });
+        case 'rules':
+          return ops.rules({
+            action: args?.rulesAction ?? 'list',
+            id: args?.id,
+            key: args?.key,
+            resolution: args?.resolution,
+            type: args?.type,
+            strength: args?.strength,
+            action_text: args?.action_text,
+            scope: args?.scope,
+            reason: args?.reason,
+            condition: args?.condition,
+          });
         case 'topics':
           return ops.topics();
         case 'facts':
           return ops.listFacts();
-        case 'export':
-          return ops.exportMemory();
         // ── incremental live capture + self-check ──
         case 'live':
           return ops.liveCursors();
         case 'live-digest':
           return ops.digestIncremental({ sessionIds: args?.sessionIds, limit: args?.limit });
-        case 'selfcheck':
-          return ops.selfCheckNow({
-            apply: args?.apply === true,
-            mergeSkillDuplicates: args?.mergeSkills === true,
+        case 'compact':
+          return ops.compact({
+            mergeSkills: args?.mergeSkills === true,
             purgeTrash: args?.purgeTrash === true,
+            retentionDays: Number(args?.retentionDays) > 0 ? Number(args.retentionDays) : 0,
           });
-        case 'health':
-          return ops.memoryHealth();
+        case 'content':
+          return ops.content({
+            sessionIds: args?.sessionIds,
+            query: args?.query,
+            full: args?.full === true,
+            limit: Number(args?.limit) > 0 ? Number(args.limit) : 4,
+          });
+        case 'space':
+          return ops.space({
+            maxRefined: Number(args?.maxRefined) > 0 ? Number(args.maxRefined) : undefined,
+            maxDocs: Number(args?.maxDocs) > 0 ? Number(args.maxDocs) : undefined,
+          });
+        case 'organize':
+          return ops.compact({
+            mergeSkills: args?.mergeSkills !== false,
+            purgeTrash: args?.purgeTrash === true,
+            retentionDays: Number(args?.retentionDays) > 0 ? Number(args.retentionDays) : 0,
+          });
+        case 'archive-idle':
+          return ops.archiveIdle({
+            days: Number(args?.days) > 0 ? Number(args.days) : 30,
+            limit: Number(args?.limit) > 0 ? Number(args.limit) : 20,
+          });
+        case 'archive':
+          return ops.archiveSessions({ sessionIds: Array.isArray(args?.sessionIds) ? args.sessionIds : [] });
         default:
           return { ok: false, code: 'error.input.action', message: `unknown action: ${args?.action}` };
       }
     },
-  }), `${NS}: archived_digest tool`);
+  }), `${NS}: working_memory tool`);
 }
 
 // ── background scheduler ────────────────────────────────────────────────────
@@ -1324,26 +1813,13 @@ function registerTools(ctx, ops) {
 function startScheduler(ctx, ops, storeRootRef) {
   let ticking = false;
   let lastRunAt = 0;
-  let lastSelfCheckAt = 0;
+  let lastCompactAt = 0;
 
   const tick = async () => {
     if (ticking) return;
     ticking = true;
     try {
       const settings = await readSettings(storeRootRef.value);
-      // The self-check is independent of the digest switch: assessing accumulated
-      // memory is useful even when nothing new is being ingested.
-      if (settings.selfCheckEnabled) {
-        const selfEvery = Math.max(30, Number(settings.selfCheckIntervalMinutes) || 720) * 60000;
-        if (lastSelfCheckAt === 0 || Date.now() - lastSelfCheckAt >= selfEvery) {
-          lastSelfCheckAt = Date.now();
-          try {
-            await ops.selfCheckNow({ apply: settings.selfCheckApply === true });
-          } catch (error) {
-            console.warn(`[${NS}] self-check failed:`, error);
-          }
-        }
-      }
       if (!settings.autoEnabled) return;
       if (ops.runs.busy()) return;
 
@@ -1352,19 +1828,6 @@ function startScheduler(ctx, ops, storeRootRef) {
       const every = Math.max(5, Number(settings.autoIntervalMinutes) || 30) * 60000;
       if (lastRunAt !== 0 && Date.now() - lastRunAt < every) return;
       lastRunAt = Date.now();
-
-      // Incremental capture first: it is the smallest, most current work, and it
-      // spends a call only when a running session actually grew.
-      if (settings.incrementalLiveCapture) {
-        try {
-          await ops.digestIncremental({ limit: Number(settings.liveMaxPerRun) || 2 });
-          for (let i = 0; i < 600 && ops.runs.busy(); i += 1) {
-            await new Promise((resolve) => setTimeout(resolve, 500));
-          }
-        } catch (error) {
-          console.warn(`[${NS}] incremental capture failed:`, error);
-        }
-      }
 
       const root = storeRootRef.value;
       const state = await readState(root);
@@ -1399,6 +1862,18 @@ function startScheduler(ctx, ops, storeRootRef) {
         await new Promise((resolve) => setTimeout(resolve, 500));
       }
 
+      // Self-cleanup: merge/re-cluster facts and topics, retire stale rows and
+      // reclaim trash. Cheap and LLM-free, so it rides the same long timer as
+      // the digest pass without spending tokens.
+      const compactEvery = COMPACT_INTERVAL_MINUTES * 60000;
+      if (compactEvery > 0 && (lastCompactAt === 0 || Date.now() - lastCompactAt >= compactEvery)) {
+        lastCompactAt = Date.now();
+        try {
+          await ops.compact({ pruneStale: true });
+        } catch (error) {
+          console.warn(`[${NS}] compaction failed:`, error);
+        }
+      }
       if (settings.cleanupMode !== 'off') {
         // Cleanup reads the archived inventory, so a live session can never be
         // deleted here even though it was just digested.

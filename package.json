@@ -2,7 +2,7 @@
   "name": "dsh-archived-digest",
   "version": "0.5.0",
   "type": "module",
-  "description": "把归档会话压缩成记忆、事实台账与可复用技能，统一存放管理，并可选地回收日志占用的空间。事实按 mem0 的 ADD/UPDATE/NOOP 合并、按 Zep 的时效模型保留已被取代的旧结论，再聚合成主题，可导出到已挂载的记忆插件。自动提炼可关闭，也可手动挑选要提炼的归档会话。Distil archived sessions into memories, fact-level memory and reusable skills, then reclaim the log space.",
+  "description": "工作记忆：长期保留每个 DSH 会话的完整原文，并把结论提炼成记忆、事实台账与可复用技能，聚合成主题；支持从粗到细的多级检索，事实按 mem0 的 ADD/UPDATE/NOOP 合并、按 Zep 的时效模型保留已被取代的旧结论，可导出到已挂载的记忆插件。可自动提炼、自清理压缩，也可手动挑选会话。Working memory: keep full session transcripts long-term, distill them into memories, a fact ledger and reusable skills, and retrieve them from coarse to fine.",
   "keywords": [
     "dsh",
     "dsh-plugin",

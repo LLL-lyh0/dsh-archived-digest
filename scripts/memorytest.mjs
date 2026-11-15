@@ -20,7 +20,6 @@ const load = (rel) => import(pathToFileURL(path.join(here, '..', rel)).href);
 
 const facts = await load('lib/facts.js');
 const consolidate = await load('lib/consolidate.js');
-const backends = await load('lib/backends.js');
 
 const results = [];
 async function check(name, fn) {
@@ -171,14 +170,51 @@ await check('an unrelated query returns nothing, not everything', () => {
   return '0 for unrelated, 1 for the real hit';
 });
 
-await check('a Chinese query matches a Chinese fact', () => {
-  const ledger = { version: 1, seq: 0, facts: [], topics: [] };
+await check('a Chinese query matches a Chinese fact', () => {  const ledger = { version: 1, seq: 0, facts: [], topics: [] };
   facts.applyWrite(ledger, { kind: 'pitfall', text: '清理前 state 没写盘会被 NOT_DIGESTED 拒', source: 'a' });
   facts.applyWrite(ledger, { kind: 'fact', text: '技能要镜像到 DSH_HOME/skills 才对 agent 可见', source: 'b' });
   const hits = facts.searchFacts(ledger, '清理 state 落盘', {});
   assert.ok(hits.length >= 1, 'Chinese query matched nothing');
   assert.ok(hits[0].fact.text.includes('state'), `wrong top hit: ${hits[0].fact.text}`);
   return `${hits.length} hit(s), top = ${hits[0].fact.text.slice(0, 24)}`;
+});
+
+await check('authority outranks relevance when the weight is on', () => {
+  const ledger = { version: 1, seq: 0, facts: [], topics: [] };
+  // The suggestion matches the query more closely than the confirmed statement
+  // does, so plain relevance alone puts it first — that is the case authority
+  // has to be able to overturn.
+  facts.applyWrite(ledger, {
+    kind: 'fact',
+    text: 'zstd log format uses 28 b5 2f fd frames',
+    source: 'a',
+  });
+  facts.applyWrite(ledger, {
+    kind: 'preference',
+    text: 'prefer keep the tail frame of zstd logs',
+    source: 'b',
+    confirmation: 'stated',
+  });
+  assert.strictEqual(ledger.facts.filter((row) => row.validUntil == null).length, 2, 'the two facts collapsed');
+  const plain = facts.searchFacts(ledger, 'zstd log format', {});
+  assert.strictEqual(plain.length, 2, `expected both facts, got ${plain.length}`);
+  assert.ok(
+    plain[0].fact.kind === 'fact',
+    `the closer match should lead before weighting, got: ${plain[0].fact.kind}`,
+  );
+  const weighted = facts.searchFacts(ledger, 'zstd log format', { authorityWeight: 2 });
+  assert.strictEqual(weighted.length, 2, 'weighting must not drop a fact');
+  assert.ok(
+    weighted[0].fact.kind === 'preference',
+    `the user-stated fact should lead once authority is weighted, got: ${weighted[0].fact.text}`,
+  );
+  // Weight 0 has to stay byte-for-byte the old behaviour.
+  assert.deepStrictEqual(
+    plain.map((row) => row.fact.text),
+    facts.searchFacts(ledger, 'zstd log format', { authorityWeight: 0 }).map((row) => row.fact.text),
+    'a zero weight must not reorder anything',
+  );
+  return `default top = ${plain[0].fact.text.slice(0, 4)}…, weighted top = preference`;
 });
 
 // ── topic consolidation ────────────────────────────────────────────────────
@@ -349,56 +385,6 @@ await check('recall finds a topic and its facts by free text', async () => {
   const search = facts.searchFacts(ledger, 'zstd magic', {});
   assert.ok(search.length >= 1, 'latin query matched no fact');
   return `${zh.length} topic / ${search.length} fact hits`;
-});
-
-// ── backends ───────────────────────────────────────────────────────────────
-await check('backend detection reports nothing when no memory plugin is mounted', () => {
-  const detected = backends.detectBackends({ get: () => undefined });
-  assert.deepStrictEqual(detected, [], `unexpected backends: ${JSON.stringify(detected)}`);
-  return 'local store is the only sink';
-});
-
-await check('backend detection finds OpenViking when its service is provided', () => {
-  const detected = backends.detectBackends({ get: (name) => (name === 'openvikingMemory' ? { fake: true } : undefined) });
-  assert.strictEqual(detected.length, 1, `detected=${JSON.stringify(detected)}`);
-  assert.strictEqual(detected[0].id, 'openviking');
-  return detected[0].note;
-});
-
-await check('exporting to a missing OpenViking service reports why, without throwing', async () => {
-  const ledger = seedLedger();
-  ledger.topics = consolidate.buildTopics(ledger);
-  const result = await backends.exportToBackend({ get: () => undefined }, 'openviking', ledger);
-  assert.strictEqual(result.ok, false, 'export claimed success with no service');
-  assert.strictEqual(result.code, 'NOT_MOUNTED', `code=${result.code}`);
-  return result.message;
-});
-
-await check('exporting to OpenViking says it has no document-write API', async () => {
-  const ledger = seedLedger();
-  ledger.topics = consolidate.buildTopics(ledger);
-  const result = await backends.exportToBackend({ get: () => ({ runtime: true }) }, 'openviking', ledger);
-  assert.strictEqual(result.ok, false, 'export claimed success without a write API');
-  assert.strictEqual(result.code, 'NO_WRITE_API', `code=${result.code}`);
-  return result.message.slice(0, 60);
-});
-
-await check('the export document carries topics, not raw session prose', () => {
-  const ledger = seedLedger();
-  ledger.topics = consolidate.buildTopics(ledger);
-  const document = backends.buildExportDocument(ledger);
-  assert.ok(document.includes('###'), 'no topic headings');
-  assert.ok(document.includes('^f'), 'no fact citations');
-  assert.ok(document.length <= 8000, `document too large: ${document.length}`);
-  return `${document.length} chars, ${(document.match(/^### /gm) ?? []).length} topics`;
-});
-
-await check('exportAll never throws when no backend is mounted', async () => {
-  const ledger = seedLedger();
-  const result = await backends.exportAll({ get: () => undefined }, storeRoot, { ledger });
-  assert.strictEqual(result.ok, true, 'exportAll failed with no backends');
-  assert.strictEqual(result.backends.length, 0, 'phantom backend');
-  return result.note;
 });
 
 // ── summary ────────────────────────────────────────────────────────────────

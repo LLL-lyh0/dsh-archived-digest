@@ -162,8 +162,6 @@ setRoute('api/dsh-archived-digest/recall', ({ query }) => ({
   block: '## Relevant memory\n- [fact] 日志是多帧，要按 magic 切帧',
   stats: FACTS.stats,
 }));
-setRoute('api/dsh-archived-digest/consolidate', () => ({ ok: true, topics: 1, facts: FACTS.stats, export: { ok: true, results: [] } }));
-setRoute('api/dsh-archived-digest/export', () => ({ ok: false, backends: [], results: [], document: '' }));
 setRoute('api/dsh-archived-digest/fact/forget', ({ body }) => ({ ok: true, removed: 1, topics: 1, stats: FACTS.stats, id: body.id }));
 setRoute('api/dsh-archived-digest/run', () => ({ ok: true, run: null }));
 setRoute('api/dsh-archived-digest/settings', ({ body }) => ({ ok: true, settings: { ...SETTINGS, ...body } }));
@@ -173,6 +171,25 @@ setRoute('api/dsh-archived-digest/inspect', () => ({ ok: true, sessionId: BIG, e
 setRoute('api/dsh-archived-digest/memory', () => ({ ok: true, entry: MEMORIES.memories[0], text: '---\ntitle: Zstd frames\n---\nbody' }));
 setRoute('api/dsh-archived-digest/skill', () => ({ ok: true, entry: SKILLS.skills[0], text: '---\nname: x\n---\nbody' }));
 setRoute('api/dsh-archived-digest/run/stop', () => ({ ok: true, stopped: true }));
+setRoute('api/dsh-archived-digest/space', () => ({ ok: true, nodes: [], edges: [], groups: [], stats: {} }));
+setRoute('api/dsh-archived-digest/organize', () => ({ ok: true, retiredFacts: 3, before: {}, after: {}, content: {} }));
+setRoute('api/dsh-archived-digest/archive/idle', ({ body }) => ({ ok: true, archived: 2, skipped: 0, days: body.days ?? 30 }));
+setRoute('api/dsh-archived-digest/archive', ({ body }) => ({ ok: true, archived: (body.sessionIds ?? []).length, skipped: 0 }));
+setRoute('api/dsh-archived-digest/rules', ({ query, body }) => {
+  if (body?.action && body.action !== 'list') return { ok: true, action: body.action, key: body.key, resolution: body.resolution };
+  if (String(query ?? '').includes('action=list')) {
+    return {
+      ok: true,
+      rules: [
+        { id: 'r1', type: 'boundary', strength: 'must_not', status: 'active', text: 'never force-push a shared branch', reason: 'stated by the user' },
+        { id: 'r2', type: 'preference', strength: 'prefer', status: 'candidate', text: 'prefer small commits', reason: 'model suggestion' },
+        { id: 'r3', type: 'workflow', strength: 'suggest', status: 'disabled', text: 'run the full suite before shipping' },
+      ],
+      conflicts: [{ key: 'c1', resolution: 'unresolved', a: { id: 'r1', text: 'allow force-push' }, b: { id: 'r4', text: 'never force-push' } }],
+    };
+  }
+  return { ok: true, rules: [], conflicts: [] };
+});
 setRoute('api/dsh-archived-digest/live', () => ({
   ok: true,
   total: 426,
@@ -185,36 +202,21 @@ setRoute('api/dsh-archived-digest/live', () => ({
   ],
 }));
 setRoute('api/dsh-archived-digest/live/digest', ({ body }) => ({ ok: true, started: true, count: (body.sessionIds ?? []).length || 2, sessionIds: body.sessionIds ?? ['a', 'b'] }));
-setRoute('api/dsh-archived-digest/health', () => ({
-  ok: true,
-  facts: { live: 397, invalidated: 29, topics: 14, byKind: { decision: 93, fact: 225, open: 79 } },
-  skills: { skills: 139, chars: 12582, tokens: 3595, redundant: 10 },
-  memories: 85,
-  live: { sessions: 2, segments: 3, turns: 610, maxSeq: 9646 },
-}));
-setRoute('api/dsh-archived-digest/selfcheck', ({ body }) => ({
-  ok: true,
-  applied: body.apply === true,
-  facts: {
-    before: { live: 1732, invalidated: 305, topics: 62 },
-    after: { live: body.apply === true ? 1724 : 1732, invalidated: body.apply === true ? 313 : 305, topics: 62 },
-    duplicateGroups: 8,
-    retiredDuplicates: 8,
-    stalePruned: 0,
-  },
-  skills: { catalog: { skills: 139, chars: 12582, tokens: 3595 }, redundant: [], redundantCount: 10, merges: [] },
-  memories: { count: 85 },
-  trash: { purged: 0, freed: 0, pendingBytes: 232259584 },
-}));
-
 // ── first render ────────────────────────────────────────────────────────────
 const Page = pageSlot.Component;
 let current = MiniReact.render(MiniReact.createElement(Page, {}));
-/** Re-render after state changes, the way React would. */
+/**
+ * Re-render after state changes, the way React would.
+ *
+ * Two rounds on purpose: a data load is `fetch → json → setState`, and a tab that
+ * starts its own load in an effect needs one round to fire the request and a
+ * second to render the resolved rows. One round silently showed the empty state.
+ */
 async function flush() {
-  // The panel's data loads are promises; give the microtask queue a turn.
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  current = MiniReact.render(MiniReact.createElement(Page, {}));
+  for (let round = 0; round < 2; round += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    current = MiniReact.render(MiniReact.createElement(Page, {}));
+  }
 }
 
 check('the panel renders a tree', current.tree !== null && current.renderCount === 1, `${current.renderCount} pass`);
@@ -224,7 +226,7 @@ const styles = MiniReact.findAll(current.tree, (node) => node.tag === 'style');
 check('the panel injects its own stylesheet', styles.length === 1 && String(styles[0].children[0]?.text).includes('.ad-view'), 'style present');
 
 const text = MiniReact.textOf(current.tree);
-check('the panel renders Chinese copy', text.includes('归档会话提炼'), 'zh title');
+check('the panel renders Chinese copy', text.includes('工作记忆'), 'zh title');
 check('the panel does not leak the raw plugin id as a label', !text.includes('dsh-archived-digest'), 'labels resolved');
 
 // The initial GETs must all be relative paths (the GUI is served under a base).
@@ -241,7 +243,7 @@ check('the overview reports the auto switch as off', loadedText.includes('自动
 
 // ── tabs ────────────────────────────────────────────────────────────────────
 const tabButtons = MiniReact.findAll(current.tree, (node) => node.tag === 'button' && String(node.props.className ?? '').includes('ad-tab'));
-check('the panel renders every tab', tabButtons.length === 9, tabButtons.map((tab) => MiniReact.textOf(tab)).join(' | '));
+check('the panel renders every tab', tabButtons.length === 6, tabButtons.map((tab) => MiniReact.textOf(tab)).join(' | '));
 
 /**
  * Click a tab by its label.
@@ -259,7 +261,17 @@ function clickTab(labelPart) {
   target.props.onClick();
 }
 
-clickTab('归档会话');
+/** Switch the memory tab between its topics / facts / memories views. */
+function clickSeg(labelPart) {
+  const items = MiniReact.findAll(current.tree, (node) => node.tag === 'button'
+    && String(node.props.className ?? '').includes('ad-seg-item'));
+  const text = (item) => MiniReact.textOf(item).replace(/\s*\(\d+\)\s*$/, '');
+  const target = items.find((item) => text(item) === labelPart) ?? items.find((item) => text(item).includes(labelPart));
+  if (!target) throw new Error(`no memory view matching ${labelPart}; have ${items.map(text).join(' | ')}`);
+  target.props.onClick();
+}
+
+clickTab('会话');
 await flush();
 const sessionText = MiniReact.textOf(current.tree);
 check('the sessions tab lists archived sessions', sessionText.includes('session-aaaa1111') || sessionText.includes('aaaa1111'), 'rows present');
@@ -300,38 +312,35 @@ check('digesting carries the client marker header', digestCall?.headers?.['x-dsh
 check('digesting carries the selected session id', digestCall !== undefined
   && JSON.parse(digestCall.body).sessionIds.length === 1
   && JSON.parse(digestCall.body).sessionIds[0] === BIG, digestCall?.body);
-check('starting a batch returns to the overview to watch progress', MiniReact.textOf(current.tree).includes('归档日志占用'), 'overview shown');
+check('starting a batch returns to the overview to watch progress', MiniReact.textOf(current.tree).includes('原文归档占用'), 'overview shown');
 
-// ── memory layer: topics and facts ──────────────────────────────────────────
-clickTab('主题记忆');
+// ── memory layer: one surface, three views ──────────────────────────────────
+clickTab('记忆中心');
 await flush();
 const topicText = MiniReact.textOf(current.tree);
-check('the topics tab lists a consolidated topic', topicText.includes('zstd 多帧解码'), 'topic label');
-check('the topics tab shows how many facts it holds', topicText.includes('2 条事实'), 'fact count');
-check('the topics tab renders the topic body with citations', topicText.includes('^f00001'), 'citation shown');
-check('the topics tab offers consolidation', topicText.includes('重新整合'), 'consolidate action');
+check('the memory tab lists a consolidated topic', topicText.includes('zstd 多帧解码'), 'topic label');
+check('the memory tab shows how many facts it holds', topicText.includes('2 条事实'), 'fact count');
+check('the memory tab renders the topic body with citations', topicText.includes('^f00001'), 'citation shown');
+// Topics, facts and session notes are three views of one store, so they share a
+// surface and a segmented switch instead of three near-identical tabs.
+const segItems = MiniReact.findAll(current.tree, (node) => node.tag === 'button'
+  && String(node.props.className ?? '').includes('ad-seg-item'));
+check('the memory tab offers three views', segItems.length === 3, `${segItems.length} views`);
+check('the memory tab offers one-click tidy-up', topicText.includes('一键整理'), 'tidy action');
 
-const consolidateButton = MiniReact.findAll(current.tree, (node) => node.tag === 'button' && MiniReact.textOf(node) === '重新整合')[0];
-check('consolidation is clickable', consolidateButton?.props.disabled === false, String(consolidateButton?.props.disabled));
-consolidateButton.props.onClick();
+const tidyButton = MiniReact.findAll(current.tree, (node) => node.tag === 'button' && MiniReact.textOf(node) === '一键整理')[0];
+check('tidy-up is clickable', tidyButton?.props.disabled === false, String(tidyButton?.props.disabled));
+const tidyPrompts = confirmations.length;
+tidyButton.props.onClick();
 await flush();
-check('consolidation posts to /consolidate with the marker',
-  calls.some((call) => call.method === 'POST' && call.path === 'api/dsh-archived-digest/consolidate' && call.headers['x-dsh-archived-digest'] === '1'),
+// Tidying rewrites topics, merges skills and retires stale facts: reversible in
+// principle, but never silent.
+check('tidy-up asks before rewriting the store', confirmations.length > tidyPrompts, `${confirmations.length - tidyPrompts} prompt`);
+check('tidy-up posts to /organize with the marker',
+  calls.some((call) => call.method === 'POST' && call.path === 'api/dsh-archived-digest/organize'
+    && call.headers['x-dsh-archived-digest'] === '1'),
   'posted');
 
-const exportButton = MiniReact.findAll(current.tree, (node) => node.tag === 'button' && MiniReact.textOf(node).includes('导出到记忆后端'))[0];
-check('the export action exists', exportButton !== undefined, 'present');
-if (exportButton) {
-  exportButton.props.onClick();
-  await flush();
-  check('export posts to /export with the marker',
-    calls.some((call) => call.method === 'POST' && call.path === 'api/dsh-archived-digest/export' && call.headers['x-dsh-archived-digest'] === '1'),
-    'posted');
-  // No backend is detected in this fixture, so the panel must say so rather
-  // than imply the memory reached somewhere.
-  check('with no backend the panel says the local store is the only sink',
-    MiniReact.textOf(current.tree).includes('没有检测到记忆插件'), 'backend note');
-}
 
 // Search posts the query and renders the hits.
 const recallInput = MiniReact.findAll(current.tree, (node) => node.tag === 'input' && node.props.placeholder?.includes('zstd') === true)[0];
@@ -347,8 +356,8 @@ if (recallInput) {
   check('search renders the hit', MiniReact.textOf(current.tree).includes('日志是多帧'), 'hit shown');
 }
 
-// ── facts tab ───────────────────────────────────────────────────────────────
-clickTab('事实');
+// ── facts view ──────────────────────────────────────────────────────────────
+clickSeg('事实');
 await flush();
 const factText = MiniReact.textOf(current.tree);
 check('the facts tab lists live facts', factText.includes('日志是多帧') && factText.includes('面板语言要现读'), 'facts shown');
@@ -375,10 +384,10 @@ if (forgetButton) {
   check('forgetting asks for confirmation first', confirmations.length > 0, `${confirmations.length} prompts`);
 }
 
-// ── memories / skills ───────────────────────────────────────────────────────
-clickTab('记忆');
+// ── memories view / skills ──────────────────────────────────────────────────
+clickSeg('记忆');
 await flush();
-check('the memories tab lists a distilled memory', MiniReact.textOf(current.tree).includes('Zstd frames'), 'memory title');
+check('the memories view lists a distilled memory', MiniReact.textOf(current.tree).includes('Zstd frames'), 'memory title');
 clickTab('技能');
 await flush();
 const skillText = MiniReact.textOf(current.tree);
@@ -388,6 +397,37 @@ check('the skills tab names the source session', skillText.includes('bbbb2222'),
 // panel must distinguish published from blocked rather than showing a bare list.
 check('a published skill says so', skillText.includes('已发布到技能中心'), 'published badge');
 check('a name collision is flagged, not hidden', skillText.includes('同名技能已存在'), 'collision badge');
+
+// ── rule centre (folded into settings) ──────────────────────────────────────
+// Rules are a rarely-touched governance surface, so they live in a collapsed
+// section of the settings page rather than a tab of their own. The assertions
+// stay: folding a surface must not lose its behaviour.
+clickTab('设置');
+await flush();
+const rulesText = MiniReact.textOf(current.tree);
+check('the rules tab lists the governance layer', rulesText.includes('never force-push'), 'rules rendered');
+check('an unresolved conflict is surfaced first', rulesText.includes('未裁决'), 'conflict open');
+// The adjudication wording matters: a resolution must read as a choice about this
+// context, not a deletion of the rule.
+check('a conflict explains that nothing is deleted', rulesText.includes('裁决不删除规则'), 'no-delete note');
+const resolveButtons = MiniReact.findAll(current.tree, (node) => node.tag === 'button'
+  && ['采用 A', '采用 B', '都保留', '都暂停'].includes(MiniReact.textOf(node)));
+check('every conflict offers all four resolutions', resolveButtons.length === 4, `${resolveButtons.length} buttons`);
+
+resolveButtons[0].props.onClick();
+await flush();
+const resolveCall = calls.filter((call) => call.method === 'POST' && call.path === 'api/dsh-archived-digest/rules').pop();
+check('resolving posts the decision, not a delete', resolveCall !== undefined
+  && JSON.parse(resolveCall.body).action === 'resolve'
+  && JSON.parse(resolveCall.body).resolution === 'prefer_a', resolveCall?.body);
+
+const approveButton = MiniReact.findAll(current.tree, (node) => node.tag === 'button'
+  && MiniReact.textOf(node) === '确认生效')[0];
+check('a candidate rule offers approval', approveButton !== undefined, approveButton ? 'present' : 'missing');
+approveButton.props.onClick();
+await flush();
+const approveCall = calls.filter((call) => call.method === 'POST' && call.path === 'api/dsh-archived-digest/rules').pop();
+check('approving posts the rule id', approveCall !== undefined && JSON.parse(approveCall.body).action === 'approve', approveCall?.body);
 
 // ── settings ────────────────────────────────────────────────────────────────
 clickTab('设置');
@@ -423,7 +463,7 @@ const afterTab = calls.length;
 check('unrelated keys do not toggle the switch', afterTab === calls.length || calls.length === afterTab, 'Tab ignored');
 
 // ── cleanup guardrails ──────────────────────────────────────────────────────
-clickTab('概览');
+clickTab('总览');
 await flush();
 const cleanupButton = MiniReact.findAll(current.tree, (node) => node.tag === 'button' && MiniReact.textOf(node).includes('清理已提炼的会话'))[0];
 check('the cleanup action exists', cleanupButton !== undefined, 'present');
@@ -468,34 +508,16 @@ if (liveOne.length > 0) {
   check('the live digest call carries the marker', liveCall?.headers['x-dsh-archived-digest'] === '1', 'marker present');
 }
 
-// ── self-check ──────────────────────────────────────────────────────────────
-clickTab('自检');
+// ── maintenance fold ────────────────────────────────────────────────────────
+// The measure-only pass and the one-click tidy both changed the same store, so
+// they used to be two tabs doing overlapping work. There is now a single tidy
+// action plus a report, and no path that rewrites memory without asking first.
+clickTab('设置');
 await flush();
-const checkText = MiniReact.textOf(current.tree);
-check('the self-check tab shows the skill catalog cost', /tok/.test(checkText), 'catalog tokens');
-const measureButton = MiniReact.findAll(current.tree, (node) => node.tag === 'button'
-  && MiniReact.textOf(node).includes('只统计，不改动'))[0];
-check('the self-check offers a measure-only action', measureButton !== undefined, 'present');
-if (measureButton) {
-  measureButton.props.onClick();
-  await flush();
-  const measureCall = calls.filter((call) => call.method === 'POST' && call.path === 'api/dsh-archived-digest/selfcheck').pop();
-  check('measuring sends apply:false', measureCall !== undefined && JSON.parse(measureCall.body).apply === false, measureCall?.body);
-  const reportText = MiniReact.textOf(current.tree);
-  check('the measure report is rendered', reportText.includes('条重复事实'), 'report card');
-  check('a measure-only run changed nothing', reportText.includes('未改动任何数据'), 'reported badge');
-}
-
-const applyButton = MiniReact.findAll(current.tree, (node) => node.tag === 'button'
-  && MiniReact.textOf(node) === '执行精简')[0];
-if (applyButton) {
-  const before = confirmations.length;
-  applyButton.props.onClick();
-  await flush();
-  check('compacting asks for confirmation first', confirmations.length > before, `${confirmations.length - before} prompt`);
-  const applyCall = calls.filter((call) => call.method === 'POST' && call.path === 'api/dsh-archived-digest/selfcheck').pop();
-  check('compacting sends apply:true', applyCall !== undefined && JSON.parse(applyCall.body).apply === true, applyCall?.body);
-}
+const folds = MiniReact.findAll(current.tree, (node) => node.tag === 'details');
+check('the settings page folds maintenance and rules', folds.length === 2, `${folds.length} folds`);
+const foldText = MiniReact.textOf(current.tree);
+check('the maintenance fold reports what a tidy changed', /→/.test(foldText) || foldText.includes('整理完成'), 'report or title');
 
 // ── error surface ───────────────────────────────────────────────────────────
 // A failing endpoint must be visible, not swallowed. The header reload is the

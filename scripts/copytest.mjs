@@ -95,33 +95,33 @@ check('both slots registered', entry !== undefined && page !== undefined, `${slo
 
 // ── 1. unset <html lang> must still be Chinese ──────────────────────────────
 const labelEmpty = entry.definition.label();
-check('sidebar label is Chinese when <html lang> is empty', labelEmpty === '归档会话提炼', JSON.stringify(labelEmpty));
+check('sidebar label is Chinese when <html lang> is empty', labelEmpty === '工作记忆', JSON.stringify(labelEmpty));
 
 const first = MiniReact.render(MiniReact.createElement(page.Component, {}));
 const textEmpty = MiniReact.textOf(first.tree);
-check('panel copy is Chinese when <html lang> is empty', textEmpty.includes('归档会话提炼') && textEmpty.includes('概览'), 'zh copy');
-check('no English copy leaked in', !textEmpty.includes('Archived session digest') && !textEmpty.includes('Overview'), 'no en');
+check('panel copy is Chinese when <html lang> is empty', textEmpty.includes('工作记忆') && textEmpty.includes('总览'), 'zh copy');
+check('no English copy leaked in', !textEmpty.includes('Working memory') && !textEmpty.includes('Overview'), 'no en');
 
 // ── 2. explicit zh-CN ──────────────────────────────────────────────────────
 globalThis.document = makeDocument('zh-CN');
-check('sidebar label is Chinese for zh-CN', entry.definition.label() === '归档会话提炼', entry.definition.label());
+check('sidebar label is Chinese for zh-CN', entry.definition.label() === '工作记忆', entry.definition.label());
 const zh = MiniReact.render(MiniReact.createElement(page.Component, {}));
-check('panel copy is Chinese for zh-CN', MiniReact.textOf(zh.tree).includes('概览'), 'zh');
+check('panel copy is Chinese for zh-CN', MiniReact.textOf(zh.tree).includes('总览'), 'zh');
 
 // ── 3. English when the GUI really is English ──────────────────────────────
 globalThis.document = makeDocument('en');
 const labelEn = entry.definition.label();
-check('sidebar label is English for en', labelEn === 'Archived digest', JSON.stringify(labelEn));
+check('sidebar label is English for en', labelEn === 'Working memory', JSON.stringify(labelEn));
 const en = MiniReact.render(MiniReact.createElement(page.Component, {}));
 const textEn = MiniReact.textOf(en.tree);
-check('panel copy is English for en', textEn.includes('Archived session digest') && textEn.includes('Overview'), 'en copy');
-check('no Chinese copy leaked into the English panel', !textEn.includes('概览'), 'no zh');
+check('panel copy is English for en', textEn.includes('Working memory') && textEn.includes('Overview'), 'en copy');
+check('no Chinese copy leaked into the English panel', !textEn.includes('总览'), 'no zh');
 
 // ── 4. the label follows a live switch, with no reload ─────────────────────
 globalThis.document = makeDocument('zh');
-check('switching back to zh takes effect immediately', entry.definition.label() === '归档会话提炼', entry.definition.label());
+check('switching back to zh takes effect immediately', entry.definition.label() === '工作记忆', entry.definition.label());
 globalThis.document = makeDocument('en');
-check('switching to en takes effect immediately', entry.definition.label() === 'Archived digest', entry.definition.label());
+check('switching to en takes effect immediately', entry.definition.label() === 'Working memory', entry.definition.label());
 
 // ── 5. dictionary parity: neither language may be missing a key ────────────
 // A missing key renders "undefined" in the panel, which is how half-translated
