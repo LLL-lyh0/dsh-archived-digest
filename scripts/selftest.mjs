@@ -22,6 +22,7 @@ import { existsSync } from 'node:fs';
 
 import { archivedSessionIds, findSessionDir, listArchivedSessions, totalLogBytes, trashedSessionIds } from '../lib/inventory.js';
 import { readSessionSource, digestOne, cleanupSession } from '../lib/digester.js';
+import { extractDigestSource } from '../lib/session-log.js';
 import { readMemoryIndex, readSkillIndex, storeStats, paths } from '../lib/memory-store.js';
 import { readState, recordFailure } from '../lib/state.js';
 import { parseJsonReply } from '../lib/llm.js';
@@ -146,7 +147,47 @@ await check('a real archived session decodes and yields source text', () => {
   assert.ok(!read.source.transcript.includes('Current runtime context'), 'runtime snapshot leaked into the transcript');
   assert.ok(!read.source.transcript.includes('<system-reminder>'), 'system-reminder block leaked into the transcript');
   assert.ok(!read.source.transcript.includes('<available_skills>'), 'skill catalog leaked into the transcript');
+  // These three arrived as `user/message` untagged, and used to survive: the
+  // runtime snapshot as its first line only, the goal round not at all, and a
+  // compaction block as a 32K–85K-char summary of turns already in hand.
+  assert.ok(!read.source.transcript.includes('<goal_round>'), 'goal round directive leaked into the transcript');
+  assert.ok(!/Time sampled while preparing/i.test(read.source.transcript), 'runtime timestamp leaked into the transcript');
+  assert.ok(!/Browser time zone for this request:/i.test(read.source.transcript), 'timezone notice leaked into the transcript');
   return `${sample.sessionId}: ${read.events} events → ${read.source.keptTurns}/${read.source.turns} turns, ${read.source.chars} chars`;
+});
+
+// ── injection strip, on synthetic events ────────────────────────────────────
+// Deliberately not the sample above: a rule must be caught when it breaks even
+// if this machine's archive holds no instance of the shape today.
+await check('every injected shape is stripped from a synthetic transcript', () => {
+  // Content is a block array on the wire, not a bare string — `textOfContent`
+  // only reads blocks of type 'text'.
+  const user = (text, seq) => ({ type: 'user/message', seq, data: { content: [{ type: 'text', text }] } });
+  const events = [
+    { type: 'session', seq: 1, createdAt: Date.now(), cwd: 'D:\\x', id: 'synthetic' },
+    user('real question about zstd frames', 2),
+    { type: 'assistant/message', seq: 3, data: { message: { content: [{ type: 'text', text: 'real answer' }] } } },
+    user('<goal_round>autonomous round directive, several hundred chars long</goal_round>', 4),
+    user('Time sampled while preparing turn 7, step 301: 2026-10-21T21:24:20+08:00[Asia/Shanghai]\nBrowser time zone for this request: Asia/Shanghai. Interpret otherwise-unqualified dates and times in this zone.', 5),
+    user('- 【3】Time sampled while preparing turn 7, step 301: 2026-10-21T21:24:20+08:00[Asia/Shanghai] Browser time zone for this request: Asia/Shanghai. Interpret otherwise-unqualified dates and times in this zone.', 6),
+    // The notice appears past the 400-char head that `isInjected` inspects, so the
+    // message is kept and the inline cut has to do the work. Without this fixture
+    // the inline rule is unreachable in the test and a broken one stays green.
+    user(`${'real reasoning about the frame layout. '.repeat(14)}Time sampled while preparing turn 9, step 12: 2026-10-21T21:24:20+08:00[Asia/Shanghai]`, 7),
+    user('[Compressed conversation section] a summary of turns already in this log', 8),
+    user('<system-reminder>tool preferences</system-reminder>\nstill a real instruction', 9),
+  ];
+  const source = extractDigestSource(events, { maxSourceChars: 40000 });
+  const text = source.transcript;
+  for (const bad of ['<goal_round>', 'Time sampled while preparing', 'Browser time zone for this request', '[Compressed conversation section]', '<system-reminder>']) {
+    assert.ok(!text.includes(bad), `"${bad}" survived the strip`);
+  }
+  // The real turns must be untouched — a strip rule that eats user text is worse
+  // than the leak it fixes.
+  assert.ok(text.includes('real question about zstd frames'), 'a real user turn was deleted');
+  assert.ok(text.includes('real answer'), 'a real assistant turn was deleted');
+  assert.ok(text.includes('still a real instruction'), 'the message beside an injected tag was deleted with it');
+  return `${source.segments.length} turns kept, every injected shape gone`;
 });
 
 // ── json parser ─────────────────────────────────────────────────────────────

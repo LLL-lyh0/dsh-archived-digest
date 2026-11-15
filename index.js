@@ -641,11 +641,14 @@ function buildOps(ctx, storeRootRef) {
     const state = await readState(root);
     pushRun(state, { kind: 'consolidate', code: 'OK', topics: topics.length });
     await writeState(root, state);
+    // `export` used to be reported here. The backend-export layer is gone
+    // (nothing ever reached a mounted memory plugin), so the key and the
+    // reference that fed it went with it — but this one line was missed and
+    // threw a ReferenceError into every consolidation pass.
     return {
       ok: true,
       topics: topics.length,
       facts: factStats(ledger),
-      export: exportResult,
     };
   }
 
@@ -1192,11 +1195,27 @@ function buildOps(ctx, storeRootRef) {
   /** Read-only probe: how much usable text does this session have? */
   async function inspect(sessionId) {
     const located = findSessionDir(sessionId);
-    if (located === null) return { ok: false, code: 'MISSING_DIR', message: 'no directory for that session' };
+    if (located === null) return { ok: false, sessionId, code: 'MISSING_DIR', message: 'no directory for that session' };
     const read = readSessionSource(located.dir, { maxSourceChars: 14000 });
-    if (!read.ok) return { ok: false, ...read, dir: located.dir };
+    if (!read.ok) return { ok: false, ...read, sessionId, dir: located.dir };
+
+    // Newest turns are what someone previewing a session wants to see; the
+    // oldest ones are already summarised into the topics list on the same page.
+    // Each turn keeps its own cap so one pasted log cannot push the rest out.
+    const PREVIEW_TURNS = 24;
+    const PREVIEW_TURN_CHARS = 600;
+    const segments = (Array.isArray(read.source.segments) ? read.source.segments : [])
+      .slice(-PREVIEW_TURNS)
+      .map((turn) => ({
+        role: turn.role === 'user' ? 'user' : 'assistant',
+        text: turn.text.length > PREVIEW_TURN_CHARS ? `${turn.text.slice(0, PREVIEW_TURN_CHARS)}…` : turn.text,
+        truncated: turn.text.length > PREVIEW_TURN_CHARS,
+      }));
+
     return {
       ok: true,
+      // Echoed back because the panel cannot otherwise name what it is showing.
+      sessionId: read.source.sessionId || String(sessionId ?? ''),
       dir: located.dir,
       workspaceSlug: located.workspaceSlug,
       events: read.events,
@@ -1205,6 +1224,8 @@ function buildOps(ctx, storeRootRef) {
       keptTurns: read.source.keptTurns,
       chars: read.source.chars,
       toolNames: read.source.toolNames,
+      segments,
+      shownTurns: segments.length,
       preview: read.source.transcript.slice(0, 1200),
     };
   }

@@ -166,14 +166,24 @@ action: rules        # 规则中心：list / add / approve / withdraw / conflict
 action: space        # 3D 记忆图谱（类 → 主题 → 提炼内容 → 原始文档）
 action: content      # 原文归档：按会话或关键词取原文片段
 action: organize     # 同 compact（面板「一键整理」走这条路）
-action: archive-idle # 归档久未打开的会话原文（只增不删）
-action: archive      # 归档指定会话的原文
-action: organize     # 一键整理：重算主题 + 精简技能 + 剪枝过期事实
 action: archive-idle # 归档久未打开的会话原文（不删任何东西）
 action: archive      # 归档指定会话原文
 ```
 
-`inspect` 只是解码加去噪，不调模型，适合先看看这个会话到底有没有值得留的东西。`remember` 也走同一个合并管线，所以你补一条和已有结论同义的事实会更新它，而不是并存。
+`inspect` 只是解码加去噪，不调模型，适合先看看这个会话到底有没有值得留的东西。它返回**按说话人切开的分段**（`segments: [{role, text, truncated}]`），面板据此把用户与助手分开渲染，而不是把整段对话糊成一坨：一条消息超过 600 字符会标 `truncated`，最多回放末尾 24 轮（`shownTurns` 与 `keptTurns` 的差额就是「更早的部分没显示」）。失败也是有信息的——`MISSING_DIR` / `NO_LOG` / `EMPTY_SOURCE` 三种码在面板上各自对应一句人话，而不是抛个错误把预览区整块吞掉。
+
+`remember` 也走同一个合并管线，所以你补一条和已有结论同义的事实会更新它，而不是并存。
+
+### 去噪：注入文本不算对话
+
+Harness 会把「运行时快照」「技能目录」「审批策略变更」「自主目标轮次」这些东西以 `user/message` 的形式重放进日志。它们长度可观（一个目标轮次 600+ 字符，一个压缩摘要块 32K–85K 字符）却零任务内容，如果不剥掉，每次提炼都在为它们付钱，而预览会显示成「用户说过这句话」。
+
+`lib/session-log.js` 分三层剥：带标签的整块（`<system-reminder>`、`<available_skills>`、`<environment_context>`、`<goal_round>`）、不带标签的整行（运行时上下文、时间戳、时区说明）、以及**混在行内的同一批句子**——压缩摘要会把它们当条目重放（`- 【3】Time sampled while preparing …`），所以行首锚点抓不到，必须按句子子串切。剥完只留下空壳的条目（`- 【3】`）一并丢掉。
+
+`[Compressed conversation section]` 单独处理：它是压缩代理对**同一会话更早轮次**的摘要，而那些轮次本身还在日志里（实测 349/349 个 `mNNNNN` 引用都能在同一文件里解析到）。所以它只在「前面已经有真实轮次」时跳过——纯粹是重复，不跳过等于让模型总结一份总结；如果某个会话**以**它开头，那就没有可重复的东西，照原样保留。
+
+实测（54 个 present 会话）：剥前 129 处注入文本存活，剥后 3 处，且这 3 处都是助手自己在讨论压缩机制时写下的句子，属于真实对话，不该被删。
+
 
 ## 治理层：权威链、规则、冲突
 
@@ -248,9 +258,9 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:58902/api/dsh-archived
 ## 测试
 
 ```bash
-node scripts/selftest.mjs      # 解码 / 提炼 / 清理 / JSON 修复 / 截断收缩，22 项
+node scripts/selftest.mjs      # 解码 / 提炼 / 清理 / JSON 修复 / 截断收缩 / 去噪，23 项
 node scripts/hosttest.mjs      # 假 ctx 挂载整个 Host（含治理层、整理开关），53 项
-node scripts/clienttest.mjs    # 迷你 React 渲染面板（含 6 个 tab），91 项
+node scripts/clienttest.mjs    # 迷你 React 渲染面板（含 6 个 tab），97 项
 node scripts/memorytest.mjs    # 事实合并 / 时效 / 主题 / 检索 / 权威加权，22 项
 node scripts/livetest.mjs      # 实时会话范围 / 静默窗口 / 清理不变式，21 项
 node scripts/incrementaltest.mjs # 水位线 / 增量取数 / 回退 / 部分提炼门禁 / 阈值，27 项
@@ -272,6 +282,10 @@ node scripts/clustermetric.mjs # 在真实 facts.json 上打出聚类分布（�
 记忆层的关键性质都配了**反向验证**——把实现改回错误的写法，对应用例必须变红。已验证的有：改回粗粒度分词会让三条用例红（同义复述被判为新事实）；让 `validUntil` 不落盘会让三条红；去掉检索相关性闸门会让「不相关查询返回 0 条」变红（它返回了全部 3 条）；去掉静默窗口会让「正在进行的会话不该被提炼」变红；去掉归档排除会让「实时清单不得包含归档会话」变红（它多吐了一条）；把流分片里的 `reasoning-delta` 改回写进 text 槽位会让 5 条红，忽略 `finish.reason` 会让 3 条红；让主题聚类的 `subject()` 无视显式主题名，会让「同一主题、毫无共同用词的两条事实必须聚到一起」变红（它裂成了 2 个主题）；把「截断后缩小输入」的循环停掉，会让「截断的提炼要缩小转录而不是只加预算」变红（它报 `MAX_TOKENS` 而不是成功）；把面板「一键整理」的确认框去掉，会让「整理必须先问过」变红；把记忆中心的分段开关删掉一个视图，会让「记忆中心提供三个视图」变红；把 `/organize` 路由的 `mergeSkills` 默认改回硬编码的 `true`，会让「不勾选就不该合并技能」变红（2 → 1），反过来固定成 `false` 会让「勾选了就必须真的合并」变红（`incrementaltest` 里另有 8 个 mutation 覆盖水位线与阈值）。
 
 治理层同样做过反向验证。`rulestest.mjs` 的两条判据都是写完之后**先失败才补对的**：`rulesForContext` 原本只按裁决过滤、忘了滤掉 `status: 'disabled'`，于是「已停用的规则不得进上下文」一开始就是红的，修好才转绿——把 `const live = rules.filter(...)` 改回 `const live = rules` 该用例立刻复红。另一条更隐蔽：`applyAdjudication` 原本在 `prefer_a` / `prefer_b` 分支里**只记录赢家、不排除输家**，结果裁决等于没裁；因为两个分支对称，只测一边会让另一边漏网——现在四条裁决（A / B / 都保留 / 都暂停）各有一条断言，把 `prefer_a` 分支里的 `excluded.add(conflict.b)` 删掉会精确地让「prefer_a drops the loser」变红。
+
+去噪的三条规则同样逐条变异验证过，但这里有个值得记的教训：**最初只在真实会话上断言，两条规则变异后依然全绿**——因为这台机器上恰好没有包含这些形态的抽样会话，规则坏了也没人发现。改成在 `selftest.mjs` 里用合成事件列表逐条钉住之后，删掉 `'goal_round'` 标签、把行内切割换成永不匹配的正则、或去掉压缩块跳过，各自都会精确变红（`survived the strip`）。断言不能依赖「本机碰巧有这种会话」。
+
+行内切割那条还多一层：`isInjected` 只看消息前 400 字符，所以测试样本必须把通知放在 400 字符**之后**，否则消息整条被前置过滤掉、行内规则永远走不到，变异也就永远是绿的——这是断言覆盖不到的盲区，靠刻意构造 fixture 才补上。
 
 权威加权也验过。`recall` 给 `searchFacts` 传 `authorityWeight: 2`，让「用户确认过的话」压过「模型猜的、但恰好词更像的一条」。这条测试刻意让低权威的那条**更贴题**：于是不加权时它以 `relevance` 领先，加权后必须被反超。把 `lib/facts.js` 里那行 `score += (authorityRank(factAuthority(fact)) / 6) * authorityWeight;` 注释掉，用例立刻报「the user-stated fact should lead once authority is weighted」；恢复后转绿。权重为 0 时必须与旧行为逐字节一致，这一条也一并断言，免得默认调用方被悄悄改排序。
 
