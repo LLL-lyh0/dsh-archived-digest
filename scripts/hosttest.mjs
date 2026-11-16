@@ -112,7 +112,9 @@ try {
     `archived=${status.json?.counts?.archived}`);
   check('/status reports log bytes', typeof status.json?.bytes?.archivedLogs === 'number' && status.json.bytes.archivedLogs > 0,
     `${status.json?.bytes?.archivedLogs} bytes`);
-  check('/status exposes settings', status.json?.settings?.autoEnabled === false, 'autoEnabled defaults to false');
+  // Automatic digesting is on out of the box: a memory plugin that only remembers
+  // when someone presses a button is not a memory. The switch still turns it off.
+  check('/status exposes settings', status.json?.settings?.autoEnabled === true, 'autoEnabled defaults to on');
   check('/status reports llm readiness as a boolean', typeof status.json?.llm?.ready === 'boolean', `ready=${status.json?.llm?.ready}`);
 
   // ── /sessions ────────────────────────────────────────────────────────────

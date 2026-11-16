@@ -58,7 +58,7 @@ $DSH_HOME/archived-digest/
 
 | 键 | 默认 | 含义 |
 | --- | --- | --- |
-| `autoEnabled` | `false` | 后台自动提炼总开关。**默认关闭**，因为提炼要花 token |
+| `autoEnabled` | `true` | 后台自动提炼总开关。**默认开启**：只在有新会话时按间隔跑，每次最多 `autoMaxPerRun` 个 |
 | `autoIntervalMinutes` | `30` | 自动跑批间隔 |
 | `autoMaxPerRun` | `3` | 每次自动跑批最多提炼几个会话（串行，避免抢你交互的 token） |
 | `autoRetryFailed` | `true` | 失败过的会话下次是否重试（最多 3 次） |
@@ -67,10 +67,10 @@ $DSH_HOME/archived-digest/
 | `extractSkills` | `true` | 是否顺带提炼可复用技能 |
 | `extractFacts` | `true` | 是否把结论拆成事实行进台账（去重/可被取代） |
 | `autoConsolidate` | `true` | 提炼后是否自动重算主题 |
-| `captureLiveSessions` | `false` | 是否也提炼**未归档**的实时会话（见下节） |
+| `captureLiveSessions` | `true` | 是否也提炼**未归档**的实时会话（见下节），默认开 |
 | `liveMaxPerRun` | `2` | 每次自动跑批最多提炼几个实时会话 |
 | `liveSettleSeconds` | `90` | 实时会话静默多少秒后算结束 |
-| `selfCheckMergeSkills` | `false` | 整理时是否合并重复技能（风险最高的一步，默认不做） |
+| `selfCheckMergeSkills` | `true` | 整理时是否合并近义技能；默认开，被合并的那个归档到 `skill-trash/` |
 | `selfCheckPurgeTrash` | `false` | 整理时是否清空回收站 |
 | `maxSourceChars` | `14000` | 送给模型的原始转录上限（从尾部往前截，结论在尾部） |
 | `maxTokens` | `2400` | 模型输出上限 |
@@ -132,7 +132,7 @@ $DSH_HOME/archived-digest/
 | --- | --- | --- |
 | 重复事实合并 | 文本高度相似的同 kind 事实，保留强的、把弱的标 `validUntil` + `supersededBy` | 整理时执行 |
 | 失效事实清理 | 强度低于地板的 `open` 类事实标为失效 | 整理时执行 |
-| 重复技能合并 | **按「教训」而非名字**判定同义技能并合成一个（见下节） | **默认关**，需在维护折叠区显式勾选 |
+| 重复技能合并 | **按「教训」而非名字**判定同义技能并合成一个（见下节） | **默认执行**；落选者归档到 `skill-trash/` 而非删除 |
 
 ### 技能近义归并：按「教训」判同，不按名字
 
@@ -150,6 +150,10 @@ $DSH_HOME/archived-digest/
 阈值用真实目录标定，不是拍的：**报告 0.50（18 对）、自动归并 0.62（4 个簇）**。不对称是故意的——假合并会静默毁掉一条独立教训，假不合并只是多一个目录条目，所以自动归并的线必须高于报告线。
 
 **写的时候就折，而不是事后补。** `writeSkill` 新建技能前先问 `bestHomeFor`：如果已有技能教的是同一件事，新技能**写进那个已有条目**（步骤/坑/验证合并、sources 追加那个会话），不新增条目。事后归并要靠有人想起来点一次「一键整理」，而写时归并是自动的。`foldInto: false` 可以显式退出。它只会归到**已经存在**的 slug，所以不可能凭空造出或删掉技能。
+
+**合并只归档，不删除。** 技能的移除走 `skill-trash/<slug>-<时间戳>/`，目录里是完整的 SKILL.md。这一点是自动合并能成立的前提：事实台账一直是「取代而非删除」，技能却不是——合并原本会直接 `rm` 掉目录，一次错判就永久毁掉一条教训。现在目录同样变小（目录大小才是每轮付费的东西），但落选的那份还能捞回来，盘上也看得见。只有显式 purge 才会跳过归档。
+
+**合并按簇执行，不按对。** 簇 A≈B≈C 里，按对合并会把 C 的步骤写进 B、随后又把 B 删掉，C 的内容就丢了。现在每簇只写一次，把全簇的 steps / pitfalls / verification / **sources** 都并进存活者——最后这一项有单独的回归断言：`writeSkill` 的去重只认 `sessionId`，不显式传 losers 的 sources 就会丢掉，存活者会看起来「只来自一个会话」，从而在之后的排序与合并里被低估。
 
 **为什么用并查集聚类而不是逐对合并。** 三个互相相似的技能 A≈B≈C，逐对合并的结果取决于排序：先合 B→A 会让 C 指向一个已经不存在的技能；先合 C→B 会让 A 落单而 B 消失。两种都是错的，而且引入输入顺序依赖。并查集一次成簇，簇内按「细节数 → sources 数 → slug」选存活者，结果与输入顺序无关（有断言钉住）。
 
@@ -285,7 +289,7 @@ node scripts/incrementaltest.mjs # 水位线 / 增量取数 / 回退 / 部分提
 node scripts/assemblertest.mjs # 流式分片归类 / 降级 shim / 预算升级，27 项
 node scripts/copytest.mjs      # 面板语言：中文界面必须是中文，16 项
 node scripts/rulestest.mjs     # 权威链 / 受限期条件 / 冲突裁决 / 硬约束预算，56 项
-node scripts/skillmatchtest.mjs # 技能近义判定 / 并查集聚类 / 写时折入，15 项
+node scripts/skillmatchtest.mjs # 技能近义判定 / 并查集聚类 / 写时折入 / 归档不删除，23 项
 node scripts/skillcompat.mjs  # SKILL.md 对技能中心可解析，23 项
 node scripts/mirrortest.mjs   # 技能发布与不覆盖用户技能，14 项
 node scripts/e2e.mjs          # 真实归档会话（63.6 MB / 4063 轮）走完提炼 → 事实 → 主题

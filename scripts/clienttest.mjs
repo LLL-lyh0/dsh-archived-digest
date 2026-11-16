@@ -93,8 +93,10 @@ check('registers the center page under the same key', pageSlot?.definition?.key 
 check('the page component is a function', typeof pageSlot?.Component === 'function', typeof pageSlot?.Component);
 
 // ── server responses ────────────────────────────────────────────────────────
+// Mirrors DEFAULT_SETTINGS: automatic digesting and live capture ship on, because
+// a memory plugin that only remembers on a button press is not a memory.
 const SETTINGS = {
-  autoEnabled: false, autoIntervalMinutes: 30, autoMaxPerRun: 3, autoRetryFailed: true,
+  autoEnabled: true, autoIntervalMinutes: 30, autoMaxPerRun: 3, autoRetryFailed: true,
   cleanupMode: 'off', cleanupMinAgeDays: 7, extractSkills: true,
   maxSourceChars: 14000, maxTokens: 2400, provider: '', model: '',
 };
@@ -238,7 +240,7 @@ await flush();
 const loadedText = MiniReact.textOf(current.tree);
 check('the overview shows the archive inventory', loadedText.includes('77'), 'archived count');
 check('the overview shows the log footprint', /MB|GB/.test(loadedText), 'bytes formatted');
-check('the overview reports the auto switch as off', loadedText.includes('自动提炼已关闭'), 'auto off badge');
+check('the overview reports the auto switch as on', loadedText.includes('自动提炼已开启'), 'auto on badge');
 
 // ── tabs ────────────────────────────────────────────────────────────────────
 const tabButtons = MiniReact.findAll(current.tree, (node) => node.tag === 'button' && String(node.props.className ?? '').includes('ad-tab'));
@@ -426,20 +428,21 @@ const settingsText = MiniReact.textOf(current.tree);
 check('the settings tab renders', settingsText.includes('设置'), 'settings shown');
 const switches = MiniReact.findAll(current.tree, (node) => node.props.role === 'switch');
 check('the settings tab renders switches', switches.length >= 3, `${switches.length} switches`);
-check('the auto-digest switch starts off', switches[0]?.props['aria-checked'] === false, String(switches[0]?.props['aria-checked']));
+check('the auto-digest switch starts on', switches[0]?.props['aria-checked'] === true, String(switches[0]?.props['aria-checked']));
 
 switches[0].props.onClick();
 await flush();
-const autoOnCall = calls.filter((call) => call.method === 'POST' && call.path === 'api/dsh-archived-digest/settings').pop();
-check('turning auto digest on posts it', autoOnCall !== undefined && JSON.parse(autoOnCall.body).autoEnabled === true, autoOnCall?.body);
-check('the switch carries the marker header too', autoOnCall?.headers?.['x-dsh-archived-digest'] === '1', 'marker present');
+const autoOffCall = calls.filter((call) => call.method === 'POST' && call.path === 'api/dsh-archived-digest/settings').pop();
+check('turning auto digest off posts it', autoOffCall !== undefined && JSON.parse(autoOffCall.body).autoEnabled === false, autoOffCall?.body);
+check('the switch carries the marker header too', autoOffCall?.headers?.['x-dsh-archived-digest'] === '1', 'marker present');
 
-// And back off — the requirement is that it can be switched off.
+// And back on — the switch has to work in both directions, or a user who turns it
+// off once can never turn it back on.
 const switchesNow = MiniReact.findAll(current.tree, (node) => node.props.role === 'switch');
 switchesNow[0].props.onClick();
 await flush();
-const autoOffCall = calls.filter((call) => call.method === 'POST' && call.path === 'api/dsh-archived-digest/settings').pop();
-check('turning auto digest back off posts it', autoOffCall !== undefined && JSON.parse(autoOffCall.body).autoEnabled === false, autoOffCall?.body);
+const autoOnCall = calls.filter((call) => call.method === 'POST' && call.path === 'api/dsh-archived-digest/settings').pop();
+check('turning auto digest back on posts it', autoOnCall !== undefined && JSON.parse(autoOnCall.body).autoEnabled === true, autoOnCall?.body);
 
 // Keyboard access on the switch (a div is not natively operable).
 const switchNode = MiniReact.findAll(current.tree, (node) => node.props.role === 'switch')[0];

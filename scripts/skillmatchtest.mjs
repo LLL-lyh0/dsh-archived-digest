@@ -263,5 +263,65 @@ try {
   await fs.rm(storeRoot, { recursive: true, force: true });
 }
 
+// ── removal archives, never deletes ─────────────────────────────────────────
+// Automatic merging makes this the load-bearing guarantee: a wrong merge has to be
+// recoverable, or an unattended pass can destroy a lesson outright.
+const archiveRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'skillarchive-'));
+const archiveMirror = await fs.mkdtemp(path.join(os.tmpdir(), 'skillarchive-mirror-'));
+process.env.DSH_ARCHIVED_DIGEST_SKILLS = archiveMirror;
+try {
+  const store = await import('../lib/memory-store.js');
+  await store.writeSkill(archiveRoot, { ...GIT_A, name: 'doomed-skill', slug: undefined }, { sessionId: 's1' });
+  const archived = await store.removeSkill(archiveRoot, 'doomed-skill');
+  check('removing a skill archives it instead of deleting it',
+    typeof archived?.archivedTo === 'string' && archived.archivedTo.length > 0, archived?.archivedTo ?? 'no archive path');
+  const kept = archived?.archivedTo
+    ? await fs.readFile(path.join(archived.archivedTo, 'SKILL.md'), 'utf8').catch(() => null)
+    : null;
+  check('the archived copy still has the lesson in it',
+    typeof kept === 'string' && kept.includes('U+FFFD'), kept === null ? 'archive missing' : 'readable');
+  const index = await readSkillIndex(archiveRoot);
+  check('the catalog no longer lists the removed skill', index.entries['doomed-skill'] === undefined,
+    Object.keys(index.entries).join(',') || '(empty)');
+
+  // The explicit purge path is the only one allowed to skip the archive.
+  await store.writeSkill(archiveRoot, { ...GIT_A, name: 'purged-skill', slug: undefined }, { sessionId: 's1' });
+  const purged = await store.removeSkill(archiveRoot, 'purged-skill', { purge: true });
+  check('purging skips the archive by design', purged?.archivedTo === null, String(purged?.archivedTo));
+} finally {
+  await fs.rm(archiveRoot, { recursive: true, force: true });
+  await fs.rm(archiveMirror, { recursive: true, force: true });
+}
+
+// ── a merged survivor keeps every lesson and every source ───────────────────
+// A merge writes the losers' steps into the survivor through `writeSkill`, whose
+// dedupe only knows about `sessionId`. Unless the loser's sources are passed
+// explicitly they are dropped, and the survivor then looks like a single-session
+// lesson — which weakens it in every later ranking and merge decision.
+const mergeRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'skillmerge-'));
+process.env.DSH_ARCHIVED_DIGEST_SKILLS = await fs.mkdtemp(path.join(os.tmpdir(), 'skillmerge-mirror-'));
+try {
+  const store = await import('../lib/memory-store.js');
+  const sc = await import('../lib/selfcheck.js');
+  await store.writeSkill(mergeRoot, { ...GIT_A, name: GIT_A.slug, slug: undefined }, { sessionId: 'sess-a', foldInto: false });
+  await store.writeSkill(mergeRoot, { ...GIT_B, name: GIT_B.slug, slug: undefined }, { sessionId: 'sess-b', foldInto: false });
+  const pre = await store.readSkillIndex(mergeRoot);
+  const clusters = (await import('../lib/skill-match.js')).findSkillDuplicates(pre).merges;
+  check('the fixture produces one cluster', clusters.length === 1, JSON.stringify(clusters.map((c) => c.keep)));
+  await sc.mergeSkills(mergeRoot, pre, clusters, { apply: true });
+  const post = await store.readSkillIndex(mergeRoot);
+  const survivor = post.entries[clusters[0].keep];
+  check('one entry remains after the merge', Object.keys(post.entries).length === 1, Object.keys(post.entries).join(','));
+  check('the survivor carries both sessions as evidence',
+    (survivor?.sources ?? []).includes('sess-a') && (survivor?.sources ?? []).includes('sess-b'),
+    JSON.stringify(survivor?.sources));
+  const survivorSteps = new Set((survivor?.steps ?? []).map((s) => String(s).trim().toLowerCase()));
+  const lostSteps = [...new Set([...GIT_A.steps, ...GIT_B.steps])]
+    .filter((step) => !survivorSteps.has(String(step).trim().toLowerCase()));
+  check('no distinct step is lost in the merge', lostSteps.length === 0, lostSteps.join(' | ') || 'all carried');
+} finally {
+  await fs.rm(mergeRoot, { recursive: true, force: true });
+}
+
 console.log(`\n${passed}/${passed + failures.length} checks passed`);
 if (failures.length > 0) { console.log('\nfailures:'); for (const f of failures) console.log(`  - ${f}`); process.exitCode = 1; }

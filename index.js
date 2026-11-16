@@ -106,8 +106,15 @@ const MAX_BODY_BYTES = 1 << 20;
 
 /** Runtime settings, persisted in the store so the panel can edit them. */
 const DEFAULT_SETTINGS = {
-  /** Master switch for the background pass. False = fully manual. */
-  autoEnabled: false,
+  /**
+   * Master switch for the background pass.
+   *
+   * On by default: a memory plugin that forgets everything you talk about until
+   * someone presses a button is not a memory. The pass is bounded on both sides —
+   * `autoMaxPerRun` sessions per interval, and only sessions that need it — so
+   * leaving it on costs a predictable trickle of model calls rather than a burst.
+   */
+  autoEnabled: true,
   /** Minutes between automatic passes. */
   autoIntervalMinutes: 30,
   /** Max sessions digested per automatic pass (cost control). */
@@ -126,16 +133,28 @@ const DEFAULT_SETTINGS = {
   autoConsolidate: true,
   /**
    * Also digest *live* (not-yet-archived) sessions, so the conversation you just
-   * had reaches memory. Off by default: this machine has 426 live sessions and
-   * digesting them all costs a model call each.
+   * had reaches memory.
+   *
+   * On, because the freshly finished conversation is the one a user expects to be
+   * remembered. It stays bounded by `liveMaxPerRun` and by the settle window, so a
+   * backlog of 400 old live sessions is drained a few at a time instead of in one
+   * expensive sweep.
    */
-  captureLiveSessions: false,
+  captureLiveSessions: true,
   /** How many settled live sessions an automatic pass may digest. */
   liveMaxPerRun: 2,
   /** A live log must be quiet this long before it counts as finished. */
   liveSettleSeconds: 90,
-  /** Let a self-check merge near-duplicate skills (visible in the skills center). */
-  selfCheckMergeSkills: false,
+  /**
+   * Fold near-duplicate skills automatically.
+   *
+   * On by default because the alternative is a catalog that only grows: measured on
+   * a real store, 149 skills at ~3,600 tokens *per turn*, 146 of them from a single
+   * session each. Merging is also safe to leave unattended — a removed skill is
+   * archived to `skill-trash/`, never deleted, so the catalog shrinks while the
+   * lesson stays recoverable.
+   */
+  selfCheckMergeSkills: true,
   /** Let a self-check purge quarantined trash directories. */
   selfCheckPurgeTrash: false,
   /** Transcript chars sent to the model. */
@@ -905,7 +924,7 @@ function buildOps(ctx, storeRootRef) {
    */
   async function compact({ mergeSkills = false, purgeTrash: purgeToo = false, pruneStale = true, retentionDays = 0 } = {}) {
     const root = storeRoot();
-    const before = await memoryHealth();
+    let before = await memoryHealth();
     const beforeContent = await contentStats(root);
     let ledger = await readFacts(root);
 
@@ -914,9 +933,12 @@ function buildOps(ctx, storeRootRef) {
     pruneTopics(ledger);
     ledger.topics = buildTopics(ledger, { subjectOf });
 
-    // 2. Fact merge / stale prune through the self-check pipeline.
+    // 2. Fact merge / stale prune / skill fold through the self-check pipeline.
+    //    The report is kept so the caller can say what was folded; the health
+    //    snapshot is re-read afterwards because the skill count may have changed.
+    let selfCheckReport = null;
     if (pruneStale || mergeSkills || purgeToo) {
-      await selfCheckNow({ apply: true, mergeSkillDuplicates: mergeSkills, purgeTrash: purgeToo, pruneStale });
+      selfCheckReport = await selfCheckNow({ apply: true, mergeSkillDuplicates: mergeSkills, purgeTrash: purgeToo, pruneStale });
     }
 
     // selfCheckNow wrote the ledger; reload before the retention filter so the
@@ -949,6 +971,14 @@ function buildOps(ctx, storeRootRef) {
       before: { facts: before.facts, memories: before.memories, skills: before.skills },
       after: { facts: after.facts, memories: after.memories, skills: after.skills },
       retiredFacts: retired,
+      // Skill folding is reported separately: it is the step whose whole purpose is
+      // to make the catalog smaller, and a silent shrink is indistinguishable from
+      // a bug that ate a skill. Each entry names the archived copy.
+      skills: {
+        folded: (selfCheckReport?.skills?.merges ?? []).filter((merge) => merge.action === 'merged'),
+        redundantReported: selfCheckReport?.skills?.redundantCount ?? 0,
+        catalog: selfCheckReport?.skills?.catalog ?? null,
+      },
       content: { before: beforeContent.bytes, after: afterContent.bytes, sessions: afterContent.sessions },
     };
   }
@@ -1851,14 +1881,25 @@ function startScheduler(ctx, ops, storeRootRef) {
         await new Promise((resolve) => setTimeout(resolve, 500));
       }
 
-      // Self-cleanup: merge/re-cluster facts and topics, retire stale rows and
-      // reclaim trash. Cheap and LLM-free, so it rides the same long timer as
-      // the digest pass without spending tokens.
+      // Self-cleanup: merge/re-cluster facts and topics, retire stale rows, fold
+      // duplicate skills and reclaim trash. LLM-free, so it rides the same long
+      // timer as the digest pass without spending tokens.
+      //
+      // Skill merging is part of this pass rather than a separate switch, because a
+      // catalog that only ever grows is a tax paid on every turn: measured at 149
+      // skills ≈ 3,600 tokens per turn on this machine, with 146 of them distilled
+      // from a single session each. Removed skills are archived to `skill-trash/`,
+      // so an unattended merge is recoverable.
       const compactEvery = COMPACT_INTERVAL_MINUTES * 60000;
       if (compactEvery > 0 && (lastCompactAt === 0 || Date.now() - lastCompactAt >= compactEvery)) {
         lastCompactAt = Date.now();
         try {
-          await ops.compact({ pruneStale: true });
+          const merged = await ops.compact({
+            pruneStale: true,
+            mergeSkills: settings.selfCheckMergeSkills !== false,
+          });
+          const folded = (merged?.skills?.merges ?? []).filter((merge) => merge.action === 'merged').length;
+          if (folded > 0) console.log(`[${NS}] folded ${folded} duplicate skill(s)`);
         } catch (error) {
           console.warn(`[${NS}] compaction failed:`, error);
         }
