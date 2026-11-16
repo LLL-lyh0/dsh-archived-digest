@@ -462,6 +462,43 @@ await check('recall finds a topic and its facts by free text', async () => {
   return `${zh.length} topic / ${search.length} fact hits`;
 });
 
+// ── topic tier gate ────────────────────────────────────────────────────────
+await check('a topic is found by its own label, however long its body', async () => {
+  // The tier used symmetric `similarity` over `label + body` with a 0.03 floor.
+  // Dice divides by both lengths, so a two-character query is capped near
+  // 2*2/(2 + body tokens) — and real topic bodies are long (p50 = 2401 chars).
+  // Replaying each of the 69 live topics' own labels as a query, **43 of them
+  // did not find themselves**, at 0.6 hits per query across the whole ledger:
+  // the label was drowned by its own body. `coverage` asks the other question
+  // ("how much of the query is here") and the same replay finds 67 of 69.
+  //
+  // The body here is 400 distinct characters the query does not share, so the
+  // old metric really does fall below its floor; a short or repetitive body
+  // would let both metrics pass and the test would prove nothing.
+  const alphabet = Array.from({ length: 400 }, (_, i) => String.fromCharCode(0x4e00 + i)).join('');
+  const ledger = {
+    facts: [],
+    topics: [
+      { id: 't1', label: '门禁与提交核查', body: alphabet },
+      { id: 't2', label: '压电陶瓷实验数据整理', body: alphabet },
+      { id: 't3', label: '字体商用授权核查', body: alphabet },
+    ],
+  };
+  for (const topic of ledger.topics) {
+    const query = topic.label.slice(0, 2);
+    const hit = consolidate.findTopics(ledger, query, {});
+    assert.ok(
+      hit.some((row) => row.id === topic.id),
+      `\"${query}\" did not find its own topic (${hit.length} hit(s))`
+    );
+  }
+  // The floor must still reject a query about nothing — `coverage` alone would
+  // let a single shared character through.
+  const miss = consolidate.findTopics(ledger, '紫菜蛋花汤', {});
+  assert.strictEqual(miss.length, 0, `a query about nothing matched ${miss.length} topic(s)`);
+  return '3/3 labels find themselves, nonsense matches none';
+});
+
 // ── summary ────────────────────────────────────────────────────────────────
 const failed = results.filter((entry) => !entry.ok);
 console.log('');

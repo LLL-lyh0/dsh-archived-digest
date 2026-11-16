@@ -8,7 +8,7 @@
  * restart.
  */
 import { apply } from '../index.js';
-import { writeSkill } from '../lib/memory-store.js';
+import { writeSkill, writeMemory } from '../lib/memory-store.js';
 import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -165,6 +165,41 @@ try {
   // ── read-only endpoints ──────────────────────────────────────────────────
   const memories = await call('GET', '/api/dsh-archived-digest/memories');
   check('/memories responds', memories.status === 200 && Array.isArray(memories.json?.memories), `${memories.json?.memories?.length} entries`);
+  // The list is a search, so it needs the same floor as recall: it used to rank
+  // by hits/tokens, a ratio with no absolute floor, so a query about bread
+  // baking returned a Unity font-licensing session at 0.02.
+  //
+  // The store is empty at this point, so seed two memories first — otherwise
+  // this check passes on zero entries whether the scorer works or not.
+  const seedBase = { createdAt: new Date().toISOString(), digestedAt: new Date().toISOString(), turns: 1, facts: [], openIssues: [], decisions: [] };
+  await writeMemory(storeRoot, { ...seedBase, sessionId: 'session-host-zstd', title: '统一 zstd 帧校验', summary: '把 zstd 帧校验逻辑收敛到一处。', tags: ['zstd'] });
+  await writeMemory(storeRoot, { ...seedBase, sessionId: 'session-host-font', title: '字体商用授权核查', summary: '读取 OTF name 表判断字体能否商用。', tags: ['字体'] });
+  // A long memory that happens to share one common character with a query about
+  // something else entirely. The old ratio scorer (hits / token count) returned
+  // it for `紫菜蛋花汤烘焙温度` because one shared character beats a floor of
+  // zero; `coverage` asks how much of the query is present and returns 0.
+  await writeMemory(storeRoot, {
+    ...seedBase,
+    sessionId: 'session-host-long',
+    title: 'Unity 2D 物理层与渲染层排查记录',
+    summary: '记录了对撞层掩码、排序层、材质实例化与批次合并等一连串排查步骤，并附带当时的实验条件与最终判定依据，内容较长且与烹饪无关，只是记录了当时的环境温度与判定依据。',
+    tags: ['unity'],
+  });
+
+  const real = await call('GET', `/api/dsh-archived-digest/memories?q=${encodeURIComponent('zstd 帧')}`);
+  check(
+    '/memories finds the memory a real query is about',
+    real.status === 200 && real.json?.memories?.length === 1,
+    `${real.json?.memories?.length} entries for a real query`
+  );
+
+  const bread = await call('GET', `/api/dsh-archived-digest/memories?q=${encodeURIComponent('紫菜蛋花汤烘焙温度')}`);
+  check(
+    '/memories filters out a query about nothing',
+    bread.status === 200 && bread.json?.memories?.length === 0,
+    `${bread.json?.memories?.length} entries for a nonsense query`
+  );
+
   const skills = await call('GET', '/api/dsh-archived-digest/skills');
   check('/skills responds', skills.status === 200 && Array.isArray(skills.json?.skills), `${skills.json?.skills?.length} entries`);
 
@@ -176,6 +211,8 @@ try {
 
   // A run must be refusable when the model is unavailable, and must never take
   // the process down.
+  const beforeDigest = await call('GET', '/api/dsh-archived-digest/status');
+  const memoriesBefore = beforeDigest.json?.counts?.memories ?? 0;
   const digest = await call('POST', '/api/dsh-archived-digest/digest', { sessionIds: [target] }, { 'x-dsh-archived-digest': '1' });
   check('/digest answers without throwing', typeof digest.json?.ok === 'boolean', JSON.stringify(digest.json).slice(0, 120));
 
@@ -187,7 +224,8 @@ try {
     afterRun.json?.run?.phase ?? 'no run');
   const afterStatus = await call('GET', '/api/dsh-archived-digest/status');
   check('a digest with no llm fails cleanly instead of writing a memory',
-    afterStatus.json?.counts?.memories === 0, `memories=${afterStatus.json?.counts?.memories}`);
+    (afterStatus.json?.counts?.memories ?? -1) === memoriesBefore,
+    `memories ${memoriesBefore} -> ${afterStatus.json?.counts?.memories}`);
   check('the failure is recorded for the panel to show',
     (afterStatus.json?.failures ?? []).some((entry) => entry.code === 'NO_LLM'),
     (afterStatus.json?.failures ?? []).map((entry) => entry.code).join(','));

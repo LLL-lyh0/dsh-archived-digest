@@ -477,18 +477,16 @@ function buildOps(ctx, storeRootRef) {
     const q = String(query ?? '').trim();
     let list = all;
     if (q !== '') {
-      const needles = tokensOf(q);
+      // Same scorer and the same floor as the recall memory tier. This listing
+      // used to rank by hits/tokens — a ratio with no absolute floor — so any
+      // query returned something and the shortest memory won: a query about
+      // bread baking matched a Unity font-licensing session.
       const scored = all.map((entry) => {
         const haystack = `${entry.title ?? ''} ${entry.summary ?? ''} ${(entry.tags ?? []).join(' ')}`;
-        const tokens = tokensOf(haystack);
-        let hits = 0;
-        for (const needle of needles) if (tokens.has(needle)) hits += 1;
-        return { entry, hits, size: tokens.size };
-      }).filter((row) => row.hits > 0);
+        return { entry, score: coverage(q, haystack) };
+      }).filter((row) => row.score >= MIN_MEMORY_RELEVANCE);
       scored.sort((a, b) => {
-        const ra = a.hits / Math.max(1, a.size);
-        const rb = b.hits / Math.max(1, b.size);
-        if (rb !== ra) return rb - ra;
+        if (b.score !== a.score) return b.score - a.score;
         return String(b.entry.digestedAt ?? '').localeCompare(String(a.entry.digestedAt ?? ''));
       });
       list = scored.map((row) => row.entry);
