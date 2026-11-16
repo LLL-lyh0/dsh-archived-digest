@@ -467,10 +467,13 @@ await check('a topic is found by its own label, however long its body', async ()
   // The tier used symmetric `similarity` over `label + body` with a 0.03 floor.
   // Dice divides by both lengths, so a two-character query is capped near
   // 2*2/(2 + body tokens) — and real topic bodies are long (p50 = 2401 chars).
-  // Replaying each of the 69 live topics' own labels as a query, **43 of them
-  // did not find themselves**, at 0.6 hits per query across the whole ledger:
-  // the label was drowned by its own body. `coverage` asks the other question
-  // ("how much of the query is here") and the same replay finds 67 of 69.
+  // Replaying the 67 live topics with a CJK label, one probe each (the first
+  // two characters of the label's first CJK run — `slice(0,2)` would turn
+  // "Unity …" into "Un", which is not a bigram, and every such probe fails for
+  // a reason that has nothing to do with this scorer), **only 1 found itself**,
+  // at 0.5 hits per query: the label was drowned by its own body. `coverage`
+  // asks the other question ("how much of the query is here") and the same
+  // replay finds 60 of 67.
   //
   // The body here is 400 distinct characters the query does not share, so the
   // old metric really does fall below its floor; a short or repetitive body
