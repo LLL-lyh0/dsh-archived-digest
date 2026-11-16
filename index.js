@@ -495,7 +495,13 @@ function buildOps(ctx, storeRootRef) {
       ...entry,
       archived: Boolean(contentIndex.entries?.[entry.sessionId]),
     }));
-    out.sort((a, b) => String(b.digestedAt ?? '').localeCompare(String(a.digestedAt ?? '')));
+    // Recency is the ordering for *browsing*. When the caller searched, `list`
+    // already arrives in relevance order and re-sorting it by date throws that
+    // away — measured on the live store, `门禁脚本` has three memories at 1.00
+    // and the panel showed a 0.67 one first, with the best match landing
+    // fourth. The floor fix alone looked correct because the tiers agreed on
+    // *which* rows to keep, while the order underneath was still wrong.
+    if (q === '') out.sort((a, b) => String(b.digestedAt ?? '').localeCompare(String(a.digestedAt ?? '')));
     return { ok: true, memories: out, total: Object.keys(index.entries ?? {}).length, matched: q === '' ? null : out.length };
   }
 

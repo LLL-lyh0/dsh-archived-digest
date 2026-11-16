@@ -171,6 +171,24 @@ await check('sharing one common phrase is not a match', () => {
   return 'no hits';
 });
 
+await check('a single character query still finds text that contains it', async () => {
+  // `coverage` builds 2-grams from the query. A one-character query yields a
+  // one-character unit while the body only ever emits 2-grams, so the two sets
+  // never intersect: `coverage('禁', '门禁脚本')` was 0.000 even though 禁 is
+  // right there. On the live ledger 禁 appears in 44 live facts and the search
+  // returned none of them; 门 and 键 behaved the same way.
+  assert.strictEqual(facts.coverage('禁', '先跑门禁脚本再提交'), 1, 'a single character in the text must be found');
+  assert.strictEqual(facts.coverage('鱻', '先跑门禁脚本再提交'), 0, 'a character that is not there must not match');
+
+  const ledger = { version: 1, seq: 0, facts: [], topics: [] };
+  facts.applyWrite(ledger, { kind: 'fact', text: '门禁脚本必须在提交前跑完，失败就不要推送', source: 'a' });
+  facts.applyWrite(ledger, { kind: 'fact', text: '归档目录里保留了原始会话日志的完整帧序列', source: 'b' });
+  const hits = facts.searchFacts(ledger, '禁', {});
+  assert.strictEqual(hits.length, 1, `expected 1 hit for 禁, got ${hits.length}`);
+  assert.ok(hits[0].fact.text.includes('门禁'), 'the hit must be the fact that contains it');
+  return '1 character in, 1 fact out';
+});
+
 await check('a query about nothing in the store returns nothing', () => {
   const ledger = { version: 1, seq: 0, facts: [], topics: [] };
   facts.applyWrite(ledger, { kind: 'fact', text: '会话日志为拼接的多个 zstd frame，需要按帧流式解压', source: 'a' });

@@ -171,15 +171,21 @@ try {
   //
   // The store is empty at this point, so seed two memories first — otherwise
   // this check passes on zero entries whether the scorer works or not.
-  const seedBase = { createdAt: new Date().toISOString(), digestedAt: new Date().toISOString(), turns: 1, facts: [], openIssues: [], decisions: [] };
-  await writeMemory(storeRoot, { ...seedBase, sessionId: 'session-host-zstd', title: '统一 zstd 帧校验', summary: '把 zstd 帧校验逻辑收敛到一处。', tags: ['zstd'] });
-  await writeMemory(storeRoot, { ...seedBase, sessionId: 'session-host-font', title: '字体商用授权核查', summary: '读取 OTF name 表判断字体能否商用。', tags: ['字体'] });
+  const seedBase = { createdAt: new Date().toISOString(), turns: 1, facts: [], openIssues: [], decisions: [] };
+  const at = (days) => new Date(Date.now() - days * 86400000).toISOString();
+  // The oldest of the three, and the only one that matches "zstd 帧" completely.
+  await writeMemory(storeRoot, { ...seedBase, digestedAt: at(30), sessionId: 'session-host-zstd', title: '统一 zstd 帧校验', summary: '把 zstd 帧校验逻辑收敛到一处。', tags: ['zstd'] });
+  await writeMemory(storeRoot, { ...seedBase, digestedAt: at(20), sessionId: 'session-host-font', title: '字体商用授权核查', summary: '读取 OTF name 表判断字体能否商用。', tags: ['字体'] });
+  // Newer than the exact match, but only accounts for half the query ("zstd"
+  // without "帧"). If the listing re-sorts by date, this one is shown first.
+  await writeMemory(storeRoot, { ...seedBase, digestedAt: at(1), sessionId: 'session-host-zstd2', title: 'zstd 压缩参数调优', summary: '调整 zstd 的等级与窗口大小。', tags: ['zstd'] });
   // A long memory that happens to share one common character with a query about
   // something else entirely. The old ratio scorer (hits / token count) returned
   // it for `紫菜蛋花汤烘焙温度` because one shared character beats a floor of
   // zero; `coverage` asks how much of the query is present and returns 0.
   await writeMemory(storeRoot, {
     ...seedBase,
+    digestedAt: at(0),
     sessionId: 'session-host-long',
     title: 'Unity 2D 物理层与渲染层排查记录',
     summary: '记录了对撞层掩码、排序层、材质实例化与批次合并等一连串排查步骤，并附带当时的实验条件与最终判定依据，内容较长且与烹饪无关，只是记录了当时的环境温度与判定依据。',
@@ -189,8 +195,17 @@ try {
   const real = await call('GET', `/api/dsh-archived-digest/memories?q=${encodeURIComponent('zstd 帧')}`);
   check(
     '/memories finds the memory a real query is about',
-    real.status === 200 && real.json?.memories?.length === 1,
+    real.status === 200 && real.json?.memories?.length === 2,
     `${real.json?.memories?.length} entries for a real query`
+  );
+
+  // Relevance order, not date order. Both of these clear the floor; the exact
+  // match is the *oldest* memory in the store, so a final sort by digestedAt
+  // would bury it.
+  check(
+    '/memories shows the best match first, not the newest',
+    real.json?.memories?.[0]?.sessionId === 'session-host-zstd',
+    `first row is ${real.json?.memories?.[0]?.sessionId}`
   );
 
   const bread = await call('GET', `/api/dsh-archived-digest/memories?q=${encodeURIComponent('紫菜蛋花汤烘焙温度')}`);
