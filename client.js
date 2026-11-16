@@ -460,7 +460,7 @@ window.__ModuleLoader__.load({
     });
 
     // ── styles ─────────────────────────────────────────────────────────────
-    const spaceCssConst = "\n    .ad-space { display: flex; flex-direction: column; gap: 8px; position: relative; }\n    .ad-space-canvas {\n      width: 100%; height: 380px; display: block; border-radius: 10px;\n      background: #0e1320; cursor: grab; touch-action: none;\n    }\n    .ad-space-canvas:active { cursor: grabbing; }\n    .ad-space-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }\n    .ad-space-tool {\n      font-size: 12px; padding: 3px 10px; border-radius: 999px; cursor: pointer;\n      border: 1px solid #2b3448; background: transparent; color: #8b93a7;\n    }\n    .ad-space-tool:hover { border-color: #3f4b66; color: #c8d2e6; }\n    .ad-space-tool-on { border-color: #4f7d6d; color: #7fd1b9; }\n    .ad-space-range { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #8b93a7; }\n    .ad-space-range input { width: 96px; accent-color: #7fd1b9; }\n    .ad-space-legend { display: flex; flex-wrap: wrap; gap: 8px; }\n    .ad-space-legend-item {\n      display: inline-flex; align-items: center; gap: 6px; font-size: 12px;\n      color: #8b93a7; padding: 2px 8px; border-radius: 999px;\n      border: 1px solid transparent; background: transparent; cursor: pointer;\n    }\n    .ad-space-legend-item:hover { border-color: #2b3448; color: #c8d2e6; }\n    .ad-space-legend-off { opacity: 0.38; text-decoration: line-through; }\n    .ad-space-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: 0 0 auto; }\n    .ad-space-detail {\n      border: 1px solid #232c3e; border-radius: 10px; padding: 10px 12px;\n      background: rgba(16,21,34,0.9); display: flex; flex-direction: column; gap: 6px;\n    }\n    .ad-space-detail-head { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #dfe6ff; }\n    .ad-space-detail-head strong { flex: 1 1 auto; font-weight: 600; }\n    .ad-space-detail-x {\n      border: none; background: transparent; color: #7c869a;\n      font-size: 16px; line-height: 1; cursor: pointer; padding: 0 2px;\n    }\n    .ad-space-detail-x:hover { color: #dfe6ff; }\n    .ad-space-detail-body { font-size: 12px; color: #9aa4ba; line-height: 1.55; }\n";
+    const spaceCssConst = "\n    .ad-space { display: flex; flex-direction: column; gap: 8px; position: relative; }\n    .ad-space-canvas {\n      width: 100%; max-width: 620px; aspect-ratio: 1 / 1; margin: 0 auto; display: block; border-radius: 10px;\n      background: #0e1320; cursor: grab; touch-action: none;\n    }\n    .ad-space-canvas:active { cursor: grabbing; }\n    .ad-space-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }\n    .ad-space-tool {\n      font-size: 12px; padding: 3px 10px; border-radius: 999px; cursor: pointer;\n      border: 1px solid #2b3448; background: transparent; color: #8b93a7;\n    }\n    .ad-space-tool:hover { border-color: #3f4b66; color: #c8d2e6; }\n    .ad-space-tool-on { border-color: #4f7d6d; color: #7fd1b9; }\n    .ad-space-range { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #8b93a7; }\n    .ad-space-range input { width: 96px; accent-color: #7fd1b9; }\n    .ad-space-legend { display: flex; flex-wrap: wrap; gap: 8px; }\n    .ad-space-legend-item {\n      display: inline-flex; align-items: center; gap: 6px; font-size: 12px;\n      color: #8b93a7; padding: 2px 8px; border-radius: 999px;\n      border: 1px solid transparent; background: transparent; cursor: pointer;\n    }\n    .ad-space-legend-item:hover { border-color: #2b3448; color: #c8d2e6; }\n    .ad-space-legend-off { opacity: 0.38; text-decoration: line-through; }\n    .ad-space-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: 0 0 auto; }\n    .ad-space-detail {\n      border: 1px solid #232c3e; border-radius: 10px; padding: 10px 12px;\n      background: rgba(16,21,34,0.9); display: flex; flex-direction: column; gap: 6px;\n    }\n    .ad-space-detail-head { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #dfe6ff; }\n    .ad-space-detail-head strong { flex: 1 1 auto; font-weight: 600; }\n    .ad-space-detail-x {\n      border: none; background: transparent; color: #7c869a;\n      font-size: 16px; line-height: 1; cursor: pointer; padding: 0 2px;\n    }\n    .ad-space-detail-x:hover { color: #dfe6ff; }\n    .ad-space-detail-body { font-size: 12px; color: #9aa4ba; line-height: 1.55; }\n";
 
     const foldCssConst = `
 .ad-seg { display: flex; gap: 6px; margin: 4px 0 10px; }
@@ -755,13 +755,20 @@ window.__ModuleLoader__.load({
      * haze, and the legend doubles as a visibility filter. Plain 2D canvas so the
      * panel stays dependency-free — `project()` is the whole "3D".
      */
+    /**
+     * Camera distance, in scene units. `project()` divides by the depth of a
+     * point measured from here, and `fitZoom()` inverts the same formula, so the
+     * two can never disagree about how large the scene should be.
+     */
+    const SPACE_CAMERA = 420;
+
     function SpaceView({ graph, loading, onSelect }) {
       const canvasRef = React.useRef(null);
       const stateRef = React.useRef({
         yaw: 0.6, pitch: -0.35, zoom: 1,
         tYaw: 0.6, tPitch: -0.35, tZoom: 1,
         w: 0, h: 0, dragging: false, lastX: 0, lastY: 0, moved: false,
-        spin: false, introUntil: 0, t: 0, last: 0,
+        spin: false, introUntil: 0, t: 0, last: 0, centerX: 0, centerY: 0,
       });
       const mouseRef = React.useRef({ x: -1, y: -1, hover: null });
       const wordsRef = React.useRef([]);
@@ -789,8 +796,16 @@ window.__ModuleLoader__.load({
         const sinP = Math.sin(st.pitch);
         const y1 = (node.y + drift) * cosP - z1 * sinP;
         const z2 = (node.y + drift) * sinP + z1 * cosP;
-        const depth = z2 + 400;
-        return { x: st.w / 2 + (x1 * 2.4 * st.zoom) / depth, y: st.h / 2 - (y1 * 2.4 * st.zoom) / depth, depth };
+        // Keep a point from crossing the camera plane and flipping sign.
+        const depth = Math.max(60, SPACE_CAMERA + z2);
+        const persp = (SPACE_CAMERA / depth) * st.zoom;
+        // Perspective shifts the whole cloud off the origin, so recentre on the
+        // frame's own bounding box; without this one side always clips.
+        return {
+          x: st.w / 2 + (x1 - st.centerX) * persp,
+          y: st.h / 2 - (y1 - st.centerY) * persp,
+          depth,
+        };
       };
 
       /** Clip a label so it never overflows the cloud's readable width. */
@@ -806,9 +821,10 @@ window.__ModuleLoader__.load({
       };
 
       /** Font size for a word at a given depth — shared by paint and hit-testing. */
-      const sizeAt = (word, depth, zoom) => {
-        const base = (word.size ?? 4) * 4.2;
-        return Math.max(9, Math.min(44, (base * zoom) / Math.max(1, depth / 300)));
+      const sizeAt = (word, depth) => {
+        const base = (word.size ?? 4) * 1.5;
+        const persp = SPACE_CAMERA / Math.max(60, depth);
+        return Math.max(9, Math.min(34, base * (0.55 + persp * 0.85)));
       };
 
       const draw = () => {
@@ -862,7 +878,7 @@ window.__ModuleLoader__.load({
           const id = p.word.node.id;
           const isHover = hoverId === id;
           const isSel = selId === id;
-          const size = sizeAt(p.word, p.depth, st.zoom);
+          const size = sizeAt(p.word, p.depth);
           // Depth haze: near words are crisp and bright, far ones fade into the
           // background. A hovered or selected word always wins the fade.
           const near = 1 - Math.min(1, Math.max(0, (p.depth - nearest) / span));
@@ -934,6 +950,27 @@ window.__ModuleLoader__.load({
        * That matters beyond battery — a panel that always requests another frame
        * can never let an event loop drain (it hangs headless smoke tests).
        */
+      /** Projected bounding-box centre for one camera orientation. */
+      const centerAt = React.useCallback((yaw, pitch) => {
+        let x0 = Infinity; let x1 = -Infinity; let y0 = Infinity; let y1 = -Infinity;
+        for (const word of wordsRef.current) {
+          const node = word.node;
+          const X = (node.x ?? 0) * Math.cos(yaw) - (node.z ?? 0) * Math.sin(yaw);
+          const Z = (node.x ?? 0) * Math.sin(yaw) + (node.z ?? 0) * Math.cos(yaw);
+          const Y = (node.y ?? 0) * Math.cos(pitch) - Z * Math.sin(pitch);
+          const Z2 = (node.y ?? 0) * Math.sin(pitch) + Z * Math.cos(pitch);
+          const persp = SPACE_CAMERA / Math.max(60, SPACE_CAMERA + Z2);
+          const px = X * persp;
+          const py = Y * persp;
+          if (px < x0) x0 = px;
+          if (px > x1) x1 = px;
+          if (py < y0) y0 = py;
+          if (py > y1) y1 = py;
+        }
+        if (!Number.isFinite(x0)) return { x: 0, y: 0 };
+        return { x: (x0 + x1) / 2, y: (y0 + y1) / 2 };
+      }, []);
+
       const tick = React.useCallback((timestamp) => {
         const st = stateRef.current;
         const dt = st.last ? Math.min(80, timestamp - st.last) : 16;
@@ -947,6 +984,9 @@ window.__ModuleLoader__.load({
         st.yaw += (st.tYaw - st.yaw) * ease;
         st.pitch += (st.tPitch - st.pitch) * ease;
         st.zoom += (st.tZoom - st.zoom) * ease;
+        const centre = centerAt(st.yaw, st.pitch);
+        st.centerX += (centre.x - st.centerX) * ease;
+        st.centerY += (centre.y - st.centerY) * ease;
 
         const settled = Math.abs(st.tYaw - st.yaw) < 0.0005
           && Math.abs(st.tPitch - st.pitch) < 0.0005
@@ -959,7 +999,7 @@ window.__ModuleLoader__.load({
         } else {
           loopRef.current = 0;
         }
-      }, []);
+      }, [centerAt]);
 
       const ensureLoop = React.useCallback(() => {
         if (loopRef.current) return;
@@ -967,16 +1007,56 @@ window.__ModuleLoader__.load({
         loopRef.current = requestAnimationFrame(tick);
       }, [tick]);
 
+      /**
+       * Zoom that makes the cloud fill the canvas without ever spilling out of it.
+       *
+       * Fitting to the scene radius overestimates badly: the farthest node is not
+       * also the one nearest the camera, so a radius fit leaves the cloud at about
+       * 40% of the box. Measuring the projected extent instead needs the rotation
+       * too, because the extent depends on where the camera is — so sweep the
+       * orientations once at zoom 1 (the projection is linear in zoom) and take the
+       * worst case. That keeps every word on screen while filling the frame.
+       */
+
       const fitZoom = React.useCallback(() => {
         const canvas = canvasRef.current;
         if (!canvas) return;
-        const s = Math.max(120, Math.min(canvas.width, canvas.height)) / 2;
-        let maxR = 200;
-        for (const word of wordsRef.current) {
-          const r = Math.hypot(word.node.x ?? 0, word.node.y ?? 0, word.node.z ?? 0) || 0;
-          if (r > maxR) maxR = r;
+        const words = wordsRef.current;
+        if (words.length === 0) return;
+        let boxW = 1;
+        let boxH = 1;
+        for (let step = 0; step < 12; step += 1) {
+          const yaw = (step * Math.PI) / 6;
+          for (let p = -1.2; p <= 1.21; p += 0.3) {
+            let x0 = Infinity; let x1 = -Infinity; let y0 = Infinity; let y1 = -Infinity;
+            for (const word of words) {
+              const node = word.node;
+              const X = (node.x ?? 0) * Math.cos(yaw) - (node.z ?? 0) * Math.sin(yaw);
+              const Z = (node.x ?? 0) * Math.sin(yaw) + (node.z ?? 0) * Math.cos(yaw);
+              const Y = (node.y ?? 0) * Math.cos(p) - Z * Math.sin(p);
+              const Z2 = (node.y ?? 0) * Math.sin(p) + Z * Math.cos(p);
+              const persp = SPACE_CAMERA / Math.max(60, SPACE_CAMERA + Z2);
+              const px = X * persp;
+              const py = Y * persp;
+              if (px < x0) x0 = px;
+              if (px > x1) x1 = px;
+              if (py < y0) y0 = py;
+              if (py > y1) y1 = py;
+            }
+            if (x1 - x0 > boxW) boxW = x1 - x0;
+            if (y1 - y0 > boxH) boxH = y1 - y0;
+          }
         }
-        stateRef.current.tZoom = Math.max(0.2, Math.min(6, (s - 40) / (maxR * 2.4 / 320)));
+        const room = 0.86;
+        const st = stateRef.current;
+        st.tZoom = Math.max(0.35, Math.min(8, Math.min(
+          (canvas.width * room) / boxW,
+          (canvas.height * room) / boxH,
+        )));
+        // Recentre for the resting orientation so the first paint is balanced.
+        const home = centerAt(st.tYaw, st.tPitch);
+        st.centerX = home.x;
+        st.centerY = home.y;
       }, []);
 
       const buildWords = React.useCallback(() => {
@@ -1041,6 +1121,9 @@ window.__ModuleLoader__.load({
           st.yaw = st.tYaw;
           st.tPitch = Math.max(-1.4, Math.min(1.4, st.tPitch - dy * 0.01));
           st.pitch = st.tPitch;
+          const centre = centerAt(st.yaw, st.pitch);
+          st.centerX = centre.x;
+          st.centerY = centre.y;
           st.lastX = event.clientX;
           st.lastY = event.clientY;
           ensureLoop();
@@ -1056,7 +1139,7 @@ window.__ModuleLoader__.load({
           .sort((a, b) => a.p.depth - b.p.depth);
         let found = null;
         for (const { word, p } of near) {
-          const size = sizeAt(word, p.depth, st.zoom);
+          const size = sizeAt(word, p.depth);
           const r = Math.max(size * 0.62, 12);
           if (Math.hypot(p.x - mx, p.y - my) < r) { found = word.node.id; break; }
         }

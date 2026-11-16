@@ -47,7 +47,7 @@ $DSH_HOME/archived-digest/
 
 左侧栏多一个「工作记忆」入口（`order: 12`，在 github-manager 之后），六个标签页：
 
-- **总览** — 归档条数、磁盘占用、提炼进度、自动开关状态、最近几次跑批记录，以及可交互的 3D 记忆词云（类 → 主题 → 提炼内容 → 原始文档）。词云可拖拽旋转、滚轮缩放、点图例过滤分组、拖密度滑杆控制显示条数；默认不自转，按「自动旋转」才转。
+- **总览** — 归档条数、磁盘占用、提炼进度、自动开关状态、最近几次跑批记录，以及可交互的 3D 记忆词云（类 → 主题 → 提炼内容 → 原始文档）。每个节点是一个词条而不是圆点：字号随权重变化、远处变淡，最长 22 字（点开看全文）。可拖拽旋转、滚轮缩放、点图例过滤分组、拖密度滑杆控制显示条数；默认不自转，按「自动旋转」才转。视角自适应：换任何画布尺寸都按「所有角度里最坏的那个包围盒」定缩放，所以拉远拉近、转到侧面都不会跑出画布，也不会缩成一个点。
 - **会话** — 一列所有归档会话，带状态徽章（待提炼 / 已提炼 / 已清理 / 失败 / 缺失 / 已固定）。前有复选框，可以手动勾选要提炼哪几个；顶部有「全选待提炼」「提炼所选」「归档所选」。
 - **记忆中心** — 主题、事实、记忆三张表其实是同一个库的三个视图，所以合成一页，用分段开关切换；顶部是「一键整理」和刷新。主题档带检索框，条目里的 `^f00001` 出处可以追回会话；事实档带「显示已失效」与逐条「忘记」（唯一会真正删行的操作，会二次确认）。
 - **进行中** — 未归档的实时会话（见下节）。每行显示水位线 `lastSeq`、待提炼字节数，带「只读」徽章；可以整批提炼，也可以只提炼某一条的**新内容**。
@@ -186,7 +186,7 @@ action: live-digest  # 对进行中会话做只读增量提炼
 # 治理层
 action: rules        # 规则中心：list / add / approve / withdraw / conflicts / resolve / context
                      # 细节放在嵌套的 rule 对象里：rule: { action, text, type, strength, scope, reason, condition, id, key, resolution, maxChars }
-action: space        # 3D 记忆图谱（类 → 主题 → 提炼内容 → 原始文档）
+action: space        # 3D 记忆词云数据（类 → 主题 → 提炼内容 → 原始文档）
 action: content      # 原文归档：按会话或关键词取原文片段
 action: organize     # 同 compact（面板「一键整理」走这条路）
 action: archive-idle # 归档久未打开的会话原文（不删任何东西）
@@ -291,7 +291,7 @@ node scripts/selftest.mjs      # 解码 / 提炼 / 清理 / JSON 修复 / 截断
 node scripts/hosttest.mjs      # 假 ctx 挂载整个 Host（含治理层、整理开关、技能折入），56 项
 node scripts/clienttest.mjs    # 迷你 React 渲染面板（含 6 个 tab），88 项
 node scripts/memorytest.mjs    # 事实合并 / 时效 / 主题 / 检索 / 单一相关性下限，29 项
-node scripts/tiers-test.mjs    # 四层召回 / 原文扫描 / 一键整理 / 图谱 / 归档闲置，17 项
+node scripts/tiers-test.mjs    # 四层召回 / 原文扫描 / 一键整理 / 词云几何 / 归档闲置，18 项
 node scripts/livetest.mjs      # 实时会话范围 / 静默窗口 / 清理不变式，21 项
 node scripts/incrementaltest.mjs # 水位线 / 增量取数 / 回退 / 部分提炼门禁 / 阈值，28 项
 node scripts/assemblertest.mjs # 流式分片归类 / 降级 shim / 预算升级，27 项
@@ -327,7 +327,7 @@ node scripts/relevancecalibrate.mjs # 在真实库上重测相关性下限的落
 
 权威加权也验过。`recall` 给 `searchFacts` 传 `authorityWeight: 2`，让「用户确认过的话」压过「模型猜的、但恰好词更像的一条」。这条测试刻意让低权威的那条**更贴题**：于是不加权时它以 `relevance` 领先，加权后必须被反超。把 `lib/facts.js` 里那行 `score += (authorityRank(factAuthority(fact)) / 6) * authorityWeight;` 注释掉，用例立刻报「the user-stated fact should lead once authority is weighted」；恢复后转绿。权重为 0 时必须与旧行为逐字节一致，这一条也一并断言，免得默认调用方被悄悄改排序。
 
-## 十四个实现上的坑（都已在代码里处理）
+## 十五个实现上的坑（都已在代码里处理）
 
 **zstd 日志是多帧追加的。** `zstdDecompressSync(整个文件)` 和流式解码都**只吐出第一帧**——一个 16703 字节的文件只解出 211 字节，看起来像"日志是空的"。正确做法是按 magic bytes `28 b5 2f fd` 切帧逐段解压（`lib/session-log.js` 的 `decodeZstdFrames`）。
 
@@ -388,6 +388,8 @@ node scripts/relevancecalibrate.mjs # 在真实库上重测相关性下限的落
 **进行中的会话在线，"已清理"的会话不在线，两者都会被算成"丢了"。** `findSessionDir` 只在 `sessions/<slug>/<id>` 里找，所以已经清理到 `trash/` 的会话找不到——面板于是显示「38 缺失」，和「38 段对话被弄坏了」在界面上完全无法区分，而这 38 个其实都还能恢复。修法是 `trashedSessionIds()` 去 `trash/` 里反查，并且要同时认两种目录名（trash 目录名过了 `sessionSlug()`，`session-` 前缀被剥掉了，真实名形如 `01231136-…-1793096037689`）。修后 39 present + 38 cleaned + 0 missing = 77。`selftest.mjs` 里三条用例钉住这个分区。
 
 **只有部分记忆的会话，既不能删也不能再提炼——除非你特意开一扇门。** 增量提炼只会记到当前水位线，所以那种会话的完整内容还没进记忆；`cleanupSession` 因此加了 `PARTIAL_DIGEST` 门禁拒绝删它。但只看这一条会制造死角：`needsDigest` 原本用 `if (session.digestedAt) continue`，于是这个会话**永远拿不到一次完整提炼**，永远停在"不能删、不再提炼"。修法是判据改成 `if (session.digestedAt && !partial) continue`。
+
+**词云「看不见」不是数据问题，是投影常量的量纲不自洽。** 面板拿到 `613` 个节点、`979` 条边、坐标范围 `x[-194,165] y[-171,150] z[-143,173]`，一切正常，但画面上只有几个像素的灰点。两个各自「看起来合理」的常量相乘成了灾难：`fitZoom()` 按 `(半径) → (画布)` 算出 `zoom = 97` 再被 `Math.min(6, …)` 夹到 `6.00`，而 `project()` 的透视除数是**固定**的 `z2 + 400` 与固定乘数 `2.4`——两者不是同一个量纲，实际缩放只剩 `2.4 × 6 / 400 = 0.036`，613 个节点全挤进 `13.9 × 7.4` 像素。同一个错还让字号失效：`sizeAt` 在那个量级下算出 `170`，被上限夹住，`613/613` 个词全是 `44px`。修法是让投影与自适应共用同一个基准：`SPACE_CAMERA = 420` 既是透视除数也是缩放基准，`fitZoom` 不再猜半径而是**扫描 12 个 yaw × 9 个 pitch，取最坏那个投影包围盒**来定缩放，并且每帧按包围盒重新居中。修后 `zoom = 1.30`、云占 `448 × 433` 像素（画布的 `72% × 70%`）。另外两个同源缺陷一起修了：`sphereDir()` 的 `y` 忘了乘 `radius`，所有节点被压进 2 单位厚的圆盘（主题的 y 从 `-2.2..1.3` 变成 `-133.6..113.8`）；主题定位用纯质心，同构成的 76 个主题有 69 个彼此相距不到 12 单位（p50 只有 `3.2`），改成 `质心 × 0.58 + 球面锚点 × 0.42` 后 p50 变成 `31.1`、重叠 `0/76`。`scripts/tiers-test.mjs` 的「the word cloud fills the canvas from every angle」把这四条都钉住——把 `y` 改回去会报 `got 39%`，主题改回纯质心 `got 27%`，标签改回整段句子 `15 are paragraphs`，事实层尺寸改回常量 `got 1 distinct value(s)`。**教训**：先量「东西在画布上占多少像素」，再怀疑数据。
 
 ## 许可
 
