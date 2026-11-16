@@ -34,7 +34,6 @@ window.__ModuleLoader__.load({
       memory: 'api/dsh-archived-digest/memory',
       skills: 'api/dsh-archived-digest/skills',
       skill: 'api/dsh-archived-digest/skill',
-      inspect: 'api/dsh-archived-digest/inspect',
       run: 'api/dsh-archived-digest/run',
       settings: 'api/dsh-archived-digest/settings',
       digest: 'api/dsh-archived-digest/digest',
@@ -161,8 +160,6 @@ window.__ModuleLoader__.load({
         stateMissing: '目录缺失',
         statePinned: '已置顶',
         stateFailed: '失败',
-        inspect: '预览',
-        inspecting: '正在读取…',
         noSessions: '没有匹配的归档会话。',
         // cleanup
         cleanupTitle: '回收日志空间',
@@ -182,17 +179,6 @@ window.__ModuleLoader__.load({
         mirrorFailed: '发布失败',
         search: '搜索…',
         memorySource: '来源会话',
-        hideRaw: '收起原文',
-        previewOf: '会话预览',
-        previewOlder: '较早的 {n} 轮未显示（只在这里折叠，提炼时仍会读到全文）',
-        previewTruncated: '（单条过长已截断）',
-        previewEmpty: '这个会话没有可预览的用户/助手文字：注入的上下文与工具输出都被剥离了，剩下的内容不足以预览。',
-        previewMissing: '磁盘上找不到这个会话的目录，可能已被清理或还没落盘。',
-        previewNoLog: '日志文件存在但没能解出内容：可能是多帧 zstd 只读了第一段，或文件正在写入。',
-        previewFailed: '读取失败',
-        previewRoleUser: '我',
-        previewRoleAssistant: '助手',
-        previewNoTokens: '预览只在本地解码日志，不调用模型，不消耗 token。',
         // settings
         settingsTitle: '设置',
         setAuto: '自动提炼',
@@ -373,8 +359,6 @@ window.__ModuleLoader__.load({
         stateMissing: 'Missing dir',
         statePinned: 'Pinned',
         stateFailed: 'Failed',
-        inspect: 'Preview',
-        inspecting: 'Reading…',
         noSessions: 'No session matches.',
         cleanupTitle: 'Reclaim log space',
         cleanupHint: 'Only sessions that already have a memory are cleaned, and only past the minimum age.',
@@ -392,17 +376,6 @@ window.__ModuleLoader__.load({
         mirrorFailed: 'Publish failed',
         search: 'Search…',
         memorySource: 'Source session',
-        hideRaw: 'Hide original',
-        previewOf: 'Session preview',
-        previewOlder: '{n} older turns not shown (collapsed here only — a digest still reads the full text)',
-        previewTruncated: ' (truncated)',
-        previewEmpty: 'This session has no user/assistant text to preview: injected context and tool output were stripped, and what remained was too thin to show.',
-        previewMissing: 'No directory for this session on disk — cleaned up, or never written.',
-        previewNoLog: 'The log file exists but nothing could be decoded from it: possibly only the first zstd frame was readable, or it is still being written.',
-        previewFailed: 'Could not read it',
-        previewRoleUser: 'You',
-        previewRoleAssistant: 'Assistant',
-        previewNoTokens: 'A preview only decodes the log locally. It does not call the model and costs no tokens.',
         settingsTitle: 'Settings',
         setAuto: 'Auto digest',
         setAutoHint: 'Scan sessions on a timer, archive full transcripts and distil them. Off means fully manual.',
@@ -597,31 +570,14 @@ window.__ModuleLoader__.load({
 .ad-item-title{font-size:12.5px;font-weight:600;color:var(--dsw-alias-label-primary,#eee);cursor:pointer}
 .ad-item-title:hover{color:#6fa4ff;text-decoration:underline}
 .ad-item-body{font-size:11.5px;line-height:17px;color:var(--dsw-alias-label-secondary,#b9b9b9);white-space:pre-wrap;word-break:break-word}
-.ad-preview{display:flex;flex-direction:column;gap:9px}
-.ad-preview-head{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
-.ad-preview-title{font-size:12.5px;font-weight:600;color:var(--dsw-alias-label-primary,#eee);flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ad-preview-close{cursor:pointer;font-size:11px;color:var(--dsw-alias-label-tertiary,#a0a0a0);border:0.5px solid var(--dsw-alias-border-l1,#3a3a3a);border-radius:6px;padding:2px 7px;background:transparent;flex:0 0 auto}
-.ad-preview-close:hover{color:#6fa4ff;border-color:#6fa4ff}
-.ad-preview-body{display:flex;flex-direction:column;gap:7px;max-height:420px;overflow:auto;padding-right:2px}
-.ad-turn{display:flex;flex-direction:column;gap:3px;border-left:2px solid transparent;padding-left:8px}
-.ad-turn-user{border-left-color:#6fa4ff}
-.ad-turn-assistant{border-left-color:#4b4b4b}
-.ad-turn-role{font-size:10px;font-weight:600;letter-spacing:.02em;color:var(--dsw-alias-label-tertiary,#a0a0a0)}
-.ad-turn-user .ad-turn-role{color:#6fa4ff}
-.ad-turn-text{font-size:12px;line-height:18px;white-space:pre-wrap;word-break:break-word;color:var(--dsw-alias-label-secondary,#c9c9c9)}
-.ad-turn-user .ad-turn-text{color:var(--dsw-alias-label-primary,#eaeaea)}
-.ad-preview-note{font-size:10.5px;color:var(--dsw-alias-label-tertiary,#a0a0a0);line-height:15px}
 .ad-pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:16px;white-space:pre-wrap;word-break:break-word;background:var(--dsw-alias-bg-l2,#141414);border:0.5px solid var(--dsw-alias-border-l1,#3a3a3a);border-radius:7px;padding:9px;max-height:340px;overflow:auto;color:var(--dsw-alias-label-secondary,#b9b9b9)}
 `;
 
     // ── api helpers ────────────────────────────────────────────────────────
     /**
      * @param {string} path
-     * @param {{allowFailure?: boolean}} [options] when `allowFailure` is set, an
-     *   `ok:false` payload is returned instead of thrown, so the caller can read
-     *   its `code`. HTTP-level and network failures still throw in both modes.
      */
-    async function fetchView(path, { allowFailure = false } = {}) {
+    async function fetchView(path) {
       const response = await fetch(path, { method: 'GET', headers: { accept: 'application/json' } });
       let payload;
       try {
@@ -633,7 +589,7 @@ window.__ModuleLoader__.load({
         const message = payload && typeof payload.error === 'string' ? payload.error : `HTTP ${response.status}`;
         throw new Error(message);
       }
-      if (payload && payload.ok === false && !allowFailure) throw new Error(payload.error ?? payload.message ?? t.error);
+      if (payload && payload.ok === false) throw new Error(payload.error ?? payload.message ?? t.error);
       return payload;
     }
 
@@ -745,77 +701,7 @@ window.__ModuleLoader__.load({
       );
     }
 
-    /**
-     * What a failed /inspect actually means, in words.
-     *
-     * The backend answers `ok:false` with a machine code; showing that code and
-     * its English message is what made an empty session look like a broken
-     * panel. Each branch below says what happened and what can be done.
-     */
-    const PREVIEW_FAILURES = {
-      MISSING_DIR: 'previewMissing',
-      NO_LOG: 'previewNoLog',
-      EMPTY_SOURCE: 'previewEmpty',
-    };
-
-    /**
-     * Speaker-tagged preview of one session.
-     *
-     * Renders `segments` — the same turns the transcript string was built from,
-     * before they were flattened into "用户：…/助手：…". That flattening is why
-     * the old preview was one undifferentiated block: the speaker boundary was
-     * destroyed before the panel ever saw it.
-     */
-    function PreviewCard({ preview, onClose }) {
-      const ok = preview.ok === true;
-      const segments = Array.isArray(preview.segments) ? preview.segments : [];
-      const title = String(preview.title ?? '').trim();
-      const heading = title !== '' ? title : `${t.previewOf} ${shortId(preview.sessionId ?? '')}`;
-      const older = Number(preview.keptTurns ?? 0) - Number(preview.shownTurns ?? segments.length);
-
-      let body;
-      if (!ok) {
-        const key = PREVIEW_FAILURES[preview.code];
-        const reason = key ? t[key] : `${t.previewFailed}: ${preview.message ?? preview.code ?? ''}`;
-        body = h('div', { className: 'ad-msg ad-msg-err' }, reason);
-      } else if (segments.length > 0) {
-        body = h('div', { className: 'ad-preview-body' },
-          segments.map((turn, index) => h('div', {
-            key: `${index}-${turn.role}`,
-            className: `ad-turn ad-turn-${turn.role === 'user' ? 'user' : 'assistant'}`,
-          },
-            h('div', { className: 'ad-turn-role' }, turn.role === 'user' ? t.previewRoleUser : t.previewRoleAssistant),
-            h('div', { className: 'ad-turn-text' }, turn.text + (turn.truncated ? t.previewTruncated : '')),
-          )),
-          older > 0 ? h('div', { className: 'ad-preview-note' }, t.previewOlder.replace('{n}', String(older))) : null,
-        );
-      } else {
-        // A host that predates `segments` still answers with one blob; show it
-        // rather than rendering an empty card.
-        body = h('div', { className: 'ad-pre' }, preview.preview ?? t.previewEmpty);
-      }
-
-      return h('div', { className: 'ad-item' },
-        h('div', { className: 'ad-preview' },
-          h('div', { className: 'ad-preview-head' },
-            h('div', { className: 'ad-preview-title', title: heading }, heading),
-            h('button', { type: 'button', className: 'ad-preview-close', onClick: onClose }, t.hideRaw),
-          ),
-          ok
-            ? h('div', { className: 'ad-session-facts' },
-                h('span', null, `${preview.events} events`),
-                h('span', null, `${preview.keptTurns}/${preview.turns} turns`),
-                h('span', null, `${preview.chars} chars`),
-                Array.isArray(preview.toolNames) && preview.toolNames.length > 0 ? h('span', null, preview.toolNames.slice(0, 8).join(', ')) : null,
-              )
-            : null,
-          body,
-          h('div', { className: 'ad-preview-note' }, t.previewNoTokens),
-        ),
-      );
-    }
-
-    function SessionRow({ session, checked, onToggle, onInspect, inspecting }) {
+    function SessionRow({ session, checked, onToggle }) {
       const state = session.cleanedAt
         ? { cls: 'ad-tag ad-tag-mute', text: t.stateCleaned }
         : session.digestedAt
@@ -849,14 +735,6 @@ window.__ModuleLoader__.load({
             session.failed ? h('span', { className: 'ad-tag ad-tag-err', title: String(session.failed.message ?? '') }, String(session.failed.code ?? 'error')) : null,
           ),
         ),
-        selectable
-          ? h('button', {
-            type: 'button',
-            className: 'ad-btn ad-btn-ghost',
-            disabled: inspecting,
-            onClick: () => onInspect(session.sessionId),
-          }, inspecting ? t.inspecting : t.inspect)
-          : null,
       );
     }
 
@@ -1297,12 +1175,6 @@ window.__ModuleLoader__.load({
       const [selected, setSelected] = React.useState(() => new Set());
       const [filter, setFilter] = React.useState('');
       const [memoryFilter, setMemoryFilter] = React.useState('');
-      const [inspecting, setInspecting] = React.useState('');
-      // /inspect answers with decoded text but not the id it was asked about,
-      // so the row that opened it is remembered here; otherwise the panel
-      // header showed an empty name.
-      const [preview, setPreview] = React.useState(null);
-      const previewIdRef = React.useRef('');
       const [openMemory, setOpenMemory] = React.useState(null);
       const [openSkill, setOpenSkill] = React.useState(null);
       const [draft, setDraft] = React.useState(null);
@@ -1581,26 +1453,6 @@ window.__ModuleLoader__.load({
         }
       };
 
-      const inspect = async (sessionId) => {
-        setInspecting(sessionId);
-        setPreview(null);
-        previewIdRef.current = String(sessionId ?? '');
-        try {
-          // allowFailure: an unreadable session is a normal outcome to *show*
-          // ("nothing to preview"), not an error to throw. Throwing here is what
-          // used to blank the slot and print the code in the page-top banner.
-          const result = await fetchView(withParams(API.inspect, { sessionId }), { allowFailure: true });
-          setPreview(result);
-        } catch (caught) {
-          // Keep the failure in the preview slot: a banner at the page top is
-          // far from the row that was clicked and says nothing about which
-          // session could not be read.
-          setPreview({ ok: false, sessionId, code: 'READ_FAILED', message: String(caught?.message ?? caught) });
-        } finally {
-          setInspecting('');
-        }
-      };
-
       const openMemoryDetail = async (sessionId) => {
         if (openMemory && openMemory.sessionId === sessionId) {
           setOpenMemory(null);
@@ -1822,7 +1674,6 @@ window.__ModuleLoader__.load({
             onClick: () => runArchiveSelected([...selected]),
           }, archiving ? t.archiving : `${t.archiveSelected} (${selected.size})`),
         ),
-        preview ? h(PreviewCard, { preview, onClose: () => setPreview(null) }) : null,
         visibleSessions.length === 0
           ? h('div', { className: 'ad-hint' }, t.noSessions)
           : visibleSessions.map((session) => h(SessionRow, {
@@ -1830,8 +1681,6 @@ window.__ModuleLoader__.load({
               session,
               checked: selected.has(session.sessionId),
               onToggle: toggleSession,
-              onInspect: inspect,
-              inspecting: inspecting === session.sessionId,
             })),
       );
 

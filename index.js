@@ -1192,44 +1192,6 @@ function buildOps(ctx, storeRootRef) {
     return { ok: true, ...out };
   }
 
-  /** Read-only probe: how much usable text does this session have? */
-  async function inspect(sessionId) {
-    const located = findSessionDir(sessionId);
-    if (located === null) return { ok: false, sessionId, code: 'MISSING_DIR', message: 'no directory for that session' };
-    const read = readSessionSource(located.dir, { maxSourceChars: 14000 });
-    if (!read.ok) return { ok: false, ...read, sessionId, dir: located.dir };
-
-    // Newest turns are what someone previewing a session wants to see; the
-    // oldest ones are already summarised into the topics list on the same page.
-    // Each turn keeps its own cap so one pasted log cannot push the rest out.
-    const PREVIEW_TURNS = 24;
-    const PREVIEW_TURN_CHARS = 600;
-    const segments = (Array.isArray(read.source.segments) ? read.source.segments : [])
-      .slice(-PREVIEW_TURNS)
-      .map((turn) => ({
-        role: turn.role === 'user' ? 'user' : 'assistant',
-        text: turn.text.length > PREVIEW_TURN_CHARS ? `${turn.text.slice(0, PREVIEW_TURN_CHARS)}…` : turn.text,
-        truncated: turn.text.length > PREVIEW_TURN_CHARS,
-      }));
-
-    return {
-      ok: true,
-      // Echoed back because the panel cannot otherwise name what it is showing.
-      sessionId: read.source.sessionId || String(sessionId ?? ''),
-      dir: located.dir,
-      workspaceSlug: located.workspaceSlug,
-      events: read.events,
-      title: read.source.title,
-      turns: read.source.turns,
-      keptTurns: read.source.keptTurns,
-      chars: read.source.chars,
-      toolNames: read.source.toolNames,
-      segments,
-      shownTurns: segments.length,
-      preview: read.source.transcript.slice(0, 1200),
-    };
-  }
-
   /**
    * Digest the *new* part of sessions that are still running.
    *
@@ -1466,7 +1428,7 @@ function buildOps(ctx, storeRootRef) {
   }
 
   return {
-    runs, snapshot, sessions, memories, memory, skills, skill, digest, cleanup, updateSettings, forget, inspect,
+    runs, snapshot, sessions, memories, memory, skills, skill, digest, cleanup, updateSettings, forget,
     // memory layer
     recall, remember, listFacts, forgetFactById, topics,
     // governance layer: rules / conflicts / adjudication
@@ -1594,8 +1556,6 @@ function routeHandler(ops) {
         case '/skill':
           sendJson(res, 200, await ops.skill(search));
           return;
-        case '/inspect':
-          sendJson(res, 200, await ops.inspect(search));
           return;
         case '/run':
           sendJson(res, 200, { ok: true, run: ops.runs.get() });
@@ -1700,8 +1660,8 @@ function registerTools(ctx, ops) {
       properties: {
         action: {
           type: 'string',
-          enum: ['status', 'sessions', 'digest', 'cleanup', 'memories', 'skills', 'inspect', 'topics', 'facts', 'recall', 'remember', 'rules', 'compact', 'content', 'organize', 'archive-idle', 'archive', 'space', 'live', 'live-digest'],
-          description: 'status = overview + settings; sessions = archived list; digest = distill sessions into memories and archive their full transcripts; cleanup = reclaim log bytes (refused unless the full transcript is archived); memories/skills = read the store; inspect = preview one session\'s digest source without spending tokens. Memory layer (coarse→fine): topics/facts = consolidated memory; recall = four-tier search (topics, facts, session memories, original transcript windows); remember = add one fact through the merge pipeline; compact = one-click tidy (re-cluster topics, merge duplicates, retire stale facts); content = read archived full transcripts back; archive-idle = archive full transcripts of sessions not opened for N days; archive = archive specific sessions; space = 3D spatial graph of the memory (topics, categories, refined content, original documents) for the overview panel. Incremental: live = progress of running sessions (read-only cursors); live-digest = digest only the events a running session accumulated since its last pass. Governance: rules = the rule centre (list / add / approve / withdraw / conflicts / resolve / context).',
+          enum: ['status', 'sessions', 'digest', 'cleanup', 'memories', 'skills', 'topics', 'facts', 'recall', 'remember', 'rules', 'compact', 'content', 'organize', 'archive-idle', 'archive', 'space', 'live', 'live-digest'],
+          description: 'status = overview + settings; sessions = archived list; digest = distill sessions into memories and archive their full transcripts; cleanup = reclaim log bytes (refused unless the full transcript is archived); memories/skills = read the store. Memory layer (coarse→fine): topics/facts = consolidated memory; recall = four-tier search (topics, facts, session memories, original transcript windows); remember = add one fact through the merge pipeline; compact = one-click tidy (re-cluster topics, merge duplicates, retire stale facts); content = read archived full transcripts back; archive-idle = archive full transcripts of sessions not opened for N days; archive = archive specific sessions; space = 3D spatial graph of the memory (topics, categories, refined content, original documents) for the overview panel. Incremental: live = progress of running sessions (read-only cursors); live-digest = digest only the events a running session accumulated since its last pass. Governance: rules = the rule centre (list / add / approve / withdraw / conflicts / resolve / context).',
         },
         sessionIds: { type: 'array', items: { type: 'string' }, description: 'Target session ids. Omit for digest=next-pending and cleanup=digested-only. live-digest: which running sessions to take.' },
         limit: { type: 'number', description: 'Max sessions to process in this call (digest, live-digest).' },
@@ -1757,11 +1717,6 @@ function registerTools(ctx, ops) {
           return ops.memories(String(args?.query ?? ''));
         case 'skills':
           return ops.skills();
-        case 'inspect':
-          if (typeof args?.sessionIds?.[0] !== 'string') {
-            return { ok: false, code: 'error.input.sessionId', message: 'inspect needs sessionIds[0]' };
-          }
-          return ops.inspect(args.sessionIds[0]);
         // ── memory layer ──
         case 'recall':
           return ops.recall(String(args?.query ?? ''));

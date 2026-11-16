@@ -167,29 +167,6 @@ setRoute('api/dsh-archived-digest/run', () => ({ ok: true, run: null }));
 setRoute('api/dsh-archived-digest/settings', ({ body }) => ({ ok: true, settings: { ...SETTINGS, ...body } }));
 setRoute('api/dsh-archived-digest/digest', ({ body }) => ({ ok: true, started: true, count: body.sessionIds.length, sessionIds: body.sessionIds }));
 setRoute('api/dsh-archived-digest/cleanup', () => ({ ok: true, cleaned: 1, freed: 721000 }));
-/** Flipped by the failure-path assertion below; the stub reads it per call. */
-let inspectFails = false;
-setRoute('api/dsh-archived-digest/inspect', () => {
-  if (inspectFails) {
-    return { ok: false, sessionId: BIG, code: 'EMPTY_SOURCE', message: 'no substantive text' };
-  }
-  return {
-    ok: true,
-    sessionId: BIG,
-    title: 'Zstd frame walker',
-    events: 1856,
-    turns: 51,
-    keptTurns: 45,
-    shownTurns: 2,
-    chars: 13713,
-    toolNames: ['glob', 'read'],
-    segments: [
-      { role: 'user', text: 'walk the zstd frames of a log', truncated: false },
-      { role: 'assistant', text: 'use the magic offsets', truncated: true },
-    ],
-    preview: 'preview text',
-  };
-});
 setRoute('api/dsh-archived-digest/memory', () => ({ ok: true, entry: MEMORIES.memories[0], text: '---\ntitle: Zstd frames\n---\nbody' }));
 setRoute('api/dsh-archived-digest/skill', () => ({ ok: true, entry: SKILLS.skills[0], text: '---\nname: x\n---\nbody' }));
 setRoute('api/dsh-archived-digest/run/stop', () => ({ ok: true, stopped: true }));
@@ -305,38 +282,6 @@ check('the sessions tab renders one checkbox per session', checkboxes.length ===
 check('a digested session can be deliberately re-picked', checkboxes.find((box) => box.props['aria-label'] === DONE)?.props.disabled === false, 'digested enabled');
 check('a missing directory cannot be picked', checkboxes.find((box) => box.props['aria-label'] === GONE)?.props.disabled === true, 'missing disabled');
 check('a pending session is pickable', checkboxes.find((box) => box.props['aria-label'] === BIG)?.props.disabled === false, 'pending enabled');
-
-// ── preview (before digesting: startDigest navigates back to the overview) ──
-const previewButton = MiniReact.findAll(current.tree, (node) => node.tag === 'button' && MiniReact.textOf(node).includes('预览'))[0];
-check('the sessions tab offers a preview action', previewButton !== undefined, previewButton ? 'present' : 'missing');
-previewButton.props.onClick();
-await flush();
-const previewCall = calls.find((call) => call.path === 'api/dsh-archived-digest/inspect');
-check('preview requests the session without spending tokens', previewCall !== undefined && previewCall.query.includes(BIG), previewCall?.query);
-check('preview renders the decoded text', MiniReact.textOf(current.tree).includes('walk the zstd frames'), 'preview shown');
-
-// The old preview glued both speakers into one block, so no test could tell a
-// working transcript view from a flattened blob. Assert the boundary itself.
-const previewTurns = MiniReact.findAll(current.tree, (node) => String(node.props?.className ?? '').startsWith('ad-turn ad-turn-'));
-check('preview keeps the speaker boundary', previewTurns.length === 2, `${previewTurns.length} turn(s)`);
-check('preview labels who spoke', previewTurns[0] !== undefined && MiniReact.textOf(previewTurns[0]).includes('我'), 'speaker labelled');
-check('preview flags a truncated turn', MiniReact.textOf(current.tree).includes('已截断'), 'truncation flagged');
-// /inspect never echoed the id, so this heading rendered as a bare dash.
-check('preview titles the session instead of an empty id', MiniReact.textOf(current.tree).includes('Zstd frame walker'), 'title shown');
-
-// A failed read must land in the preview slot with an explanation. fetchView
-// throws on ok:false, so the old inline error branch could never run.
-{
-  inspectFails = true;
-  const again = MiniReact.findAll(current.tree, (node) => node.tag === 'button' && MiniReact.textOf(node).includes('预览'));
-  again[0].props.onClick();
-  await flush();
-  const text = MiniReact.textOf(current.tree);
-  check('a failed preview explains itself instead of showing a raw code',
-    text.includes('注入的上下文') && !text.includes('EMPTY_SOURCE'), 'explained');
-  check('a failed preview stays in the preview slot', text.includes('不调用模型'), 'slot kept');
-  inspectFails = false;
-}
 
 // Selecting the pending row, then digesting, must POST the exact id.
 MiniReact.findAll(current.tree, (node) => node.tag === 'input' && node.props.type === 'checkbox')

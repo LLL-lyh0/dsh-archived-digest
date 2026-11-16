@@ -123,11 +123,9 @@ try {
   check('/sessions rows carry what the panel renders',
     first !== undefined && 'sessionId' in first && 'bytes' in first && 'present' in first && 'blocked' in first,
     Object.keys(first ?? {}).join(','));
-  // Cleaned sessions are listed but have no directory any more, so "inspect the
-  // first row" would test MISSING_DIR instead of the decode path. And a *present*
-  // row is not enough either: the shortest archived logs decode to a couple of
-  // dozen events and yield EMPTY_SOURCE. Pick a session that is both on disk and
-  // substantive, which is what /inspect is meant to preview.
+  // Cleaned sessions are listed but have no directory any more, so digesting
+  // "the first row" would test MISSING_DIR instead of the decode path. Pick a
+  // session that is genuinely still on disk and substantial.
   const presentRows = sessions.json?.sessions?.filter((row) => row.present === true) ?? [];
   check('/sessions exposes sessions still on disk', presentRows.length > 0, `${presentRows.length} present`);
   const presentRow = presentRows.find((row) => Number(row.bytes) > 100000) ?? presentRows[0];
@@ -168,54 +166,8 @@ try {
   const skills = await call('GET', '/api/dsh-archived-digest/skills');
   check('/skills responds', skills.status === 200 && Array.isArray(skills.json?.skills), `${skills.json?.skills?.length} entries`);
 
-  // Every present session is worth inspecting, but not every one is worth
-  // asserting *speaker boundaries* against: a session whose assistant text was
-  // never recorded decodes to user turns only, and the panel would legitimately
-  // show one column. Probe until a session with real back-and-forth turns up so
-  // the two-role assertion below is testing the decoder, not the sample.
-  let target = presentRow?.sessionId;
-  let inspected = null;
-  for (const row of presentRows.slice(0, 12)) {
-    const probe = await call('GET', `/api/dsh-archived-digest/inspect?sessionId=${encodeURIComponent(row.sessionId)}`);
-    if (probe.json?.ok !== true) continue;
-    if (inspected === null) { inspected = probe; target = row.sessionId; }
-    const probeRoles = new Set((probe.json?.segments ?? []).map((s) => s.role));
-    if (probeRoles.size >= 2) { inspected = probe; target = row.sessionId; break; }
-  }
-  inspected = inspected ?? await call('GET', `/api/dsh-archived-digest/inspect?sessionId=${encodeURIComponent(target)}`);
-  check('/inspect decodes a real session without spending tokens',
-    inspected.json?.ok === true && inspected.json?.chars > 0 && inspected.json?.events > 0,
-    `${inspected.json?.events} events → ${inspected.json?.chars} chars`);
-  check('/inspect preview is non-empty text', typeof inspected.json?.preview === 'string' && inspected.json.preview.length > 0,
-    `${inspected.json?.preview?.length} chars`);
-  // The panel renders per-speaker turns, so the route has to hand back the
-  // boundary, not one flattened string. Without the role tag on each segment the
-  // panel cannot tell who said what and falls back to a wall of text.
-  const segs = inspected.json?.segments;
-  // Two distinct roles, not merely well-formed ones: a card that tags every
-  // turn as the user still satisfies a shape check while showing the session
-  // exactly backwards, which is the bug this preview was rebuilt to fix.
-  const roles = new Set(Array.isArray(segs) ? segs.map((s) => s.role) : []);
-  check('/inspect returns speaker-tagged segments',
-    Array.isArray(segs) && segs.length > 0
-      && segs.every((s) => (s.role === 'user' || s.role === 'assistant') && typeof s.text === 'string')
-      && roles.size >= 2,
-    `${Array.isArray(segs) ? segs.length : 'no'} segments, roles: ${[...roles].join('/') || '-'}`);
-  // The echoed id is what lets the panel title the card; it used to be missing,
-  // so the heading rendered as an em dash with nothing after it.
-  check('/inspect echoes the session id', inspected.json?.sessionId === target, `${inspected.json?.sessionId ?? 'missing'}`);
-  // Both counters have to be present, otherwise the panel cannot say "N earlier
-  // turns are not shown" and silently truncates.
-  check('/inspect reports how much it showed and how much it kept',
-    Number.isInteger(inspected.json?.shownTurns) && Number.isInteger(inspected.json?.keptTurns)
-      && inspected.json.shownTurns > 0 && inspected.json.shownTurns <= inspected.json.keptTurns,
-    `shown ${inspected.json?.shownTurns} of ${inspected.json?.keptTurns}`);
-
-  const missing = await call('GET', '/api/dsh-archived-digest/inspect?sessionId=session-nope');
-  check('/inspect rejects an unknown session', missing.json?.ok === false, missing.json?.code);
-  // Every failure branch must name the session, or the panel's error card cannot
-  // say which one could not be read.
-  check('/inspect names the session it could not read', missing.json?.sessionId === 'session-nope', `${missing.json?.sessionId ?? 'missing'}`);
+  // The digest below needs a session that is on disk and worth reading.
+  const target = presentRow?.sessionId;
 
   const unknown = await call('GET', '/api/dsh-archived-digest/nope');
   check('unknown routes 404', unknown.status === 404, `status ${unknown.status}`);
@@ -246,8 +198,6 @@ try {
   check('tool sessions works', toolSessions?.ok === true && toolSessions.sessions.length > 0, `${toolSessions?.sessions?.length} rows`);
   const toolBad = await tool.execute({ action: 'nope' });
   check('tool rejects an unknown action', toolBad?.ok === false, toolBad?.code);
-  const toolInspect = await tool.execute({ action: 'inspect', sessionIds: [target] });
-  check('tool inspect works', toolInspect?.ok === true, `${toolInspect?.chars} chars`);
   // DSH core calls `output.render(args, value)`: the RESULT is the second argument.
   // Always render with two arguments here — a one-argument call passed the args
   // object as the value and echoed the call parameters back to the model, which is
@@ -340,8 +290,12 @@ try {
     pitfalls: ['Assuming one frame per file'],
     verification: ['The decoded event count matches the log index'],
   };
-  await writeSkill(storeRoot, { ...twinSkill, slug: 'zstd-frame-walker-a' });
-  await writeSkill(storeRoot, { ...twinSkill, slug: 'zstd-frame-walker-b' });
+  // `foldInto: false` because write-time folding is exactly what would otherwise
+  // prevent these two from existing: an identical skill now lands *inside* its
+  // established home instead of beside it (see `writeSkill`). This fixture needs
+  // two entries on disk so the tidy-up switch has something to merge.
+  await writeSkill(storeRoot, { ...twinSkill, slug: 'zstd-frame-walker-a' }, { foldInto: false });
+  await writeSkill(storeRoot, { ...twinSkill, slug: 'zstd-frame-walker-b' }, { foldInto: false });
   const seeded = await call('GET', '/api/dsh-archived-digest/skills');
   check('the fixture has two mergeable skills', (seeded.json?.skills ?? []).length === 2,
     `${seeded.json?.skills?.length} entries`);
@@ -363,6 +317,34 @@ try {
   const tidyMerge = await call('POST', '/api/dsh-archived-digest/organize', { mergeSkills: true }, { 'x-dsh-archived-digest': '1' });
   check('an explicit tidy-up merges the duplicate skills',
     tidyMerge.json?.after?.skills?.skills === 1, `${tidyMerge.json?.before?.skills?.skills} → ${tidyMerge.json?.after?.skills?.skills}`);
+
+  // ── write-time folding: a duplicate never becomes a second entry ─────────
+  // The catalog tax is paid per skill per turn, so preventing a near-duplicate is
+  // worth more than merging it later: a merge needs someone to notice.
+  const beforeFold = (await call('GET', '/api/dsh-archived-digest/skills')).json?.skills?.length ?? 0;
+  const folded = await writeSkill(storeRoot, {
+    name: 'walk the zstd frames again',
+    description: 'Walk the frames of a zstd session log without decoding them all.',
+    whenToUse: 'The log is large and only the tail matters.',
+    steps: ['Read the magic bytes', 'Skip the frame header', 'Stop at the tail frame'],
+    pitfalls: ['Assuming one frame per file'],
+  }, { sessionId: 'session-fold-probe' });
+  const afterFold = (await call('GET', '/api/dsh-archived-digest/skills')).json?.skills?.length ?? 0;
+  check('a near-duplicate skill folds into its existing home instead of adding an entry',
+    afterFold === beforeFold && typeof folded?.foldedFrom === 'string' && folded.slug !== folded.foldedFrom,
+    `${beforeFold} → ${afterFold}, folded ${folded?.foldedFrom} into ${folded?.slug}`);
+  // Opting out has to work too, or a caller can never deliberately add a sibling.
+  const unfolde = await writeSkill(storeRoot, {
+    name: 'walk the zstd frames deliberately separate',
+    description: 'Walk the frames of a zstd session log without decoding them all.',
+    whenToUse: 'The log is large and only the tail matters.',
+    steps: ['Read the magic bytes', 'Skip the frame header', 'Stop at the tail frame'],
+    pitfalls: ['Assuming one frame per file'],
+  }, { sessionId: 'session-fold-probe', foldInto: false });
+  const afterOptOut = (await call('GET', '/api/dsh-archived-digest/skills')).json?.skills?.length ?? 0;
+  check('folding can be opted out of explicitly',
+    afterOptOut === afterFold + 1 && unfolde?.foldedFrom === null,
+    `${afterFold} → ${afterOptOut}`);
 
   const failed = results.filter((entry) => !entry.ok);
   console.log(`\n${failed.length === 0 ? 'all' : failed.length + ' of'} ${results.length} checks passed`);
