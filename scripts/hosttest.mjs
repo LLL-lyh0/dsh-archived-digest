@@ -168,16 +168,54 @@ try {
   const skills = await call('GET', '/api/dsh-archived-digest/skills');
   check('/skills responds', skills.status === 200 && Array.isArray(skills.json?.skills), `${skills.json?.skills?.length} entries`);
 
-  const target = presentRow?.sessionId;
-  const inspected = await call('GET', `/api/dsh-archived-digest/inspect?sessionId=${encodeURIComponent(target)}`);
+  // Every present session is worth inspecting, but not every one is worth
+  // asserting *speaker boundaries* against: a session whose assistant text was
+  // never recorded decodes to user turns only, and the panel would legitimately
+  // show one column. Probe until a session with real back-and-forth turns up so
+  // the two-role assertion below is testing the decoder, not the sample.
+  let target = presentRow?.sessionId;
+  let inspected = null;
+  for (const row of presentRows.slice(0, 12)) {
+    const probe = await call('GET', `/api/dsh-archived-digest/inspect?sessionId=${encodeURIComponent(row.sessionId)}`);
+    if (probe.json?.ok !== true) continue;
+    if (inspected === null) { inspected = probe; target = row.sessionId; }
+    const probeRoles = new Set((probe.json?.segments ?? []).map((s) => s.role));
+    if (probeRoles.size >= 2) { inspected = probe; target = row.sessionId; break; }
+  }
+  inspected = inspected ?? await call('GET', `/api/dsh-archived-digest/inspect?sessionId=${encodeURIComponent(target)}`);
   check('/inspect decodes a real session without spending tokens',
     inspected.json?.ok === true && inspected.json?.chars > 0 && inspected.json?.events > 0,
     `${inspected.json?.events} events → ${inspected.json?.chars} chars`);
   check('/inspect preview is non-empty text', typeof inspected.json?.preview === 'string' && inspected.json.preview.length > 0,
     `${inspected.json?.preview?.length} chars`);
+  // The panel renders per-speaker turns, so the route has to hand back the
+  // boundary, not one flattened string. Without the role tag on each segment the
+  // panel cannot tell who said what and falls back to a wall of text.
+  const segs = inspected.json?.segments;
+  // Two distinct roles, not merely well-formed ones: a card that tags every
+  // turn as the user still satisfies a shape check while showing the session
+  // exactly backwards, which is the bug this preview was rebuilt to fix.
+  const roles = new Set(Array.isArray(segs) ? segs.map((s) => s.role) : []);
+  check('/inspect returns speaker-tagged segments',
+    Array.isArray(segs) && segs.length > 0
+      && segs.every((s) => (s.role === 'user' || s.role === 'assistant') && typeof s.text === 'string')
+      && roles.size >= 2,
+    `${Array.isArray(segs) ? segs.length : 'no'} segments, roles: ${[...roles].join('/') || '-'}`);
+  // The echoed id is what lets the panel title the card; it used to be missing,
+  // so the heading rendered as an em dash with nothing after it.
+  check('/inspect echoes the session id', inspected.json?.sessionId === target, `${inspected.json?.sessionId ?? 'missing'}`);
+  // Both counters have to be present, otherwise the panel cannot say "N earlier
+  // turns are not shown" and silently truncates.
+  check('/inspect reports how much it showed and how much it kept',
+    Number.isInteger(inspected.json?.shownTurns) && Number.isInteger(inspected.json?.keptTurns)
+      && inspected.json.shownTurns > 0 && inspected.json.shownTurns <= inspected.json.keptTurns,
+    `shown ${inspected.json?.shownTurns} of ${inspected.json?.keptTurns}`);
 
   const missing = await call('GET', '/api/dsh-archived-digest/inspect?sessionId=session-nope');
   check('/inspect rejects an unknown session', missing.json?.ok === false, missing.json?.code);
+  // Every failure branch must name the session, or the panel's error card cannot
+  // say which one could not be read.
+  check('/inspect names the session it could not read', missing.json?.sessionId === 'session-nope', `${missing.json?.sessionId ?? 'missing'}`);
 
   const unknown = await call('GET', '/api/dsh-archived-digest/nope');
   check('unknown routes 404', unknown.status === 404, `status ${unknown.status}`);

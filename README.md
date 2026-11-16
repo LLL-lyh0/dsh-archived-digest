@@ -259,7 +259,7 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:58902/api/dsh-archived
 
 ```bash
 node scripts/selftest.mjs      # 解码 / 提炼 / 清理 / JSON 修复 / 截断收缩 / 去噪，23 项
-node scripts/hosttest.mjs      # 假 ctx 挂载整个 Host（含治理层、整理开关），53 项
+node scripts/hosttest.mjs      # 假 ctx 挂载整个 Host（含治理层、整理开关、预览分段），57 项
 node scripts/clienttest.mjs    # 迷你 React 渲染面板（含 6 个 tab），97 项
 node scripts/memorytest.mjs    # 事实合并 / 时效 / 主题 / 检索 / 权威加权，22 项
 node scripts/livetest.mjs      # 实时会话范围 / 静默窗口 / 清理不变式，21 项
@@ -286,6 +286,8 @@ node scripts/clustermetric.mjs # 在真实 facts.json 上打出聚类分布（�
 去噪的三条规则同样逐条变异验证过，但这里有个值得记的教训：**最初只在真实会话上断言，两条规则变异后依然全绿**——因为这台机器上恰好没有包含这些形态的抽样会话，规则坏了也没人发现。改成在 `selftest.mjs` 里用合成事件列表逐条钉住之后，删掉 `'goal_round'` 标签、把行内切割换成永不匹配的正则、或去掉压缩块跳过，各自都会精确变红（`survived the strip`）。断言不能依赖「本机碰巧有这种会话」。
 
 行内切割那条还多一层：`isInjected` 只看消息前 400 字符，所以测试样本必须把通知放在 400 字符**之后**，否则消息整条被前置过滤掉、行内规则永远走不到，变异也就永远是绿的——这是断言覆盖不到的盲区，靠刻意构造 fixture 才补上。
+
+同一类陷阱换了张脸出现在 hosttest 里：预览分段最初挑「第一个字节数够大的 present 会话」来做断言，而这台机器上 50 个可解码会话里有 4 个的助手文本压根没落盘，解码出来清一色是用户轮次。于是「两个说话人都要出现」这条断言时而红时而绿，取决于抽到哪个会话——和去噪那次是同一个病。现在 hosttest 会连探最多 12 个会话，直到遇到一个真有来回对话的才断言；探不到就退化成只校验形状。四种变异（失败不回报 id、分段被摊平、角色全写成 user、shownTurns 缺失）现在都精确变红。
 
 权威加权也验过。`recall` 给 `searchFacts` 传 `authorityWeight: 2`，让「用户确认过的话」压过「模型猜的、但恰好词更像的一条」。这条测试刻意让低权威的那条**更贴题**：于是不加权时它以 `relevance` 领先，加权后必须被反超。把 `lib/facts.js` 里那行 `score += (authorityRank(factAuthority(fact)) / 6) * authorityWeight;` 注释掉，用例立刻报「the user-stated fact should lead once authority is weighted」；恢复后转绿。权重为 0 时必须与旧行为逐字节一致，这一条也一并断言，免得默认调用方被悄悄改排序。
 
