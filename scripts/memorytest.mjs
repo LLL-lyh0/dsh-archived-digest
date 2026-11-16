@@ -521,6 +521,26 @@ await check('a topic is found by its own label, however long its body', async ()
 });
 
 // ── summary ────────────────────────────────────────────────────────────────
+await check('every retrieval layer reads its floor from one place', async () => {
+  // Three files used to each declare their own relevance floor: 0.5 for facts,
+  // 0.35 for memories, 0.5 for topics. The loosest one silently became the real
+  // policy, and adding a fourth layer meant inventing a fourth number. The
+  // invariant is now structural — the constant is declared exactly once.
+  const source = fs.readFileSync(path.join(here, '..', 'lib', 'relevance.js'), 'utf8');
+  assert.ok(source.includes('export const MIN_RELEVANCE'), 'relevance.js must declare the floor');
+  const others = ['lib/facts.js', 'lib/consolidate.js', 'index.js'];
+  for (const file of others) {
+    const text = fs.readFileSync(path.join(here, '..', file), 'utf8');
+    assert.ok(!/^\s*(export )?const (MIN_RELEVANCE|MIN_MEMORY_RELEVANCE|TOPIC_MIN_RELEVANCE)\s*=/m.test(text),
+      `${file} must not declare its own relevance floor`);
+    assert.ok(text.includes('MIN_RELEVANCE'), `${file} must consume the shared floor`);
+  }
+  const all = others.map((file) => fs.readFileSync(path.join(here, '..', file), 'utf8')).join('\n');
+  assert.ok(!all.includes('MIN_MEMORY_RELEVANCE'), 'the memory-only floor must be gone');
+  assert.ok(!all.includes('TOPIC_MIN_RELEVANCE'), 'the topic-only floor must be gone');
+  return `${others.length} layers share one floor, no private variants remain`;
+});
+
 const failed = results.filter((entry) => !entry.ok);
 console.log('');
 if (failed.length > 0) {

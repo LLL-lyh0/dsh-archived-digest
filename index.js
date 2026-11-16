@@ -57,6 +57,7 @@ import {
   FACT_KINDS,
   MIN_RELEVANCE,
 } from './lib/facts.js';
+import { relevanceOf, AUTHORITY_WEIGHT } from './lib/relevance.js';
 import {
   buildTopics,
   findTopics,
@@ -92,17 +93,6 @@ const NS = 'dsh-archived-digest';
  */
 const COMPACT_INTERVAL_MINUTES = 720;
 const INCREMENTAL_MIN_EVENTS = 40;
-
-/**
- * Relevance floor for the session-memory tier of recall.
- *
- * Same role as MIN_RELEVANCE on the fact tier, but looser: a memory covers a
- * whole conversation, so its title and summary are terser than a fact and a
- * good match legitimately scores lower. Measured on the real store: a real
- * query against the right memory lands at 0.5-1.0, an unrelated one sits at
- * 0.0-0.2. 0.35 keeps the real ones and drops the rest.
- */
-const MIN_MEMORY_RELEVANCE = 0.35;
 
 /**
  * Character budget for the deep-tier fallback sweep.
@@ -483,8 +473,8 @@ function buildOps(ctx, storeRootRef) {
       // bread baking matched a Unity font-licensing session.
       const scored = all.map((entry) => {
         const haystack = `${entry.title ?? ''} ${entry.summary ?? ''} ${(entry.tags ?? []).join(' ')}`;
-        return { entry, score: coverage(q, haystack) };
-      }).filter((row) => row.score >= MIN_MEMORY_RELEVANCE);
+        return { entry, score: relevanceOf(q, haystack) };
+      }).filter((row) => row.score >= MIN_RELEVANCE);
       scored.sort((a, b) => {
         if (b.score !== a.score) return b.score - a.score;
         return String(b.entry.digestedAt ?? '').localeCompare(String(a.entry.digestedAt ?? ''));
@@ -721,7 +711,7 @@ function buildOps(ctx, storeRootRef) {
     const facts = searchFacts(ledger, q, {
       limit: options.factLimit ?? 20,
       kind: options.kind ?? null,
-      authorityWeight: 2,
+      authorityWeight: AUTHORITY_WEIGHT,
     });
 
     const memoryIndex = await readMemoryIndex(root);
@@ -743,8 +733,8 @@ function buildOps(ctx, storeRootRef) {
       // at ratios of 0.009 and below — no floor could separate those.
       const scored = Object.values(memoryIndex.entries ?? {}).map((entry) => {
         const haystack = `${entry.title ?? ''} ${entry.summary ?? ''} ${(entry.tags ?? []).join(' ')}`;
-        return { entry, score: coverage(q, haystack) };
-      }).filter((row) => row.score >= MIN_MEMORY_RELEVANCE);
+        return { entry, score: relevanceOf(q, haystack) };
+      }).filter((row) => row.score >= MIN_RELEVANCE);
       scored.sort((a, b) => {
         if (b.score !== a.score) return b.score - a.score;
         // Equal relevance: the more recent digest is the better bet.

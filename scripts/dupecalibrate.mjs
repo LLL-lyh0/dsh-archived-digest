@@ -10,7 +10,8 @@
  * two facts are genuinely the same statement rather than the same topic. The
  * merge threshold must sit above the topic-similarity band.
  */
-import { readFacts, similarity } from '../lib/facts.js';
+import { readFacts } from '../lib/facts.js';
+import { similarity } from '../lib/relevance.js';
 
 const ledger = await readFacts(process.argv[2]);
 const live = ledger.facts.filter((fact) => !fact.validUntil);

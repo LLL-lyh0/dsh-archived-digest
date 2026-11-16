@@ -13,7 +13,8 @@
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { paths, readMemoryIndex, readSkillIndex } from '../lib/memory-store.js';
-import { readFacts, similarity, strengthOf, factStats } from '../lib/facts.js';
+import { readFacts, strengthOf, factStats } from '../lib/facts.js';
+import { similarity } from '../lib/relevance.js';
 
 const root = paths('').root;
 console.log('store:', root);
