@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Working memory",
-    "description": "Keep the full transcript of every session long-term and distill conclusions into memories, a fact ledger, reusable skills and rules, consolidated into topics and a 3D word cloud. Multi-tier retrieval goes from coarse to fine; facts rank by a source authority chain, deduplicate, and are superseded rather than overwritten. Rule conditions are a restricted JSON tree, conflict adjudications are recorded without deleting anything, and a hard constraint is never trimmed to fit a budget. Automatic digesting can be switched off and sessions can be picked by hand."
+    "description": "Keep the full transcript of every session long-term and distill conclusions into memories, a fact ledger, reusable skills and rules, consolidated into topics and a 3D word cloud. Multi-tier retrieval goes from coarse to fine, sweeping the archived transcripts when the shallow tiers find nothing; facts rank by a source authority chain, deduplicate, and are superseded rather than overwritten. Rule conditions are a restricted JSON tree, conflict adjudications are recorded without deleting anything, and a hard constraint is never trimmed to fit a budget. Automatic digesting can be switched off and sessions can be picked by hand."
   }
 }

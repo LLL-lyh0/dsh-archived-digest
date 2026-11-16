@@ -135,6 +135,28 @@ await check('recall drills into the transcript for a term only present there', a
   return `${out.excerpts.length} excerpt(s) hit the transcript`;
 });
 
+await check('a query whose words appear nowhere returns no memory and no excerpt', async () => {
+  // The old memory score was hits/tokens, a ratio with no absolute floor, so
+  // every query returned five memories — 技能合并 matched at ratios of 0.009 and
+  // below — and nothing could tell a real match from a coincidence. This pins
+  // the floor: a query made of words the store has never seen must return
+  // nothing from any tier.
+  const out = await call('recall', { query: '紫菜蛋花汤烘焙温度' });
+  assert.strictEqual(out.ok, true);
+  assert.strictEqual(out.memories.length, 0, `a nonsense query returned ${out.memories.length} memor(ies)`);
+  assert.strictEqual(out.excerpts.length, 0, 'a nonsense query must not sweep the archives into an answer');
+  assert.strictEqual(out.deepScan, false, 'the sweep must not run when the query matches nothing');
+  return 'no memory, no excerpt, no sweep';
+});
+
+await check('a short query reaches a memory whose summary is about it', async () => {
+  // The mirror image: the floor must not be so high that a two-word query
+  // stops finding a long summary that genuinely covers it.
+  const out = await call('recall', { query: '重命名' });
+  assert.ok(out.memories.length > 0, 'a real query must still find its memory');
+  return `${out.memories.length} memor(ies), top = ${String(out.memories[0].title).slice(0, 24)}`;
+});
+
 await check('recall with no query still returns the store overview', async () => {
   const out = await call('recall', { query: '' });
   assert.strictEqual(out.ok, true);

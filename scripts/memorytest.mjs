@@ -141,6 +141,47 @@ await check('invalidated facts score zero and drop out of search', () => {
   return `${hits.length} live / ${all.length} with history`;
 });
 
+// ── queries are matched on what they ask, not on shared characters ──────────
+await check('a short query still finds a long fact about it', () => {
+  const ledger = { version: 1, seq: 0, facts: [], topics: [] };
+  facts.applyWrite(ledger, {
+    kind: 'fact',
+    text: '会话日志为拼接的多个 zstd frame，一次性解压只能得到第一帧，需要按帧流式解压并保留尾帧',
+    source: 'a',
+  });
+  // Two characters against a fifty-character fact. Under symmetric Dice this
+  // caps out around 2*2/(2+30) and can never clear a sane floor; a query that is
+  // genuinely present has to be findable.
+  const hits = facts.searchFacts(ledger, '日志', {});
+  assert.strictEqual(hits.length, 1, `expected the fact to be found, got ${hits.length}`);
+  return `${hits[0].relevance.toFixed(2)} relevance`;
+});
+
+await check('sharing one common phrase is not a match', () => {
+  const ledger = { version: 1, seq: 0, facts: [], topics: [] };
+  // The real regression: 「技能合并」 used to surface this C# listener because
+  // both contain 合并 and single-character overlap inflated the score.
+  facts.applyWrite(ledger, {
+    kind: 'fact',
+    text: 'BDShipManager.cs:322 removeFromFolder?.onClick.AddListener(...) + ?.gameObject 合并',
+    source: 'a',
+  });
+  const hits = facts.searchFacts(ledger, '技能合并', {});
+  assert.strictEqual(hits.length, 0, `an unrelated fact was returned: ${hits.map((h) => h.fact.text).join(' | ')}`);
+  return 'no hits';
+});
+
+await check('a query about nothing in the store returns nothing', () => {
+  const ledger = { version: 1, seq: 0, facts: [], topics: [] };
+  facts.applyWrite(ledger, { kind: 'fact', text: '会话日志为拼接的多个 zstd frame，需要按帧流式解压', source: 'a' });
+  facts.applyWrite(ledger, { kind: 'fact', text: '交接文档的引用点需要同步更新', source: 'b' });
+  for (const query of ['紫菜蛋花汤', '量子引力波', '烘焙面包温度']) {
+    const hits = facts.searchFacts(ledger, query, {});
+    assert.strictEqual(hits.length, 0, `"${query}" returned ${hits.length} fact(s)`);
+  }
+  return '3 unrelated queries, 0 hits';
+});
+
 // ── forgetting is explicit only ─────────────────────────────────────────────
 await check('forget removes by id, and nothing else deletes rows', () => {
   const ledger = { version: 1, seq: 0, facts: [], topics: [] };
@@ -191,7 +232,7 @@ await check('authority outranks relevance when the weight is on', () => {
   });
   facts.applyWrite(ledger, {
     kind: 'preference',
-    text: 'prefer keep the tail frame of zstd logs',
+    text: 'prefer to keep zstd log frames short',
     source: 'b',
     confirmation: 'stated',
   });
@@ -262,6 +303,40 @@ await check('facts with the same subject group even with no shared wording', () 
   assert.strictEqual(topics[0].factIds.length, 2);
   assert.strictEqual(topics[0].label, subject);
   return `overlap ${overlap.toFixed(3)} but grouped as "${topics[0].label}"`;
+});
+
+await check('an explicit subject never joins a cluster with a different label', () => {
+  // Real defect, measured on the live ledger: 27 clusters had swallowed 2-6
+  // distinct explicit labels, leaving 515 facts pointing at a `topic` label
+  // that existed nowhere. The cause was a fall-through — a labelled fact that
+  // found no cluster of its own label went on to the similarity test and joined
+  // whatever it resembled. Two unrelated sessions about the same framework share
+  // plenty of wording, so this happens constantly, and every consumer of
+  // fact.topic (graph edges, topic lookups) then matched nothing at all.
+  const ledger = { version: 1, seq: 0, facts: [], topics: [] };
+  facts.applyWrite(ledger, {
+    kind: 'decision', source: 's1', topic: '修复渲染管线崩溃',
+    text: '把渲染管线里的 shader variant 编译失败改成 warn 而不是 crash',
+  });
+  facts.applyWrite(ledger, {
+    kind: 'decision', source: 's2', topic: '整理模块导入流程',
+    text: 'render pipeline shader variant 编译耗时统计到性能面板',
+  });
+  // Precondition: these two must be similar enough for the fall-through to fire
+  // (>= the topic threshold of 0.3) but different enough for applyWrite to keep
+  // both rows (< the merge threshold of 0.5). Otherwise the fixture either
+  // proves nothing or collapses to a single fact before clustering runs.
+  const overlap = facts.similarity(ledger.facts[0].text, ledger.facts[1].text);
+  assert.ok(overlap >= 0.3 && overlap < 0.5,
+    `fixture overlap ${overlap.toFixed(3)} must sit in [0.3, 0.5) to exercise the fall-through without merging`);
+  assert.strictEqual(ledger.facts.length, 2, 'applyWrite merged the fixture pair; the test needs two live rows');
+  const topics = consolidate.buildTopics(ledger);
+  assert.strictEqual(topics.length, 2, `two explicit subjects must stay two topics, got ${topics.length}: ${topics.map((t) => t.label).join(' | ')}`);
+  const labels = new Set(topics.map((t) => t.label));
+  for (const fact of ledger.facts) {
+    assert.ok(labels.has(fact.topic), `fact.topic "${fact.topic}" names no topic after consolidation`);
+  }
+  return `overlap ${overlap.toFixed(3)} but kept ${topics.length} labelled topics`;
 });
 
 await check('a subject resolver groups facts written before subjects existed', () => {

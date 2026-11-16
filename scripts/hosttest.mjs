@@ -247,12 +247,20 @@ try {
   check('/rules approves a candidate', approved.json?.ok === true && approved.json?.rule?.status === 'active', String(approved.json?.rule?.status));
 
   // The agent tool must reach the same ledger — one store, two entry points.
-  const toolRules = await tool.execute({ action: 'rules', rulesAction: 'list' });
+  const toolRules = await tool.execute({ action: 'rules', rule: { action: 'list' } });
+  // A registered tool is billed on every request, so the governance payload has to be
+  // one nested object rather than nine flat fields. Pin the shape, not just a count:
+  // flattening `rule` back out would silently re-add ~460 tokens to every turn.
+  const workingProps = Object.keys(tool.parameters?.properties ?? {});
+  check('governance travels as one nested object',
+    workingProps.includes('rule') && !workingProps.some((key) => ['rulesAction', 'strength', 'condition', 'resolution', 'key'].includes(key)),
+    workingProps.join(','));
+  check('the tool signature stays small', workingProps.length <= 20, workingProps.length + ' properties');
   check('the tool lists the same rules the route added',
     toolRules?.ok === true && (toolRules?.rules ?? []).some((rule) => rule.id === addedId),
     `${toolRules?.rules?.length} rules via tool`);
 
-  const contextViaTool = await tool.execute({ action: 'rules', rulesAction: 'context' });
+  const contextViaTool = await tool.execute({ action: 'rules', rule: { action: 'context' } });
   check('the tool compiles a context containing the hard constraint',
     contextViaTool?.ok === true && String(contextViaTool?.text ?? '').includes('never force-push'),
     String(contextViaTool?.text ?? '').slice(0, 60));

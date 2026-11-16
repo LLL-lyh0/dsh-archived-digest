@@ -165,7 +165,7 @@ $DSH_HOME/archived-digest/
 
 ## Agent 工具
 
-注册了一个 `archived_digest` 工具，所以你也可以直接在对话里让它干活：
+注册了一个 `working_memory` 工具，所以你也可以直接在对话里让它干活：
 
 ```
 action: status       # 库存与进度
@@ -185,6 +185,7 @@ action: live         # 未归档的实时会话（含水位线）
 action: live-digest  # 对进行中会话做只读增量提炼
 # 治理层
 action: rules        # 规则中心：list / add / approve / withdraw / conflicts / resolve / context
+                     # 细节放在嵌套的 rule 对象里：rule: { action, text, type, strength, scope, reason, condition, id, key, resolution, maxChars }
 action: space        # 3D 记忆图谱（类 → 主题 → 提炼内容 → 原始文档）
 action: content      # 原文归档：按会话或关键词取原文片段
 action: organize     # 同 compact（面板「一键整理」走这条路）
@@ -195,6 +196,12 @@ action: archive      # 归档指定会话原文
 会话预览已经移除。它原本用于「提炼前先看看这个会话值不值得提炼」，但真机 54 个可提炼会话里有 4 个根本没有可展示的用户/助手文字，预览对它们只能显示一句错误；而它换来的却是一整条后端解码链路、一套分段协议和 9 条断言。需要判断会话价值时，看会话行上的状态徽章与字节数就够了。
 
 `remember` 也走同一个合并管线，所以你补一条和已有结论同义的事实会更新它，而不是并存。
+
+### 工具签名也要省：按「注册」计费，不按「调用」
+
+工具定义是每一轮都在 prompt 里的固定开销，和技能目录一样是税。实测这个工具原本 6440 字符 ≈ **1840 tok/轮**，其中 27 个参数的 schema 就占 5591 字符，而其中 9 个（`rulesAction`/`type`/`strength`/`scope`/`reason`/`condition`/`id`/`key`/`resolution`）只服务于 `rules` 一个 action。
+
+第一版拆成两个工具（`working_memory` + `memory_rules`），**实测是回退**：两个都注册时 2072 tok，比原来还贵 232——因为工具按「注册」计费，拆开只是多付一份外壳。改成把 9 个字段收进一个嵌套的 `rule` 对象属性：5339 字符 ≈ **1525 tok / 19 个参数**，每轮省约 315 tok。嵌套对象还能挂自己的描述，所以「`text` 是规则正文而不是操作名」这类说明没有丢。
 
 ### 去噪：注入文本不算对话
 
@@ -281,11 +288,11 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:58902/api/dsh-archived
 
 ```bash
 node scripts/selftest.mjs      # 解码 / 提炼 / 清理 / JSON 修复 / 截断收缩 / 去噪，23 项
-node scripts/hosttest.mjs      # 假 ctx 挂载整个 Host（含治理层、整理开关、技能折入），51 项
+node scripts/hosttest.mjs      # 假 ctx 挂载整个 Host（含治理层、整理开关、技能折入），53 项
 node scripts/clienttest.mjs    # 迷你 React 渲染面板（含 6 个 tab），88 项
-node scripts/memorytest.mjs    # 事实合并 / 时效 / 主题 / 检索 / 权威加权，22 项
+node scripts/memorytest.mjs    # 事实合并 / 时效 / 主题 / 检索 / 权威加权，26 项
 node scripts/livetest.mjs      # 实时会话范围 / 静默窗口 / 清理不变式，21 项
-node scripts/incrementaltest.mjs # 水位线 / 增量取数 / 回退 / 部分提炼门禁 / 阈值，27 项
+node scripts/incrementaltest.mjs # 水位线 / 增量取数 / 回退 / 部分提炼门禁 / 阈值，28 项
 node scripts/assemblertest.mjs # 流式分片归类 / 降级 shim / 预算升级，27 项
 node scripts/copytest.mjs      # 面板语言：中文界面必须是中文，16 项
 node scripts/rulestest.mjs     # 权威链 / 受限期条件 / 冲突裁决 / 硬约束预算，56 项
@@ -334,7 +341,17 @@ node scripts/clustermetric.mjs # 在真实 facts.json 上打出聚类分布（�
 
 **中文相似度不能用二元组。** 中文没有空格，二元组看起来是自然选择，但它对同义复述几乎失效：「日志要先按 magic 切帧」vs「日志需要按 magic bytes 切帧」只共享 `日志` 一个二元组，得分 0.33——低于任何合理阈值，于是同一件事会被反复 ADD 成多条。换成**单字集合**的 Dice 后同一对是 0.77，而无关句仍稳定在 0.05 以下。`scripts/memorytest.mjs` 里改了会红的正是这两条。
 
-**检索必须有相关性闸门，不能只靠权重。** 原来的 `score = relevance*0.7 + strength*0.3` 里，一条完全不相干的事实也能靠强度拿到 ≈0.25 分，于是「这次查询没有命中」被表达成「返回全部事实，按新旧排序」——使用者看到一堆结果，却一条都不对题。修法是先过 `MIN_RELEVANCE`（0.12）再算分；现在无关查询返回 0 条。
+**检索必须有相关性闸门，不能只靠权重。** 原来的 `score = relevance*0.7 + strength*0.3` 里，一条完全不相干的事实也能靠强度拿到 ≈0.25 分，于是「这次查询没有命中」被表达成「返回全部事实，按新旧排序」——使用者看到一堆结果，却一条都不对题。修法是先过闸门再算分。
+
+**对称相似度会系统性埋掉短查询，这是闸门调不动的原因。** `similarity` 是 Dice 系数，两边等权。2 个字的查询对上 60 个字的事实，上限就是 `2*2/(2+60)=0.06`——无论闸门调到多低，真正的命中都进不来；而把闸门调低，共享任意一个常用字的无关事实反而涌进来（实测 `技能合并` 的顶部是 0.139 的 `BDShipManager.cs:322 removeFromFolder?.onClick`）。修法是加一个**非对称**的 `coverage(query, text)`：只问「查询里有多少出现在候选里」（中文按二元组、拉丁按长度 ≥3 的整词），`relevance = max(coverage, similarity)`，相似度留着做并列排序。闸门随之从 0.12 抬到 **0.5**：实测真实查询 top 全是 1.00，无关查询 top 最高 0.12，0.5 落在空隙里。效果是召回变宽而非变窄——`交接` 19→43 条、`门禁` 16→36 条、`技能合并` 3→11 条，且顶部不再是那条无关的。
+
+**主题标签会被聚类悄悄吃掉。** 事实带显式 `topic` 时本应自成一组，但代码在「没找到同标签的簇」后**继续走相似度分支**，于是两条讲同一框架的不同会话被并进一个簇，其中一条的标签消失。实测真实台账：27 个簇吞掉了 2–6 个不同标签，**515 条事实的 `topic` 指向一个台账上已不存在的标签**——图谱的归属边、主题检索全部静默匹配不到，界面上只是「主题数偏少」（68 个主题对应 90 个标签）。修法是显式标签**要么并入同标签簇、要么新开一簇，绝不落到相似度分支**：「相似度够高」和「同一个主题」不是同一个断言。真实台账 68→90 个主题、孤立标签 22→0、图谱悬空边 0。
+
+**记忆层用比值打分，等于没打分。** 会话记忆原来按 `hits / tokens` 排，这是个比率、没有绝对下限：记忆越长分越低，所以**任何查询都返回 5 条**，且最短的那条永远第一。实测 `技能合并` 的最高分是 0.009（一条讲 autosave 提交的记忆），`godot 网格` 命中的 29 条全在 0.011–0.012。改用同一个 `coverage` 加下限 `MIN_MEMORY_RELEVANCE = 0.35`（比事实层的 0.5 松：记忆覆盖整段对话、标题更凝练），无关查询从「5 条」变成 0 条。
+
+**「原文里能搜到」以前是假承诺。** 深层召回只从浅层的命中里推会话 id，于是一个只出现在归档原文里的词——一句引用、一段代码——既不属于任何事实也不在任何摘要里，就永远没有入口。旧测试之所以一直绿，纯粹是上面那条「记忆层无条件返回 5 条」的副作用凑出了一个候选。修法是浅层没能命名任何会话时，按字符预算（`DEEP_SCAN_CHAR_BUDGET`）扫一遍归档，命中才占名额，并在返回里标 `deepScan: true` 说明这条证据比命中事实弱。
+
+**`open` 类事实的剪枝器从来没生效过。** `pruneStaleFacts` 用 `strengthOf < STALE_FLOOR` 判定，而 `strengthOf` 把 corroboration 和 use 加在 decay **之后**，于是下界是 `corr + use` 而不是 0：6 年前的 open、两个来源，强度 0.178，永远高于 0.13。整库 402 条 open 一条都剪不掉，而它们全都超过 45 天未关闭。修法是加一条独立的年龄门 `OPEN_MAX_AGE_DAYS = 60`（`open` 是待确认项，过期就是噪音），命中的行标 `reason: 'age'` 与强度门区分开。
 
 **推理通道会泄进正文，而且「被截断」会被当成「成功」。** `import('@deepseek-ai/dsh-llm')` 从插件位置解析会抛 `ERR_MODULE_NOT_FOUND`（profile 的 `node_modules/@deepseek-ai/` 下只有 `cosmokit` 和 `schemastery`），所以实际跑的是包内自带的降级 assembler。它最初把**所有** `*-delta` 都追加进同一个字符串，于是模型的思考（"We need produce JSON only. Need compress session…"）被当成回复正文，JSON 解析必然失败——表面症状是「模型没返回 JSON」，真因是分片归类错了。修法是按 `${index}#${分片自身声明的类型}` 建槽位，并且认 `finish.reason`：`reasoning-delta` 永远进不了 text 通道，`max-tokens` 会被如实报成截断而不是成功。`scripts/assemblerprobe.mjs` 打印真实分片形状，`scripts/assemblertest.mjs`（27 项）把这两条钉住——把 reasoning 改回 text 会让 5 条红，忽略 `finish.reason` 会让 3 条红。
 

@@ -53,6 +53,7 @@ import {
   forgetFact,
   strengthOf,
   tokensOf,
+  coverage,
   FACT_KINDS,
 } from './lib/facts.js';
 import {
@@ -90,6 +91,27 @@ const NS = 'dsh-archived-digest';
  */
 const COMPACT_INTERVAL_MINUTES = 720;
 const INCREMENTAL_MIN_EVENTS = 40;
+
+/**
+ * Relevance floor for the session-memory tier of recall.
+ *
+ * Same role as MIN_RELEVANCE on the fact tier, but looser: a memory covers a
+ * whole conversation, so its title and summary are terser than a fact and a
+ * good match legitimately scores lower. Measured on the real store: a real
+ * query against the right memory lands at 0.5-1.0, an unrelated one sits at
+ * 0.0-0.2. 0.35 keeps the real ones and drops the rest.
+ */
+const MIN_MEMORY_RELEVANCE = 0.35;
+
+/**
+ * Character budget for the deep-tier fallback sweep.
+ *
+ * Only spent when the shallow tiers returned nothing at all, so a normal query
+ * never pays it. The real store holds 15 archives totalling 2.0M characters
+ * (largest single archive 1.5M), so this covers the whole set today while still
+ * bounding the worst case once the store grows.
+ */
+const DEEP_SCAN_CHAR_BUDGET = 4_000_000;
 const ROUTE_BASE = '/api/dsh-archived-digest';
 /**
  * Build stamp for the running instance. Exposed in /status so a stale host — one
@@ -707,39 +729,82 @@ function buildOps(ctx, storeRootRef) {
     if (q === '') {
       memories.push(...Object.values(memoryIndex.entries ?? {}).slice(-5));
     } else {
+      // Same metric the fact layer uses, and for the same reason. The old score
+      // was hits / tokens, a Jaccard ratio with no absolute floor: a single hit
+      // inside an 8-token memory scored 0.125 while three hits inside a
+      // 230-token memory scored 0.013, so the *shortest* memory always won and
+      // every query returned five rows whether or not any of them were about
+      // the question. Measured on the real store, 技能合并 matched 8 memories
+      // at ratios of 0.009 and below — no floor could separate those.
       const scored = Object.values(memoryIndex.entries ?? {}).map((entry) => {
         const haystack = `${entry.title ?? ''} ${entry.summary ?? ''} ${(entry.tags ?? []).join(' ')}`;
-        const tokens = tokensOf(haystack);
-        let hits = 0;
-        for (const needle of needles) if (tokens.has(needle)) hits += 1;
-        return { entry, hits, size: tokens.size };
-      }).filter((row) => row.hits > 0);
+        return { entry, score: coverage(q, haystack) };
+      }).filter((row) => row.score >= MIN_MEMORY_RELEVANCE);
       scored.sort((a, b) => {
-        const ra = a.hits / Math.max(1, a.size);
-        const rb = b.hits / Math.max(1, b.size);
-        if (rb !== ra) return rb - ra;
+        if (b.score !== a.score) return b.score - a.score;
+        // Equal relevance: the more recent digest is the better bet.
         return String(b.entry.digestedAt ?? '').localeCompare(String(a.entry.digestedAt ?? ''));
       });
       memories.push(...scored.slice(0, options.memoryLimit ?? 5).map((row) => row.entry));
     }
 
     const excerpts = [];
+    let deepScan = false;
+    const excerptsFrom = async (ids) => {
+      const found = [];
+      for (const sessionId of ids) {
+        try {
+          const archived = await readArchivedTranscript(root, sessionId);
+          if (!archived.ok) continue;
+          for (const window of matchWindows(archived.transcript, needles, { window: 260, max: 4 })) {
+            found.push({ sessionId, title: archived.title ?? null, ...window });
+          }
+        } catch {
+          /* a bad archive must not fail the whole recall */
+        }
+      }
+      return found;
+    };
     const candidateIds = [...new Set([
       ...memories.map((entry) => entry.sessionId),
       ...facts.map((entry) => entry.fact?.source)
         .filter((source) => typeof source === 'string' && source.startsWith('session:'))
         .map((source) => source.slice('session:'.length)),
     ])].filter((id) => contentIndex.entries?.[id]);
-    for (const sessionId of candidateIds.slice(0, options.excerptLimit ?? 3)) {
-      try {
-        const archived = await readArchivedTranscript(root, sessionId);
-        if (!archived.ok) continue;
-        for (const window of matchWindows(archived.transcript, needles, { window: 260, max: 4 })) {
-          excerpts.push({ sessionId, title: archived.title ?? null, ...window });
+    const limit = options.excerptLimit ?? 3;
+    excerpts.push(...await excerptsFrom(candidateIds.slice(0, limit)));
+
+    // The deep tier used to be reachable only through a session the shallow
+    // tiers already named, which made "the full text is reachable" a
+    // half-truth: a term that appears *only* inside an archived transcript — a
+    // quoted line, a code fragment — belongs to no fact and no summary, so
+    // nothing above ever pointed at its session and the text was unsearchable.
+    // So when the named candidates produced no window at all, sweep the
+    // archives under a character budget — and say in the reply that the answer
+    // came from the sweep, because that hit is weaker evidence than a fact or a
+    // summary that matched on its own.
+    if (excerpts.length === 0 && needles.size > 0 && Object.keys(contentIndex.entries ?? {}).length > 0) {
+      let budget = DEEP_SCAN_CHAR_BUDGET;
+      const swept = [];
+      for (const [sessionId, entry] of Object.entries(contentIndex.entries)) {
+        if (swept.length >= limit || budget <= 0) break;
+        const size = Number(entry.chars) || 0;
+        if (size > budget) continue;
+        budget -= size;
+        try {
+          const archived = await readArchivedTranscript(root, sessionId);
+          // Only a transcript that actually contains the query earns a slot:
+          // otherwise the first three archives in the index consume the limit
+          // and the sweep can miss the one that matters.
+          if (!archived.ok) continue;
+          if (matchWindows(archived.transcript, needles, { window: 260, max: 1 }).length === 0) continue;
+          swept.push(sessionId);
+        } catch {
+          /* a bad archive must not fail the whole recall */
         }
-      } catch {
-        /* a bad archive must not fail the whole recall */
       }
+      deepScan = swept.length > 0;
+      excerpts.push(...await excerptsFrom(swept));
     }
 
     const block = [
@@ -780,6 +845,11 @@ function buildOps(ctx, storeRootRef) {
         archived: Boolean(contentIndex.entries?.[entry.sessionId]),
       })),
       excerpts,
+      // True when no session was named by the shallow tiers, so the archives
+      // had to be swept to reach the original text. The reply says so, because
+      // a deep hit is weaker evidence than a fact or summary that matched on its
+      // own, and because the sweep costs a bounded read of every archive.
+      deepScan,
       block,
       rules: {
         active: rulesStore.rules.filter((rule) => rule.status === 'active').length,
@@ -1691,35 +1761,26 @@ function registerTools(ctx, ops) {
         action: {
           type: 'string',
           enum: ['status', 'sessions', 'digest', 'cleanup', 'memories', 'skills', 'topics', 'facts', 'recall', 'remember', 'rules', 'compact', 'content', 'organize', 'archive-idle', 'archive', 'space', 'live', 'live-digest'],
-          description: 'status = overview + settings; sessions = archived list; digest = distill sessions into memories and archive their full transcripts; cleanup = reclaim log bytes (refused unless the full transcript is archived); memories/skills = read the store. Memory layer (coarse→fine): topics/facts = consolidated memory; recall = four-tier search (topics, facts, session memories, original transcript windows); remember = add one fact through the merge pipeline; compact = one-click tidy (re-cluster topics, merge duplicates, retire stale facts); content = read archived full transcripts back; archive-idle = archive full transcripts of sessions not opened for N days; archive = archive specific sessions; space = 3D spatial graph of the memory (topics, categories, refined content, original documents) for the overview panel. Incremental: live = progress of running sessions (read-only cursors); live-digest = digest only the events a running session accumulated since its last pass. Governance: rules = the rule centre (list / add / approve / withdraw / conflicts / resolve / context).',
+          description: 'status = overview + settings; sessions = archived list; digest = distill sessions into memories and archive their full transcripts; cleanup = reclaim log bytes (refused unless the full transcript is archived); memories/skills = read the store. Memory layer (coarse→fine): topics/facts = consolidated memory; recall = four-tier search (topics, facts, session memories, original transcript windows); remember = add one fact through the merge pipeline; compact = one-click tidy (re-cluster topics, merge duplicates, retire stale facts); content = read archived full transcripts back; archive-idle = archive full transcripts of sessions not opened for N days; archive = archive specific sessions; space = 3D spatial graph of the memory (topics, categories, refined content, original documents) for the overview panel. Incremental: live = progress of running sessions (read-only cursors); live-digest = digest only the events a running session accumulated since its last pass. Governance: rules = the rule centre (list/add/approve/withdraw/conflicts/resolve/context), where a `rule` object carries the detail.',
         },
         sessionIds: { type: 'array', items: { type: 'string' }, description: 'Target session ids. Omit for digest=next-pending and cleanup=digested-only. live-digest: which running sessions to take.' },
         limit: { type: 'number', description: 'Max sessions to process in this call (digest, live-digest).' },
         mode: { type: 'string', enum: ['logs', 'dir', 'trash'], description: 'cleanup mode: logs deletes .zstd payloads only; dir removes the session directory; trash moves it to the store\'s trash.' },
         force: { type: 'boolean', description: 'digest: include already-cleaned sessions. cleanup: allow cleaning sessions with no stored memory (destructive).' },
         apply: { type: 'boolean', description: 'selfcheck: actually compact. Default false = report only. Facts are superseded (never deleted) when applied.' },
-        mergeSkills: { type: 'boolean', description: 'selfcheck: also fold near-duplicate skills together. Affects the agent\'s visible skill catalog, so it is off unless asked.' },
+        mergeSkills: { type: 'boolean', description: 'compact/organize: fold near-duplicate skills together. On by default in the background pass; pass false to leave the catalogue alone.' },
         purgeTrash: { type: 'boolean', description: 'selfcheck: also delete everything in the store\'s trash directory.' },
         query: { type: 'string', description: 'recall: what to look for in consolidated memory (topics + facts).' },
         text: { type: 'string', description: 'remember: the fact text. Passed through the same merge pipeline as digested facts, so a restatement updates the existing fact instead of duplicating it.' },
         kind: { type: 'string', enum: ['decision', 'fact', 'preference', 'pitfall', 'procedure', 'open'], description: 'remember: fact kind (decides decay and ranking).' },
-        rulesAction: {
-          type: 'string',
-          enum: ['list', 'add', 'approve', 'withdraw', 'conflicts', 'resolve', 'context'],
-          description: 'rules: list = all rules + conflicts; add = create (condition must be a restricted JSON tree); approve = confirm a candidate rule; withdraw = disable a rule without deleting it; conflicts = detected conflicts; resolve = record an adjudication (prefer_a/prefer_b/keep_both/disable_both); context = compile the rules block injected by recall.',
-        },
-        type: { type: 'string', enum: ['preference', 'boundary', 'workflow', 'principle'], description: 'rules add: rule type.' },
-        strength: { type: 'string', enum: ['must', 'must_not', 'prefer', 'suggest'], description: 'rules add: must/must_not are hard constraints that are never trimmed from context.' },
-        scope: { type: 'string', description: 'rules add: scope (task/artifact/project/domain/personal).' },
-        reason: { type: 'string', description: 'rules add: why this rule exists.' },
-        condition: { type: 'object', description: 'rules add: restricted condition tree, e.g. {op:"eq",path:"kind",value:"decision"}. Only and/or/not/eq/ne/gt/gte/lt/lte/in/exists, and paths must be ontology fields.' },
-        id: { type: 'string', description: 'rules approve/withdraw: rule id.' },
-        key: { type: 'string', description: 'rules resolve: conflict key from conflicts.' },
-        resolution: { type: 'string', enum: ['prefer_a', 'prefer_b', 'keep_both', 'disable_both'], description: 'rules resolve: adjudication. Rules are kept either way; this only filters the context.' },
         authority: { type: 'string', description: 'remember: override the authority grade (current_instruction/task_constraint/project_rule/domain_rule/personal_preference/model_suggestion/imported_unconfirmed).' },
         confirmation: { type: 'string', description: 'remember: confirmation state (stated/suggested/ambiguous).' },
         topic: { type: 'string', description: 'remember: optional topic label to file the fact under.' },
         facts: { type: 'array', items: { type: 'object' }, description: 'remember: batch form, each {text, kind?, topic?}.' },
+        rule: {
+          type: 'object',
+          description: 'rules: the payload. { action: list|add|approve|withdraw|conflicts|resolve|context, text?, type?, strength?, scope?, reason?, condition?, id?, key?, resolution?, maxChars? }. text is the rule body (not the operation); condition is a restricted tree over ontology fields, e.g. {op:"eq",path:"kind",value:"decision"}. resolution is prefer_a|prefer_b|keep_both|disable_both. Adjudicating never deletes a rule.',
+        },
         days: { type: 'number', description: 'archive-idle: archive sessions not opened for this many days (default 30).' },
         maxRefined: { type: 'number', description: 'space: max refined nodes in the 3D graph (default 400).' },
         maxDocs: { type: 'number', description: 'space: max document nodes in the 3D graph (default 200).' },
@@ -1759,16 +1820,17 @@ function registerTools(ctx, ops) {
           });
         case 'rules':
           return ops.rules({
-            action: args?.rulesAction ?? 'list',
-            id: args?.id,
-            key: args?.key,
-            resolution: args?.resolution,
-            type: args?.type,
-            strength: args?.strength,
-            action_text: args?.action_text,
-            scope: args?.scope,
-            reason: args?.reason,
-            condition: args?.condition,
+            action: args?.rule?.action ?? 'list',
+            id: args?.rule?.id,
+            key: args?.rule?.key,
+            resolution: args?.rule?.resolution,
+            type: args?.rule?.type,
+            strength: args?.rule?.strength,
+            action_text: args?.rule?.text,
+            scope: args?.rule?.scope,
+            reason: args?.rule?.reason,
+            condition: args?.rule?.condition,
+            maxChars: args?.rule?.maxChars,
           });
         case 'topics':
           return ops.topics();

@@ -373,6 +373,38 @@ await check('the stale sweep only touches fast-decaying open items', async () =>
   return 'stale open retired, equally stale decision kept, rows intact';
 });
 
+await check('an old open issue is retired even when corroboration lifts its strength', () => {
+  // The bug this pins: strengthOf adds corroboration *after* decay, so an open
+  // issue mentioned by two sessions floors at 0.178 and sits permanently above
+  // STALE_FLOOR (0.13). The strength gate therefore never fired and open issues
+  // only ever accumulated — 402 of them on the real store.
+  const old = Date.now() - 200 * 86400000;
+  const iso = new Date(old).toISOString();
+  const stubborn = {
+    id: 'open-old', kind: 'open', text: '很久以前的一个待确认问题',
+    sources: ['s1', 's2'], hits: 1, createdAt: iso, lastSeenAt: iso,
+  };
+  assert.ok(facts.strengthOf(stubborn) > selfcheck.STALE_FLOOR,
+    `precondition: a two-source open issue must score above the floor, got ${facts.strengthOf(stubborn).toFixed(3)}`);
+  const ledger = {
+    version: 1, seq: 1, topics: [],
+    facts: [
+      stubborn,
+      { id: 'open-new', kind: 'open', text: '昨天刚记下的待确认问题', sources: ['s1', 's2'], hits: 1,
+        createdAt: new Date().toISOString(), lastSeenAt: new Date().toISOString() },
+      { id: 'dec-old', kind: 'decision', text: '很久以前定下的一条决定', sources: ['s1', 's2'], hits: 1,
+        createdAt: iso, lastSeenAt: iso },
+    ],
+  };
+  const result = selfcheck.pruneStaleFacts(ledger, { apply: true });
+  assert.strictEqual(result.pruned, 1, `expected exactly 1 prune, got ${result.pruned}`);
+  assert.ok(ledger.facts[0].validUntil, 'the old open issue should be retired on age');
+  assert.ok(!ledger.facts[1].validUntil, 'a recent open issue must survive');
+  assert.ok(!ledger.facts[2].validUntil, 'a decision of the same age must survive: only `open` is prunable');
+  assert.strictEqual(result.stale[0].reason, 'age', 'the prune should record age as the reason');
+  return 'old open retired by age, recent open and old decision kept';
+});
+
 await check('skill redundancy is detected by measured similarity', async () => {
   const index = { version: 1, entries: {
     'git-commit-cjk-message-safety': { slug: 'git-commit-cjk-message-safety', description: '避免通过 heredoc 向 git commit -m 传递中文导致的字符损坏', steps: ['a'], pitfalls: [], sources: ['s1'] },
