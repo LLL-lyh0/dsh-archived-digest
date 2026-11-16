@@ -291,6 +291,7 @@ node scripts/selftest.mjs      # 解码 / 提炼 / 清理 / JSON 修复 / 截断
 node scripts/hosttest.mjs      # 假 ctx 挂载整个 Host（含治理层、整理开关、技能折入），53 项
 node scripts/clienttest.mjs    # 迷你 React 渲染面板（含 6 个 tab），88 项
 node scripts/memorytest.mjs    # 事实合并 / 时效 / 主题 / 检索 / 权威加权，26 项
+node scripts/tiers-test.mjs    # 四层召回 / 原文扫描 / 一键整理 / 图谱 / 归档闲置，17 项
 node scripts/livetest.mjs      # 实时会话范围 / 静默窗口 / 清理不变式，21 项
 node scripts/incrementaltest.mjs # 水位线 / 增量取数 / 回退 / 部分提炼门禁 / 阈值，28 项
 node scripts/assemblertest.mjs # 流式分片归类 / 降级 shim / 预算升级，27 项
@@ -350,6 +351,10 @@ node scripts/clustermetric.mjs # 在真实 facts.json 上打出聚类分布（�
 **记忆层用比值打分，等于没打分。** 会话记忆原来按 `hits / tokens` 排，这是个比率、没有绝对下限：记忆越长分越低，所以**任何查询都返回 5 条**，且最短的那条永远第一。实测 `技能合并` 的最高分是 0.009（一条讲 autosave 提交的记忆），`godot 网格` 命中的 29 条全在 0.011–0.012。改用同一个 `coverage` 加下限 `MIN_MEMORY_RELEVANCE = 0.35`（比事实层的 0.5 松：记忆覆盖整段对话、标题更凝练），无关查询从「5 条」变成 0 条。
 
 **「原文里能搜到」以前是假承诺。** 深层召回只从浅层的命中里推会话 id，于是一个只出现在归档原文里的词——一句引用、一段代码——既不属于任何事实也不在任何摘要里，就永远没有入口。旧测试之所以一直绿，纯粹是上面那条「记忆层无条件返回 5 条」的副作用凑出了一个候选。修法是浅层没能命名任何会话时，按字符预算（`DEEP_SCAN_CHAR_BUDGET`）扫一遍归档，命中才占名额，并在返回里标 `deepScan: true` 说明这条证据比命中事实弱。
+
+**「扫一遍归档」写出来了，但它一次都没真正跑过。** 深层扫描的门限用了 `MIN_RELEVANCE`，而它只在 `lib/facts.js` 里是模块私有的，`index.js` 从来没有 import——`shareFound(...) < MIN_RELEVANCE` 于是对一个未声明标识符求值抛 `ReferenceError`，而这一行恰好包在 `try { } catch { /* 坏归档不该毁掉整次召回 */ }` 里，异常被**静默吞掉**，于是每个归档都被当作"没命中"，`deepScan` 恒为 `false`。修法是把常量导出并 import 进来；但真正的教训是那条注释本身在包庇 bug——为「一个坏归档不该失败」加的 catch 同时吞掉了「代码写错」这类错误，而两者都不报错。判据是能在真机上跑的：`WW.defineConfig` 只存在于某一个归档里，修前 `excerpts=0 / deepScan=false`，修后 1 条摘录、`deepScan=true`。
+
+顺带还暴露了那条深层召回测试的三个问题：它的 fixture 把查询词**也写进了一条事实**，所以事实层就答完了、扫描从未触发；它断言的是短语出现在摘录里，而旧实现靠「记忆层无条件返回 5 条」凑出了候选——也就是说这条测试从来没有测过它名字里说的那件事。现在 fixture 给转录加了一句只属于原文的内容（`28 b5 2f fd` 帧偏移），并先断言**事实层与记忆层都答不出来**，再断言 `deepScan === true`——把扫描从"可选优化"变成这条用例的前提。另加一条反向用例：`量子引力波` 与某段原文恰好共享一个二元组（`引力`），扫描门限若退化成"任意一个 needle 出现"就会把它当成命中，所以现在两条断言（"扫到了"与"没乱扫"）双向钉住。
 
 **`open` 类事实的剪枝器从来没生效过。** `pruneStaleFacts` 用 `strengthOf < STALE_FLOOR` 判定，而 `strengthOf` 把 corroboration 和 use 加在 decay **之后**，于是下界是 `corr + use` 而不是 0：6 年前的 open、两个来源，强度 0.178，永远高于 0.13。整库 402 条 open 一条都剪不掉，而它们全都超过 45 天未关闭。修法是加一条独立的年龄门 `OPEN_MAX_AGE_DAYS = 60`（`open` 是待确认项，过期就是噪音），命中的行标 `reason: 'age'` 与强度门区分开。
 

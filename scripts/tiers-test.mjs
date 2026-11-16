@@ -78,6 +78,8 @@ const sessionId = 'session-tiertest-0001';
 const transcript = [
   '用户决定把归档会话提炼器重命名为工作记忆，并长期保留完整原文。',
   '随后确认以原文归档成功为前提，否则拒绝删除日志。',
+  '调试时把 zstd 帧偏移量记为 28 b5 2f fd，方便手写解码器。',
+  '顺便记一下引力透镜的成像公式。',
 ].join('\n');
 await writeMemory(storeRoot, {
   sessionId,
@@ -129,12 +131,27 @@ await check('recall returns the four tiers coarse→fine', async () => {
 });
 
 await check('recall drills into the transcript for a term only present there', async () => {
-  const out = await call('recall', { query: '以原文归档成功为前提' });
-  const joined = out.excerpts.map((e) => e.text).join('\n');
-  assert.ok(joined.includes('以原文归档成功为前提'), 'the deep tier must surface original wording');
-  return `${out.excerpts.length} excerpt(s) hit the transcript`;
+  // The query may not appear in any shallow tier, or the assertion would pass
+  // without the sweep ever running — which is exactly how it used to pass,
+  // riding the old memory tier's "always return five" bug.
+  const out = await call('recall', { query: 'zstd 帧偏移量' });
+  assert.strictEqual(out.facts.length, 0, 'the fact tier must not answer this one');
+  assert.strictEqual(out.memories.length, 0, 'the memory tier must not answer this one');
+  assert.strictEqual(out.deepScan, true, 'the answer must come from the archive sweep');
+  const joined = out.excerpts.map((e) => e.text).join(String.fromCharCode(10));
+  assert.ok(joined.includes('28 b5 2f fd'), 'the deep tier must surface original wording');
+  return `${out.excerpts.length} excerpt(s) via sweep`;
 });
 
+await check('sharing one common word is not a reason to sweep the archives', async () => {
+  // The sweep is a fallback, so it must hold the same bar as the shallow tiers.
+  // '量子引力波' shares exactly one bigram ('引力') with the transcript below;
+  // treating that as a hit turns every nonsense query into a confident excerpt.
+  const out = await call('recall', { query: '量子引力波' });
+  assert.strictEqual(out.deepScan, false, 'one shared bigram must not trigger the sweep');
+  assert.strictEqual(out.excerpts.length, 0, 'a near-miss must not produce an excerpt');
+  return 'no sweep';
+});
 await check('a query whose words appear nowhere returns no memory and no excerpt', async () => {
   // The old memory score was hits/tokens, a ratio with no absolute floor, so
   // every query returned five memories — 技能合并 matched at ratios of 0.009 and

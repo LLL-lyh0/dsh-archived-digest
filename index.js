@@ -55,6 +55,7 @@ import {
   tokensOf,
   coverage,
   FACT_KINDS,
+  MIN_RELEVANCE,
 } from './lib/facts.js';
 import {
   buildTopics,
@@ -750,6 +751,21 @@ function buildOps(ctx, storeRootRef) {
 
     const excerpts = [];
     let deepScan = false;
+    // How much of the query a transcript actually contains. The sweep is a
+    // fallback, so it must hold the same bar as the shallow tiers: "any token
+    // appears" is not a match — a nonsense query still shares one bigram with
+    // an unrelated transcript ("量子引力波" vs a window containing "引力"), and
+    // reporting that as a deep hit is worse than reporting nothing.
+    const shareFound = (text) => {
+      if (needles.size === 0) return 0;
+      // Needles are lower-cased by tokensOf, so the haystack must be too —
+      // otherwise an identifier like `WW.defineConfig` matches nothing and the
+      // sweep reports "not in the archives" for text that is right there.
+      const lower = String(text).toLowerCase();
+      let seen = 0;
+      for (const needle of needles) if (lower.includes(needle)) seen += 1;
+      return seen / needles.size;
+    };
     const excerptsFrom = async (ids) => {
       const found = [];
       for (const sessionId of ids) {
@@ -783,7 +799,12 @@ function buildOps(ctx, storeRootRef) {
     // archives under a character budget — and say in the reply that the answer
     // came from the sweep, because that hit is weaker evidence than a fact or a
     // summary that matched on its own.
-    if (excerpts.length === 0 && needles.size > 0 && Object.keys(contentIndex.entries ?? {}).length > 0) {
+    // Sweep only when nothing above matched at all. Gating on "no excerpt" is
+    // too eager: most facts name a session that was never archived, so the
+    // window list is empty even though the fact layer answered the question —
+    // and every such query paid for a 2M-character scan while `deepScan`
+    // stopped meaning "this answer came from the raw text".
+    if (facts.length === 0 && memories.length === 0 && excerpts.length === 0 && needles.size > 0 && Object.keys(contentIndex.entries ?? {}).length > 0) {
       let budget = DEEP_SCAN_CHAR_BUDGET;
       const swept = [];
       for (const [sessionId, entry] of Object.entries(contentIndex.entries)) {
@@ -791,17 +812,24 @@ function buildOps(ctx, storeRootRef) {
         const size = Number(entry.chars) || 0;
         if (size > budget) continue;
         budget -= size;
+        // The catch covers the read only. It used to wrap the scoring too, and
+        // that swallowed a real bug for weeks: the threshold below referenced an
+        // identifier index.js never imported, so every archive threw and was
+        // discarded as "not a match" while the sweep silently did nothing. An
+        // unreadable archive is an expected condition; a broken comparison is
+        // not, and it must be allowed to fail loudly.
+        let archived;
         try {
-          const archived = await readArchivedTranscript(root, sessionId);
-          // Only a transcript that actually contains the query earns a slot:
-          // otherwise the first three archives in the index consume the limit
-          // and the sweep can miss the one that matters.
-          if (!archived.ok) continue;
-          if (matchWindows(archived.transcript, needles, { window: 260, max: 1 }).length === 0) continue;
-          swept.push(sessionId);
+          archived = await readArchivedTranscript(root, sessionId);
         } catch {
-          /* a bad archive must not fail the whole recall */
+          continue;
         }
+        // Only a transcript that actually contains the query earns a slot:
+        // otherwise the first three archives in the index consume the limit
+        // and the sweep can miss the one that matters.
+        if (!archived.ok) continue;
+        if (shareFound(archived.transcript) < MIN_RELEVANCE) continue;
+        swept.push(sessionId);
       }
       deepScan = swept.length > 0;
       excerpts.push(...await excerptsFrom(swept));
