@@ -225,7 +225,8 @@ window.__ModuleLoader__.load({
         spaceSpinOn: '自转中',
         spaceSpinOff: '已暂停',
         spaceReset: '复位视角',
-        spaceDensity: '密度',
+        spaceDensity: '词条数',
+        spaceWords: '条',
         spaceDetail: '节点详情',
         organize: '一键整理',
         organizing: '整理中…',
@@ -294,7 +295,8 @@ window.__ModuleLoader__.load({
         spaceSpinOn: 'Spinning',
         spaceSpinOff: 'Paused',
         spaceReset: 'Reset view',
-        spaceDensity: 'Density',
+        spaceDensity: 'Words',
+        spaceWords: 'shown',
         spaceDetail: 'Node detail',
         organize: 'Tidy up',
         organizing: 'Tidying…',
@@ -460,7 +462,7 @@ window.__ModuleLoader__.load({
     });
 
     // ── styles ─────────────────────────────────────────────────────────────
-    const spaceCssConst = "\n    .ad-space { display: flex; flex-direction: column; gap: 8px; position: relative; }\n    .ad-space-canvas {\n      width: 100%; max-width: 620px; aspect-ratio: 1 / 1; margin: 0 auto; display: block; border-radius: 10px;\n      background: #0e1320; cursor: grab; touch-action: none;\n    }\n    .ad-space-canvas:active { cursor: grabbing; }\n    .ad-space-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }\n    .ad-space-tool {\n      font-size: 12px; padding: 3px 10px; border-radius: 999px; cursor: pointer;\n      border: 1px solid #2b3448; background: transparent; color: #8b93a7;\n    }\n    .ad-space-tool:hover { border-color: #3f4b66; color: #c8d2e6; }\n    .ad-space-tool-on { border-color: #4f7d6d; color: #7fd1b9; }\n    .ad-space-range { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #8b93a7; }\n    .ad-space-range input { width: 96px; accent-color: #7fd1b9; }\n    .ad-space-legend { display: flex; flex-wrap: wrap; gap: 8px; }\n    .ad-space-legend-item {\n      display: inline-flex; align-items: center; gap: 6px; font-size: 12px;\n      color: #8b93a7; padding: 2px 8px; border-radius: 999px;\n      border: 1px solid transparent; background: transparent; cursor: pointer;\n    }\n    .ad-space-legend-item:hover { border-color: #2b3448; color: #c8d2e6; }\n    .ad-space-legend-off { opacity: 0.38; text-decoration: line-through; }\n    .ad-space-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: 0 0 auto; }\n    .ad-space-detail {\n      border: 1px solid #232c3e; border-radius: 10px; padding: 10px 12px;\n      background: rgba(16,21,34,0.9); display: flex; flex-direction: column; gap: 6px;\n    }\n    .ad-space-detail-head { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #dfe6ff; }\n    .ad-space-detail-head strong { flex: 1 1 auto; font-weight: 600; }\n    .ad-space-detail-x {\n      border: none; background: transparent; color: #7c869a;\n      font-size: 16px; line-height: 1; cursor: pointer; padding: 0 2px;\n    }\n    .ad-space-detail-x:hover { color: #dfe6ff; }\n    .ad-space-detail-body { font-size: 12px; color: #9aa4ba; line-height: 1.55; }\n";
+    const spaceCssConst = "\n    .ad-space { display: flex; flex-direction: column; gap: 8px; position: relative; }\n    .ad-space-canvas {\n      width: 100%; max-width: 620px; aspect-ratio: 1 / 1; margin: 0 auto; display: block; border-radius: 10px;\n      background: #0e1320; cursor: grab; touch-action: none;\n    }\n    .ad-space-canvas:active { cursor: grabbing; }\n    .ad-space-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }\n    .ad-space-tool {\n      font-size: 12px; padding: 3px 10px; border-radius: 999px; cursor: pointer;\n      border: 1px solid #2b3448; background: transparent; color: #8b93a7;\n    }\n    .ad-space-tool:hover { border-color: #3f4b66; color: #c8d2e6; }\n    .ad-space-tool-on { border-color: #4f7d6d; color: #7fd1b9; }\n    .ad-space-range { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #8b93a7; }\n    .ad-space-range input { width: 96px; accent-color: #7fd1b9; }\n    .ad-space-count { font-size: 11px; color: #6f7a90; min-width: 34px; }\n    .ad-space-legend { display: flex; flex-wrap: wrap; gap: 8px; }\n    .ad-space-legend-item {\n      display: inline-flex; align-items: center; gap: 6px; font-size: 12px;\n      color: #8b93a7; padding: 2px 8px; border-radius: 999px;\n      border: 1px solid transparent; background: transparent; cursor: pointer;\n    }\n    .ad-space-legend-item:hover { border-color: #2b3448; color: #c8d2e6; }\n    .ad-space-legend-off { opacity: 0.38; text-decoration: line-through; }\n    .ad-space-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: 0 0 auto; }\n    .ad-space-detail {\n      border: 1px solid #232c3e; border-radius: 10px; padding: 10px 12px;\n      background: rgba(16,21,34,0.9); display: flex; flex-direction: column; gap: 6px;\n    }\n    .ad-space-detail-head { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #dfe6ff; }\n    .ad-space-detail-head strong { flex: 1 1 auto; font-weight: 600; }\n    .ad-space-detail-x {\n      border: none; background: transparent; color: #7c869a;\n      font-size: 16px; line-height: 1; cursor: pointer; padding: 0 2px;\n    }\n    .ad-space-detail-x:hover { color: #dfe6ff; }\n    .ad-space-detail-body { font-size: 12px; color: #9aa4ba; line-height: 1.55; }\n";
 
     const foldCssConst = `
 .ad-seg { display: flex; gap: 6px; margin: 4px 0 10px; }
@@ -775,11 +777,11 @@ window.__ModuleLoader__.load({
       const rafRef = React.useRef(0);
       const loopRef = React.useRef(0);
       const [hidden, setHidden] = React.useState({});
-      const [density, setDensity] = React.useState(100);
+      const [density, setDensity] = React.useState(120);
       const [selected, setSelected] = React.useState(null);
       const [spin, setSpin] = React.useState(false);
       const hiddenRef = React.useRef({});
-      const densityRef = React.useRef(100);
+      const densityRef = React.useRef(120);
       const selectedRef = React.useRef(null);
 
       hiddenRef.current = hidden;
@@ -820,11 +822,69 @@ window.__ModuleLoader__.load({
         ctx.font = `${weight} ${size.toFixed(1)}px system-ui, sans-serif`;
       };
 
-      /** Font size for a word at a given depth — shared by paint and hit-testing. */
-      const sizeAt = (word, depth) => {
-        const base = (word.size ?? 4) * 1.5;
-        const persp = SPACE_CAMERA / Math.max(60, depth);
-        return Math.max(9, Math.min(34, base * (0.55 + persp * 0.85)));
+      /**
+       * Where each word actually lands this frame.
+       *
+       * Painting every node at its projected coordinate is not a cloud, it is a
+       * pile: six hundred labels drawn over one another read as a smear, and no
+       * amount of zooming fixes it because the overlap is in the layout, not in
+       * the scale. So words are placed heaviest-first into a coarse occupancy
+       * grid, and anything that would sit on top of a word already down is left
+       * out of the frame. What survives is cached, so hit-testing and the pointer
+       * cursor agree with what is actually on screen.
+       */
+      const layoutRef = React.useRef({ placed: [], total: 0 });
+
+      const layoutWords = (ctx) => {
+        const st = stateRef.current;
+        const W = st.w;
+        const H = st.h;
+        let words = wordsRef.current;
+        for (const kind of Object.keys(hiddenRef.current)) {
+          if (hiddenRef.current[kind]) words = words.filter((word) => word.node.kind !== kind);
+        }
+        if (words.length === 0) {
+          layoutRef.current = { placed: [], total: 0 };
+          return layoutRef.current;
+        }
+        // The geometry lives in `layoutCloud` so tests can run it directly; this
+        // wrapper only supplies the canvas measurement, the per-word depth used
+        // for the haze, and keeps the hovered/selected word on screen even when
+        // the grid already claimed its slot.
+        const measureWith = (weight) => (text, size) => {
+          wordFont(ctx, size, weight);
+          return ctx.measureText(text).width;
+        };
+        const options = (weight, tries) => ({
+          width: W,
+          height: H,
+          tries,
+          measure: measureWith(weight),
+          clip: (text, maxWidth, size) => {
+            wordFont(ctx, size, weight);
+            return fitText(ctx, text, maxWidth);
+          },
+        });
+        const result = layoutCloud(
+          words.map((word) => ({ node: word, label: word.label, size: word.size })),
+          options('600', 4000),
+        );
+        const placed = result.placed.map((entry) => ({
+          ...entry,
+          p: { x: entry.x, y: entry.y, depth: project(entry.word.node, st, 0).depth },
+        }));
+        for (const id of [mouseRef.current.hover, selectedRef.current]) {
+          if (!id) continue;
+          if (placed.some((entry) => entry.word.node.id === id)) continue;
+          const word = words.find((w) => w.node.id === id);
+          if (!word) continue;
+          const single = layoutCloud([{ node: word, label: word.label, size: word.size }], options('700', 4000));
+          for (const entry of single.placed) {
+            placed.push({ ...entry, p: { x: entry.x, y: entry.y, depth: project(word.node, st, 0).depth } });
+          }
+        }
+        layoutRef.current = { placed, total: result.total };
+        return layoutRef.current;
       };
 
       const draw = () => {
@@ -844,11 +904,8 @@ window.__ModuleLoader__.load({
         ctx.fillStyle = bg;
         ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-        let words = wordsRef.current;
-        for (const kind of Object.keys(hiddenRef.current)) {
-          if (hiddenRef.current[kind]) words = words.filter((word) => word.node.kind !== kind);
-        }
-        if (words.length === 0) {
+        const { placed, total } = layoutWords(ctx);
+        if (total === 0) {
           ctx.fillStyle = '#7c869a';
           ctx.font = '13px system-ui, sans-serif';
           ctx.textAlign = 'center';
@@ -857,84 +914,90 @@ window.__ModuleLoader__.load({
           return;
         }
 
-        const now = st.t;
-        // Deterministic per-word bob, phase-shifted by index, so the cloud
-        // breathes without any per-frame randomness.
-        const projected = words.map((word, index) => ({
-          word,
-          ...project(word.node, st, Math.sin(now / 1400 + index * 1.7) * 6),
-        }));
-
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        const order = projected.slice().sort((a, b) => b.depth - a.depth);
         const selId = selectedRef.current;
         const hoverId = mouseRef.current.hover;
-        const nearest = projected.reduce((min, p) => (p.depth < min ? p.depth : min), Infinity);
-        const farthest = projected.reduce((max, p) => (p.depth > max ? p.depth : max), -Infinity);
+        let nearest = Infinity;
+        let farthest = -Infinity;
+        for (const entry of placed) {
+          if (entry.p.depth < nearest) nearest = entry.p.depth;
+          if (entry.p.depth > farthest) farthest = entry.p.depth;
+        }
         const span = Math.max(1, farthest - nearest);
+        // Far words first, so a near word always paints over a distant one.
+        const order = placed.slice().sort((a, b) => b.p.depth - a.p.depth);
 
-        for (const p of order) {
-          const id = p.word.node.id;
+        for (const entry of order) {
+          const id = entry.word.node.id;
           const isHover = hoverId === id;
           const isSel = selId === id;
-          const size = sizeAt(p.word, p.depth);
-          // Depth haze: near words are crisp and bright, far ones fade into the
-          // background. A hovered or selected word always wins the fade.
-          const near = 1 - Math.min(1, Math.max(0, (p.depth - nearest) / span));
-          const alpha = isHover || isSel ? 1 : 0.22 + 0.78 * near * near;
-          const text = fitText(ctx, p.word.label, 210);
+          const near = 1 - Math.min(1, Math.max(0, (entry.p.depth - nearest) / span));
+          const alpha = isHover || isSel ? 1 : 0.34 + 0.66 * near * near;
 
           if (isHover || isSel) {
             // Soft bloom behind the active word: stacked translucent passes.
             ctx.save();
-            ctx.globalAlpha = 0.16;
-            ctx.fillStyle = p.word.color;
-            wordFont(ctx, size * 1.06, '700');
-            ctx.fillText(text, p.x, p.y);
-            ctx.globalAlpha = 0.1;
-            wordFont(ctx, size * 1.16, '700');
-            ctx.fillText(text, p.x, p.y);
+            ctx.globalAlpha = 0.18;
+            ctx.fillStyle = entry.word.color;
+            wordFont(ctx, entry.size * 1.06, '700');
+            ctx.fillText(entry.text, entry.p.x, entry.p.y);
+            ctx.globalAlpha = 0.11;
+            wordFont(ctx, entry.size * 1.18, '700');
+            ctx.fillText(entry.text, entry.p.x, entry.p.y);
             ctx.restore();
           }
 
-          wordFont(ctx, size, isHover || isSel ? '700' : '600');
+          wordFont(ctx, entry.size, isHover || isSel ? '700' : '600');
           ctx.globalAlpha = alpha;
-          ctx.fillStyle = p.word.color;
-          ctx.fillText(text, p.x, p.y);
+          ctx.fillStyle = entry.word.color;
+          ctx.fillText(entry.text, entry.p.x, entry.p.y);
           ctx.globalAlpha = 1;
 
           if (isSel) {
             ctx.lineWidth = 1.4;
             ctx.strokeStyle = 'rgba(255,255,255,0.9)';
-            ctx.strokeText(text, p.x, p.y);
+            ctx.strokeText(entry.text, entry.p.x, entry.p.y);
           } else if (isHover) {
             ctx.lineWidth = 1;
             ctx.strokeStyle = 'rgba(255,255,255,0.55)';
-            ctx.strokeText(text, p.x, p.y);
+            ctx.strokeText(entry.text, entry.p.x, entry.p.y);
           }
+        }
+
+        // How much of the store this frame actually shows. Placement drops
+        // whatever will not fit, so without this the panel silently hides most
+        // of a large archive and looks like it lost the rest.
+        if (placed.length < total) {
+          ctx.font = '11px system-ui, sans-serif';
+          ctx.fillStyle = 'rgba(160,172,196,0.72)';
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'alphabetic';
+          ctx.fillText(`${placed.length} / ${total}`, 10, canvas.height - 9);
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
         }
 
         // Tooltip for the hovered word.
         if (hoverId) {
-          const hoverWord = words.find((w) => w.node.id === hoverId);
-          const p = projected.find((x) => x.word.node.id === hoverId);
-          if (hoverWord && p) {
-            const label = String(hoverWord.node.label ?? hoverWord.node.id);
+          const entry = placed.find((x) => x.word.node.id === hoverId);
+          if (entry) {
+            const label = String(entry.word.node.label ?? entry.word.node.id);
             ctx.font = '12px system-ui, sans-serif';
             const width = Math.min(280, ctx.measureText(label).width + 18);
             ctx.fillStyle = 'rgba(10,14,24,0.94)';
-            ctx.fillRect(p.x + 10, p.y - 24, width, 21);
+            ctx.fillRect(entry.p.x + 10, entry.p.y - 24, width, 21);
             ctx.strokeStyle = 'rgba(255,255,255,0.14)';
             ctx.lineWidth = 1;
-            ctx.strokeRect(p.x + 10.5, p.y - 23.5, width, 21);
+            ctx.strokeRect(entry.p.x + 10.5, entry.p.y - 23.5, width, 21);
             ctx.fillStyle = '#dfe6ff';
             ctx.textAlign = 'left';
-            ctx.fillText(label, p.x + 19, p.y - 9);
+            ctx.fillText(label, entry.p.x + 19, entry.p.y - 9);
             ctx.textAlign = 'center';
           }
         }
       };
+
 
       const requestDraw = React.useCallback(() => {
         cancelAnimationFrame(rafRef.current);
@@ -1061,17 +1124,45 @@ window.__ModuleLoader__.load({
 
       const buildWords = React.useCallback(() => {
         const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
-        const sorted = nodes.slice().sort((a, b) => (Number(b.size) || 0) - (Number(a.size) || 0));
-        const keep = Math.max(20, Math.round((sorted.length * densityRef.current) / 100));
-        wordsRef.current = sorted.slice(0, keep).map((node) => ({
-          node,
-          label: String(node.label ?? node.id),
-          size: Number(node.size) || 4,
-          color: GROUP_COLOR[node.kind] ?? '#9fb4ff',
-        }));
+        // Fold repeated labels before choosing how many to draw. The store holds
+        // six separate "接续交接" topics and six "工作目录" ones; drawing each
+        // occurrence spends six slots on one idea and pushes five other ideas off
+        // the canvas. One word per label, carrying the count, is what a reader
+        // expects from a word cloud — and it is what makes the density setting
+        // mean something, since the survivors are one per distinct idea.
+        const byLabel = new Map();
+        for (const node of nodes) {
+          const label = String(node.label ?? node.id);
+          const key = `${node.kind}|${label}`;
+          const seen = byLabel.get(key);
+          if (!seen) {
+            byLabel.set(key, {
+              node,
+              label,
+              size: Number(node.size) || 4,
+              color: GROUP_COLOR[node.kind] ?? '#9fb4ff',
+              count: 1,
+            });
+            continue;
+          }
+          seen.count += 1;
+          // Keep the heaviest occurrence so a frequent idea keeps its weight.
+          if ((Number(node.size) || 0) > seen.size) {
+            seen.size = Number(node.size) || 4;
+            seen.node = node;
+          }
+        }
+        const sorted = [...byLabel.values()].sort((a, b) => b.size - a.size);
+        // `density` is a word budget, not a percentage. A 620px box holds roughly
+        // a hundred 13-character words at 11px before the type has to shrink past
+        // reading; asking for "100% of 643" was a promise the canvas could never
+        // keep, which is why the cloud looked like a smear. The slider now picks
+        // how many ideas to show and the layout honours it.
+        const keep = Math.max(20, densityRef.current);
+        wordsRef.current = sorted.slice(0, keep);
         // Bounded intro: settle the camera then stop. Never a permanent frame loop.
         stateRef.current.introUntil = stateRef.current.t + 900;
-      }, [graph]);
+      }, [graph, density]);
 
       React.useEffect(() => {
         buildWords();
@@ -1133,15 +1224,15 @@ window.__ModuleLoader__.load({
         st.h = canvas.height;
         const mx = mouseRef.current.x;
         const my = mouseRef.current.y;
-        // Hit-test nearest-first so an overlapping near word wins over a far one.
-        const near = wordsRef.current
-          .map((word) => ({ word, p: project(word.node, st, 0) }))
-          .sort((a, b) => a.p.depth - b.p.depth);
+        // Only painted words are hit-testable: a handle dropped as a collision
+        // is not on screen, so hovering its slot must not claim it.
+        const near = layoutRef.current.placed.slice().sort((a, b) => a.p.depth - b.p.depth);
         let found = null;
-        for (const { word, p } of near) {
-          const size = sizeAt(word, p.depth);
-          const r = Math.max(size * 0.62, 12);
-          if (Math.hypot(p.x - mx, p.y - my) < r) { found = word.node.id; break; }
+        for (const entry of near) {
+          if (mx >= entry.x0 - 3 && mx <= entry.x1 + 3 && my >= entry.y0 - 3 && my <= entry.y1 + 3) {
+            found = entry.word.node.id;
+            break;
+          }
         }
         if (found !== mouseRef.current.hover) {
           mouseRef.current.hover = found;
@@ -1196,11 +1287,13 @@ window.__ModuleLoader__.load({
             h('input', {
               type: 'range',
               min: 20,
-              max: 100,
-              step: 10,
+              max: 300,
+              step: 20,
               value: density,
-              onChange: (event) => setDensity(Number(event.target.value) || 100),
+              onChange: (event) => setDensity(Number(event.target.value) || 120),
             }),
+            h('span', { className: 'ad-space-count' },
+              `${layoutRef.current.placed.length}/${wordsRef.current.length} ${t.spaceWords}`),
           ),
         ),
         h('canvas', {
@@ -2334,8 +2427,197 @@ window.__ModuleLoader__.load({
       );
     }
 
+    /**
+     * Word-cloud layout: place weighted labels into non-overlapping boxes.
+     *
+     * Exported on the module (see `return { ..., layoutCloud }` below) so tests
+     * can call the real geometry. It sits in `client.js` rather than `lib/`
+     * because the client half is loaded as one bundle with no module resolution —
+     * a relative import would not resolve — but the panel's canvas cannot be
+     * driven from a harness either (`mini-react` never assigns `ref`, so
+     * `canvasRef.current` is null and `draw()` returns immediately). Exposing the
+     * pure function is the only way to exercise the maths that actually runs.
+     */
+    const CLOUD_FILL = 0.62;
+    /** Below this the type stops being readable, so words are dropped instead. */
+    const CLOUD_MIN_FONT = 10;
+
+    /** Rough label width at a font size: CJK is square, Latin just over half. */
+    function cloudWidth(text, size, latinAdvance = 0.56) {
+      let width = 0;
+      for (const ch of String(text)) {
+        width += /[\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/.test(ch) ? size : size * latinAdvance;
+      }
+      return width;
+    }
+
+    /**
+     * Font size that lets `count` words of average length `avgChars` fill `fill`
+     * of the canvas. A word of C characters at F px occupies about
+     * `(C * 0.75 * F) * (1.1 * F)`; solving for F keeps the result legible at
+     * both ends, where a fixed multiplier gave 34px type for forty words and 7px
+     * for two hundred with nothing in between that actually fit.
+     */
+    function cloudFontFor(count, avgChars, width, height, fill = CLOUD_FILL) {
+      const chars = Math.max(4, avgChars);
+      return Math.sqrt((width * height * fill) / Math.max(1, count * chars * 0.825));
+    }
+
+    /**
+     * One placement pass at a fixed font band.
+     *
+     * Returns the words that fit, each with its box, plus the font band used.
+     * Kept separate from `layoutCloud` so the outer function can retry at a
+     * narrower band without recursing into itself.
+     */
+    function placeCloud(list, opts) {
+      const { width, height, measure, clip, padding, tries, minFont, maxFont } = opts;
+      const total = list.length;
+      const sizeLo = Math.min(...list.map((word) => Number(word.size) || 0));
+      const sizeHi = Math.max(...list.map((word) => Number(word.size) || 0));
+      const sizeSpan = sizeHi - sizeLo || 1;
+
+      // Heaviest first: titles earn their space and small facts fill in around.
+      const prepared = list
+        .slice()
+        .sort((a, b) => (Number(b.size) || 0) - (Number(a.size) || 0))
+        .map((word) => {
+          const weight = Math.max(0, Math.min(1, ((Number(word.size) || 0) - sizeLo) / sizeSpan));
+          const size = minFont + (maxFont - minFont) * weight;
+          const text = clip(String(word.label), width * 0.56, size);
+          return { word, text, size, boxWidth: measure(text, size) + padding * 2 };
+        });
+
+      const cell = Math.max(6, Math.min(16, Math.round(Math.min(width, height) / 60)));
+      const grid = new Map();
+      const placed = [];
+
+      const cellsOf = (x0, y0, x1, y1) => {
+        const keys = [];
+        const c0 = Math.floor(x0 / cell);
+        const c1 = Math.floor(x1 / cell);
+        const r0 = Math.floor(y0 / cell);
+        const r1 = Math.floor(y1 / cell);
+        for (let c = c0; c <= c1; c += 1) {
+          for (let r = r0; r <= r1; r += 1) keys.push(`${c},${r}`);
+        }
+        return keys;
+      };
+
+      const collides = (x0, y0, x1, y1) => {
+        for (const key of cellsOf(x0, y0, x1, y1)) {
+          const bucket = grid.get(key);
+          if (!bucket) continue;
+          for (const at of bucket) {
+            const other = placed[at];
+            if (x0 < other.x1 && x1 > other.x0 && y0 < other.y1 && y1 > other.y0) return true;
+          }
+        }
+        return false;
+      };
+
+      const tryPlace = (entry, px, py) => {
+        const boxHeight = entry.size * 1.12 + padding * 2;
+        const x0 = px - entry.boxWidth / 2;
+        const x1 = px + entry.boxWidth / 2;
+        const y0 = py - boxHeight / 2;
+        const y1 = py + boxHeight / 2;
+        // Fully inside: a clipped word is as unreadable as an overlapping one.
+        if (x0 < 0 || y0 < 0 || x1 > width || y1 > height) return false;
+        if (collides(x0, y0, x1, y1)) return false;
+        placed.push({ word: entry.word, text: entry.text, size: entry.size, x: px, y: py, x0, y0, x1, y1 });
+        const at = placed.length - 1;
+        for (const key of cellsOf(x0, y0, x1, y1)) {
+          const bucket = grid.get(key);
+          if (bucket) bucket.push(at);
+          else grid.set(key, [at]);
+        }
+        return true;
+      };
+
+      // r = step * sqrt(i), so this step reaches the far corner within `tries`.
+      const step = Math.max(1.5, Math.hypot(width, height) / Math.sqrt(2 * tries));
+      for (const entry of prepared) {
+        if (tryPlace(entry, width / 2, height / 2)) continue;
+        for (let i = 1; i <= tries; i += 1) {
+          const angle = i * 0.3;
+          const radius = step * Math.sqrt(i);
+          if (tryPlace(entry, width / 2 + Math.cos(angle) * radius, height / 2 + Math.sin(angle) * radius)) break;
+        }
+      }
+
+      const ink = placed.reduce((sum, p) => sum + (p.x1 - p.x0) * (p.y1 - p.y0), 0) / (width * height);
+      return { placed, total, minFont, maxFont, ink };
+    }
+
+    /**
+     * Lay `words` into a `width` x `height` canvas.
+     *
+     * Each word needs `{ label, size }`; `size` is any comparable weight, mapped
+     * linearly onto the font range. The heaviest word goes in the middle and every
+     * next word spirals outward until it finds a slot where it neither overlaps
+     * anything already placed nor gets clipped by the edge — anchoring to a
+     * projected 3D position instead collapses a cluster into a few dozen pixels,
+     * so nearly every word collides inside its own group and the rest of the
+     * canvas stays empty.
+     *
+     * When most of the requested words do not fit, the font band is narrowed and
+     * the pass repeats. Without that the cloud silently showed 45% of what was
+     * asked for, and the reader had no way to tell which ideas were missing.
+     */
+    function layoutCloud(words, options = {}) {
+      const width = Number(options.width) > 0 ? Number(options.width) : 620;
+      const height = Number(options.height) > 0 ? Number(options.height) : 620;
+      const measure = options.measure ?? ((text, size) => cloudWidth(text, size));
+      const clip = options.clip ?? ((text) => String(text));
+      const padding = Number.isFinite(options.padding) ? options.padding : 2;
+      const tries = Math.max(64, Number(options.tries) || 8000);
+
+      const list = Array.isArray(words) ? words.filter((word) => word && String(word.label ?? '') !== '') : [];
+      if (list.length === 0) return { placed: [], total: 0, minFont: 0, maxFont: 0, ink: 0, scale: 1 };
+
+      const total = list.length;
+      const avgChars = Math.max(
+        4,
+        list.reduce((sum, word) => sum + String(word.label).length, 0) / total,
+      );
+      const target = cloudFontFor(total, avgChars, width, height, options.fill);
+      const baseMax = Math.max(11, Math.min(options.maxFont ?? 30, target * 2));
+      const baseMin = Math.max(options.minFont ?? 9, Math.min(baseMax, target * 0.9));
+
+      const want = Number.isFinite(options.fitRatio) ? options.fitRatio : 0.9;
+      const maxPasses = Math.max(1, Number(options.passes) || 6);
+      const band = (scale) => ({
+        width,
+        height,
+        measure,
+        clip,
+        padding,
+        tries,
+        minFont: Math.max(CLOUD_MIN_FONT, baseMin * scale),
+        maxFont: Math.max(12, baseMax * scale),
+      });
+
+      let scale = 1;
+      let best = placeCloud(list, band(scale));
+      for (let pass = 1; pass < maxPasses; pass += 1) {
+        if (best.placed.length >= total * want) break;
+        // Shrink with how much still needs to fit; stop before type gets unreadable.
+        const next = Math.max(0.34, scale * Math.sqrt(Math.max(0.3, best.placed.length / total)) * 0.97);
+        if (next >= scale - 1e-6 || next < 0.34) break;
+        const attempt = placeCloud(list, band(next));
+        if (attempt.placed.length <= best.placed.length) break;
+        scale = next;
+        best = attempt;
+      }
+
+      return { ...best, scale };
+    }
+
     return {
       inject: ['slots'],
+      /** Pure layout, exposed so tests exercise the geometry the panel runs. */
+      layoutCloud,
       apply(ctx) {
         const disposers = [];
         disposers.push(ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({

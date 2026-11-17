@@ -92,6 +92,82 @@ check('sidebar label resolves to a string', typeof panelEntry?.definition?.label
 check('registers the center page under the same key', pageSlot?.definition?.key === 'dsh-archived-digest', pageSlot?.definition?.key);
 check('the page component is a function', typeof pageSlot?.Component === 'function', typeof pageSlot?.Component);
 
+
+// ── word cloud layout ───────────────────────────────────────────────────────
+// The canvas itself cannot be driven here: `mini-react` never assigns `ref`, so
+// `canvasRef.current` stays null and `draw()` returns on its first line. The
+// geometry is exported for exactly this reason — a cloud that renders six hundred
+// labels on top of each other is a visible bug that no assertion was catching.
+{
+  const { layoutCloud } = module;
+  check('the panel exports its word-cloud layout', typeof layoutCloud === 'function');
+
+  const words = (count, chars = 8) => Array.from({ length: count }, (_, i) => ({
+    label: `${'词'.repeat(chars - String(i).length)}${i}`,
+    size: 3 + (i % 10),
+  }));
+
+  // No two boxes may overlap: that is the difference between a cloud and a smear.
+  const cloud = layoutCloud(words(80), { width: 620, height: 620 });
+  let overlaps = 0;
+  for (let i = 0; i < cloud.placed.length; i += 1) {
+    for (let j = i + 1; j < cloud.placed.length; j += 1) {
+      const a = cloud.placed[i];
+      const b = cloud.placed[j];
+      if (a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0) overlaps += 1;
+    }
+  }
+  check('no two words overlap', overlaps === 0, `${overlaps} overlapping pair(s) of ${cloud.placed.length}`);
+
+  // A word clipped by the edge is as unreadable as an overlapping one.
+  const outside = cloud.placed.filter((p) => p.x0 < 0 || p.y0 < 0 || p.x1 > 620 || p.y1 > 620);
+  check('every word sits fully inside the canvas', outside.length === 0, `${outside.length} clipped`);
+
+  // Placement must actually use the space, or the cloud collapses into a corner.
+  check('the cloud fills most of the canvas', cloud.ink >= 0.45, `${(cloud.ink * 100).toFixed(0)}% ink`);
+
+  // Fonts must be readable and sorted by weight — a 6px cloud is not a word cloud.
+  const sizes = cloud.placed.map((p) => p.size);
+  const smallest = Math.min(...sizes);
+  check('no word is smaller than 8px', smallest >= 8, `smallest ${smallest.toFixed(1)}px`);
+  // Weight has to reach the type. A cloud where every word is the same size says
+  // nothing about which idea matters most, and that is the entire point.
+  const distinctSizes = new Set(sizes.map((v) => v.toFixed(1)));
+  check('font size tracks the weight', distinctSizes.size >= 3, `${distinctSizes.size} distinct sizes`);
+
+  // Fewer words must mean bigger type, not just the same cloud with gaps.
+  const few = layoutCloud(words(12), { width: 620, height: 620 });
+  const many = layoutCloud(words(160), { width: 620, height: 620 });
+  check('fewer words means larger type', few.minFont > many.minFont, `${few.minFont.toFixed(1)}px vs ${many.minFont.toFixed(1)}px`);
+
+  // A smaller canvas must not silently overflow.
+  const small = layoutCloud(words(60), { width: 380, height: 380 });
+  const smallOutside = small.placed.filter((p) => p.x0 < 0 || p.y0 < 0 || p.x1 > 380 || p.y1 > 380);
+  check('a smaller canvas still clips nothing', smallOutside.length === 0, `${small.placed.length} placed`);
+
+  // Most of what was asked for has to land. Showing 45% of the requested words
+  // without saying so is the same class of bug as drawing them on top of each
+  // other: the reader cannot tell which of their ideas are missing.
+  const asked = layoutCloud(words(100, 12), { width: 620, height: 620 });
+  const ratio = asked.placed.length / asked.total;
+  check('most requested words are actually placed', ratio >= 0.8, `${asked.placed.length}/${asked.total} placed`);
+
+  // Dropped words must never be shrunk below readable type to make them fit.
+  const tiny = Math.min(...asked.placed.map((p) => p.size));
+  check('placed words stay readable', tiny >= 10, `smallest ${tiny.toFixed(1)}px`);
+
+  // Long labels are shortened rather than allowed to run across the canvas. The
+  // real `clip` measures on the canvas; here a stub trims to a few characters so
+  // the assertion is about the layout honouring `clip`, not about font metrics.
+  const long = layoutCloud([{ label: '很长'.repeat(40), size: 9 }], {
+    width: 620,
+    height: 620,
+    clip: (text, maxWidth) => (text.length > 6 ? `${text.slice(0, 6)}…` : text),
+  });
+  const longText = long.placed[0]?.text ?? '';
+  check('an over-long label is clipped to fit', longText.endsWith('…'), `${longText.length} chars`);
+}
+
 // ── server responses ────────────────────────────────────────────────────────
 // Mirrors DEFAULT_SETTINGS: automatic digesting and live capture ship on, because
 // a memory plugin that only remembers on a button press is not a memory.
