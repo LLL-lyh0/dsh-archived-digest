@@ -227,6 +227,8 @@ window.__ModuleLoader__.load({
         spaceReset: '复位视角',
         spaceDensity: '词条数',
         spaceWords: '条',
+        spaceClear: '清晰',
+        spaceFaded: '淡化',
         spaceDetail: '节点详情',
         spaceFactsLayer: '事实层',
         viewMap: '三维地图',
@@ -311,6 +313,8 @@ window.__ModuleLoader__.load({
         spaceReset: 'Reset view',
         spaceDensity: 'Words',
         spaceWords: 'shown',
+        spaceClear: 'clear',
+        spaceFaded: 'faded',
         spaceDetail: 'Node detail',
         spaceFactsLayer: 'Facts',
         viewMap: '3D map',
@@ -831,6 +835,17 @@ window.__ModuleLoader__.load({
       const fit = Math.min((width * 0.86) / boxW, (height * 0.86) / boxH);
       return Math.max(0.2, Math.min(6, fit));
     }
+    /**
+     * Most labels the ghost layer will paint at once.
+     *
+     * On the live store 224 of 253 labels lose the overlap contest. Drawing all
+     * of them at any alpha covers 127% of the canvas — a fog that is worse than
+     * the disappearances it replaced. Measured ink by ghost count: 10 -> 9%,
+     * 20 -> 17%, 40 -> 29%, 60 -> 40%, 100 -> 61%. 40 reads as depth rather than
+     * noise, and the counter reports the rest so nothing is silently lost.
+     */
+    const GHOST_MAX = 40;
+
     const SPACE_CAMERA = 420;
 
     /**
@@ -871,26 +886,30 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Keep the boxes that do not overlap, heaviest first.
+     * Split the boxes into the ones that stay readable and the ones behind them.
      *
      * A 3D scene projected to 620px puts labels on top of each other — measured
      * on the live store, topics land a median 19px apart while their labels
      * average 187px wide, so overlap is guaranteed and no camera angle avoids
-     * it. Dropping the losers is what makes the rest readable; the caller is
-     * responsible for saying how many were dropped.
+     * it. The winners keep full type. The losers are **not thrown away**: they
+     * come back as `faded` so the caller can paint them as a ghost layer.
+     * Dropping them outright made labels pop in and out as the camera turned,
+     * because a small rotation is enough to swap which one wins; fading keeps
+     * both on screen and lets opacity carry the depth instead.
      */
     function suppressOverlaps(boxes, options = {}) {
       const cell = Math.max(6, options.cell ?? 24);
       const width = options.width ?? 620;
       const height = options.height ?? 620;
       const list = Array.isArray(boxes) ? boxes.filter((b) => b && Number.isFinite(b.x) && Number.isFinite(b.y)) : [];
-      if (list.length === 0) return { kept: [], total: 0 };
+      if (list.length === 0) return { kept: [], faded: [], total: 0 };
 
       const ordered = list
         .slice()
         .sort((a, b) => (b.weight ?? 0) - (a.weight ?? 0) || (a.depth ?? 0) - (b.depth ?? 0));
       const grid = new Map();
       const kept = [];
+      const faded = [];
       const cellsOf = (x0, y0, x1, y1) => {
         const keys = [];
         for (let c = Math.floor(x0 / cell); c <= Math.floor(x1 / cell); c += 1) {
@@ -906,7 +925,8 @@ window.__ModuleLoader__.load({
         const x1 = box.x + halfW;
         const y0 = box.y - halfH;
         const y1 = box.y + halfH;
-        // Off-canvas words are hidden anyway; keeping them would waste slots.
+        // Genuinely off-canvas words are not painted at all: they are outside
+        // the viewport, which is not the same thing as being behind something.
         if (x1 < 0 || y1 < 0 || x0 > width || y0 > height) continue;
         let hit = false;
         for (const key of cellsOf(x0, y0, x1, y1)) {
@@ -918,7 +938,10 @@ window.__ModuleLoader__.load({
           }
           if (hit) break;
         }
-        if (hit) continue;
+        if (hit) {
+          faded.push({ ...box, x0, y0, x1, y1 });
+          continue;
+        }
         kept.push({ ...box, x0, y0, x1, y1 });
         const at = kept.length - 1;
         for (const key of cellsOf(x0, y0, x1, y1)) {
@@ -927,7 +950,7 @@ window.__ModuleLoader__.load({
           else grid.set(key, [at]);
         }
       }
-      return { kept, total: list.length };
+      return { kept, faded, total: list.length };
     }
 
     /** Bucket size that makes a fact range readable: hours when it is one day. */
@@ -1035,7 +1058,7 @@ window.__ModuleLoader__.load({
       const [selected, setSelected] = React.useState(null);
       const hiddenRef = React.useRef({});
       const seedRef = React.useRef(null);
-      const [shown, setShown] = React.useState({ kept: 0, total: 0 });
+      const [shown, setShown] = React.useState({ kept: 0, faded: 0, total: 0 });
 
       hiddenRef.current = hidden;
       stateRef.current.spin = spin;
@@ -1128,8 +1151,8 @@ window.__ModuleLoader__.load({
         }
         const result = suppressOverlaps(boxes, { width: canvas.width, height: canvas.height });
         keptRef.current = result;
-        if (shown.kept !== result.kept.length || shown.total !== result.total) {
-          setShown({ kept: result.kept.length, total: result.total });
+        if (shown.kept !== result.kept.length || shown.faded !== result.faded.length) {
+          setShown({ kept: result.kept.length, faded: result.faded.length, total: result.total });
         }
 
         ctx.textAlign = 'center';
@@ -1142,14 +1165,48 @@ window.__ModuleLoader__.load({
           if (box.depth < nearest) nearest = box.depth;
           if (box.depth > farthest) farthest = box.depth;
         }
+        // The faded layer spans both groups, so its depth ramp uses both too.
+        for (const box of result.faded) {
+          if (box.depth < nearest) nearest = box.depth;
+          if (box.depth > farthest) farthest = box.depth;
+        }
         const span = Math.max(1, farthest - nearest);
+        const nearOf = (box) => 1 - Math.min(1, Math.max(0, (box.depth - nearest) / span));
+
+        // Ghost layer first, so every readable word paints on top of it. These
+        // are the labels that lost the overlap contest — they used to vanish, and
+        // because a small rotation is enough to swap the winner, labels blinked
+        // in and out while the camera turned. Keeping them at low opacity makes
+        // the swap a fade instead of a flicker, and the viewer can still see that
+        // something is back there.
+        //
+        // But they have to be capped. On the live store 224 of 253 labels lose the
+        // contest, and drawing all of them at any alpha covers 127% of the canvas
+        // — a fog bank that is *worse* than the disappearances. 40 ghosts is 29%
+        // ink, which reads as depth rather than noise; the rest is reported by the
+        // counter, so nothing is silently lost.
+        const ghost = result.faded
+          .slice()
+          .sort((a, b) => a.depth - b.depth)
+          .slice(0, GHOST_MAX);
+        const ghostOrder = ghost.slice().sort((a, b) => b.depth - a.depth);
+        for (const box of ghostOrder) {
+          const item = box.ref;
+          if (hoverId === item.node.id || selId === item.node.id) continue;
+          ctx.font = `600 ${box.size.toFixed(1)}px system-ui, sans-serif`;
+          ctx.globalAlpha = 0.08 + 0.14 * nearOf(box);
+          ctx.fillStyle = item.color;
+          ctx.fillText(box.text, box.x, box.y);
+        }
+        ctx.globalAlpha = 1;
+
         // Far first, so a near word paints over a distant one.
         const order = result.kept.slice().sort((a, b) => b.depth - a.depth);
         for (const box of order) {
           const item = box.ref;
           const isHover = hoverId === item.node.id;
           const isSel = selId === item.node.id;
-          const near = 1 - Math.min(1, Math.max(0, (box.depth - nearest) / span));
+          const near = nearOf(box);
           const alpha = isHover || isSel ? 1 : 0.3 + 0.7 * near * near;
           if (isHover || isSel) {
             ctx.save();
@@ -1171,12 +1228,37 @@ window.__ModuleLoader__.load({
           }
         }
 
-        if (result.kept.length < result.total) {
+        // A hovered or selected word that lives in the ghost layer gets promoted
+        // to full opacity. Without this, pointing at a dimmed label would do
+        // nothing visible, and selecting one would hide it — the ghost loop skips
+        // both ids so they cannot be drawn twice at low alpha.
+        for (const id of [hoverId, selId]) {
+          if (!id) continue;
+          const ghosted = result.faded.find((box) => box.ref.node.id === id);
+          if (!ghosted) continue;
+          ctx.font = `${id === selId ? '700' : '600'} ${ghosted.size.toFixed(1)}px system-ui, sans-serif`;
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = ghosted.ref.color;
+          ctx.fillText(ghosted.text, ghosted.x, ghosted.y);
+          if (id === selId) {
+            ctx.lineWidth = 1.4;
+            ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+            ctx.strokeText(ghosted.text, ghosted.x, ghosted.y);
+          }
+        }
+        ctx.globalAlpha = 1;
+
+        if (result.faded.length > 0) {
           ctx.font = '11px system-ui, sans-serif';
           ctx.fillStyle = 'rgba(160,172,196,0.75)';
           ctx.textAlign = 'left';
           ctx.textBaseline = 'alphabetic';
-          ctx.fillText(`显示 ${result.kept.length} / ${result.total}`, 10, canvas.height - 9);
+          const ghostShown = Math.min(result.faded.length, GHOST_MAX);
+          ctx.fillText(
+            `${result.kept.length} ${t.spaceClear} · ${ghostShown} ${t.spaceFaded}`,
+            10,
+            canvas.height - 9,
+          );
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
         }
@@ -1303,12 +1385,21 @@ window.__ModuleLoader__.load({
           ensureLoop();
           return;
         }
-        // Only painted words are hit-testable: a suppressed label is not on
-        // screen, so hovering its slot must not claim it.
+        // Every painted word is hit-testable now, including the dimmed ones:
+        // they are still on screen, and pointing at one promotes it to full
+        // opacity so the ghost layer stays inspectable. Clear words win any
+        // overlap, because they are the ones the eye is meant to follow.
         let found = null;
         for (const box of keptRef.current.kept) {
           if (mx >= box.x0 && mx <= box.x1 && my >= box.y0 && my <= box.y1) {
             if (!found || box.weight > found.weight) found = box;
+          }
+        }
+        if (!found) {
+          for (const box of keptRef.current.faded) {
+            if (mx >= box.x0 && mx <= box.x1 && my >= box.y0 && my <= box.y1) {
+              if (!found || box.weight > found.weight) found = box;
+            }
           }
         }
         const next = found ? found.ref.node.id : null;
@@ -1372,7 +1463,8 @@ window.__ModuleLoader__.load({
               ensureLoop();
             },
           }, t.spaceFactsLayer),
-          h('span', { className: 'ad-space-count' }, `${shown.kept} / ${shown.total} ${t.spaceWords}`),
+          h('span', { className: 'ad-space-count' },
+            `${shown.kept} ${t.spaceClear} · ${Math.min(shown.faded, GHOST_MAX)} ${t.spaceFaded} / ${shown.total} ${t.spaceWords}`),
         ),
         h('canvas', {
           ref: canvasRef,

@@ -181,9 +181,50 @@ check('the page component is a function', typeof pageSlot?.Component === 'functi
   check('the heaviest box survives', kept.some((box) => box.weight === 119), `heaviest weight ${Math.max(...kept.map((b) => b.weight))}`);
   check('suppression reports the total', total === 120, String(total));
 
-  // Off-canvas words must not consume slots.
+  // Off-canvas words must not consume slots, and must not be dimmed either:
+  // outside the viewport is not the same thing as behind something.
   const far = suppressOverlaps([{ x: -500, y: -500, width: 80, height: 16, weight: 1, depth: 400 }], { width: 620, height: 620 });
   check('off-canvas words are dropped', far.kept.length === 0, 'nothing kept');
+  check('off-canvas words are not dimmed', far.faded.length === 0, 'nothing faded');
+
+  // Crowded labels are dimmed rather than discarded. Dropping them made the map
+  // flicker: a fraction of a degree of rotation is enough to swap which box wins
+  // a slot, so a label that vanished would reappear a frame later. Now the loser
+  // stays on screen at low alpha and the swap reads as a gradient.
+  const crowded = suppressOverlaps(boxes, { width: 620, height: 620 });
+  check('a covered label is dimmed, not dropped',
+    crowded.kept.length + crowded.faded.length === crowded.total,
+    `${crowded.kept.length} kept + ${crowded.faded.length} faded = ${crowded.total}`);
+  check('the dimmed layer is populated when labels crowd', crowded.faded.length > 0, `${crowded.faded.length} faded`);
+  check('a dimmed label still has box geometry',
+    crowded.faded.every((box) => Number.isFinite(box.x0) && box.x1 > box.x0),
+    'boxes usable for hover');
+
+  // The ghost layer has to be capped, or it becomes a fog bank. On the live
+  // store 224 of 253 labels lose the contest; drawn at any alpha that is 127%
+  // ink, which is worse than the vanishings it replaced. The fixture below has
+  // to be that dense — 60 small boxes only reach 17%, so a cap of 999 would pass
+  // a threshold that the real store fails.
+  const ghostCap = /const GHOST_MAX = (\d+)/.exec(await readFile(join(here, '..', 'client.js'), 'utf8'));
+  check('the ghost layer is capped', ghostCap !== null, ghostCap?.[0] ?? 'no GHOST_MAX');
+  const capValue = ghostCap ? Number(ghostCap[1]) : 0;
+  const dense = Array.from({ length: 260 }, (_, i) => ({
+    x: 20 + (i % 20) * 30,
+    y: 20 + Math.floor(i / 20) * 22,
+    depth: 300 + i,
+    width: 118,
+    height: 15,
+    weight: i,
+  }));
+  const packed = suppressOverlaps(dense, { width: 620, height: 620 });
+  const ghostInk = (n) => packed.faded
+    .slice()
+    .sort((a, b) => a.depth - b.depth)
+    .slice(0, n)
+    .reduce((sum, b) => sum + b.width * b.height, 0) / (620 * 620);
+  check('the ghost cap keeps the canvas out of fog', ghostInk(capValue) <= 0.4,
+    `${(ghostInk(capValue) * 100).toFixed(0)}% ink at ${capValue} ghosts, ${(ghostInk(packed.faded.length) * 100).toFixed(0)}% uncapped (${packed.faded.length} losers)`);
+
 
   // Timeline granularity: the live store covers 23 days but 71% of its facts land
   // on one of them, so day columns would collapse the interesting part.
@@ -726,5 +767,10 @@ await flush();
 check('a server error is shown to the user', MiniReact.textOf(current.tree).includes('boom'), 'error rendered');
 
 const failed = results.filter((entry) => !entry.ok);
-console.log(`\n${failed.length === 0 ? 'all' : failed.length + ' of'} ${results.length} checks passed`);
+// "2 of 122 checks passed" reads as a pass if you only skim the tail of the
+// output — which is exactly where this line lands. Say it in words that cannot
+// be misread.
+console.log(failed.length === 0
+  ? `\nall ${results.length} checks passed`
+  : `\n${failed.length} of ${results.length} checks FAILED:\n${failed.map((entry) => `  - ${entry.name}`).join('\n')}`);
 process.exitCode = failed.length === 0 ? 0 : 1;
