@@ -270,16 +270,15 @@ await check('space builds the 3D graph with localized groups', async () => {
   return `${out.nodes.length} nodes, ${out.edges.length} edges`;
 });
 
-// A word cloud is only usable if the cloud actually fills the box. The projection
-// once divided by a fixed depth while the auto-fit multiplied by a fixed ratio, so
-// the two disagreed by ~28x and every node landed inside a 14x7 px speck. Nothing
-// threw — the panel simply looked empty. Pin the geometry, not the pixel values:
-// the scene must span a real share of the canvas from every viewing angle, and the
-// labels must be words rather than whole paragraphs.
-await check('the word cloud fills the canvas from every angle', async () => {
+// The 3D map needs a scene with genuine spread, not one tight ball, and labels
+// that are words rather than paragraphs. The *canvas* geometry (projection, fit
+// zoom, overlap suppression) is client arithmetic and is asserted in
+// `scripts/clienttest.mjs` against the exported functions themselves — mirroring
+// it here is how two earlier rounds validated geometry that wasn't running.
+await check('the space graph spreads into a real 3D scene', async () => {
   // Seed a real cloud: the base fixture is six nodes, which cannot tell a
-  // working projection from a broken one. Distinct subjects keep the topics
-  // apart so the scene has genuine spread rather than one tight ball.
+  // working layout from a collapsed one. Distinct subjects keep the topics
+  // apart so the scene has genuine spread.
   for (let i = 0; i < 24; i += 1) {
     await call('remember', {
       text: `主题${i} 的第 ${i} 条经验：把第 ${i} 类失败归到第 ${i} 组，并记录第 ${i} 次复现的条件。`,
@@ -291,83 +290,22 @@ await check('the word cloud fills the canvas from every angle', async () => {
   const nodes = out.nodes ?? [];
   assert.ok(nodes.length > 20, `the fixture graph needs a real cloud, got ${nodes.length} node(s)`);
 
-  // Mirror of the panel constants; keep these in step with client.js.
-  const CAMERA = 420;
-  const W = 620;
-  const H = 620;
-  // The panel fits the *projected* extent, worst case over a sweep of camera
-  // angles, because the extent depends on where the camera is. Mirror that here.
-  const extentAt = (yaw, pitch) => {
-    let x0 = Infinity; let x1 = -Infinity; let y0 = Infinity; let y1 = -Infinity;
-    for (const n of nodes) {
-      const X = n.x * Math.cos(yaw) - n.z * Math.sin(yaw);
-      const Z = n.x * Math.sin(yaw) + n.z * Math.cos(yaw);
-      const Y = n.y * Math.cos(pitch) - Z * Math.sin(pitch);
-      const Z2 = n.y * Math.sin(pitch) + Z * Math.cos(pitch);
-      const persp = CAMERA / Math.max(60, CAMERA + Z2);
-      const px = X * persp;
-      const py = Y * persp;
-      x0 = Math.min(x0, px); x1 = Math.max(x1, px);
-      y0 = Math.min(y0, py); y1 = Math.max(y1, py);
-    }
-    return { w: x1 - x0, h: y1 - y0 };
+  // Every axis must carry comparable extent. The earlier `sphereDir()` returned
+  // `y` without multiplying by the radius, which squashed the scene into a thin
+  // disc: everything still projected, so an absolute floor was not enough — the
+  // mutated scene still spanned 86 units on `y` against 177 on `x`. Judge each
+  // axis against the widest one instead. Measured: 155/177 = 0.88 healthy,
+  // 86/177 = 0.49 with the radius dropped on `y`.
+  const spread = (axis) => {
+    const values = nodes.map((n) => Number(n[axis]) || 0);
+    return Math.max(...values) - Math.min(...values);
   };
-  let boxW = 1;
-  let boxH = 1;
-  for (let step = 0; step < 12; step += 1) {
-    for (let p = -1.2; p <= 1.21; p += 0.3) {
-      const e = extentAt((step * Math.PI) / 6, p);
-      boxW = Math.max(boxW, e.w);
-      boxH = Math.max(boxH, e.h);
-    }
+  const widest = Math.max(...['x', 'y', 'z'].map(spread));
+  for (const axis of ['x', 'y', 'z']) {
+    const ratio = spread(axis) / widest;
+    assert.ok(ratio >= 0.6,
+      `the scene must not be flat on ${axis}: ${spread(axis).toFixed(0)} of ${widest.toFixed(0)} units (${ratio.toFixed(2)})`);
   }
-  const zoom = Math.max(0.35, Math.min(8, Math.min((W * 0.86) / boxW, (H * 0.86) / boxH)));
-
-  // The panel recentres each frame on its own projected bounding box, because
-  // perspective pushes the cloud off the origin; mirror that before measuring.
-  const place = (yaw, pitch) => {
-    const e = extentAt(yaw, pitch);
-    void e;
-    let x0 = Infinity; let x1 = -Infinity; let y0 = Infinity; let y1 = -Infinity;
-    const raw = [];
-    for (const n of nodes) {
-      const X = n.x * Math.cos(yaw) - n.z * Math.sin(yaw);
-      const Z = n.x * Math.sin(yaw) + n.z * Math.cos(yaw);
-      const Y = n.y * Math.cos(pitch) - Z * Math.sin(pitch);
-      const Z2 = n.y * Math.sin(pitch) + Z * Math.cos(pitch);
-      const persp = CAMERA / Math.max(60, CAMERA + Z2);
-      raw.push({ x: X * persp, y: Y * persp });
-      x0 = Math.min(x0, X * persp); x1 = Math.max(x1, X * persp);
-      y0 = Math.min(y0, Y * persp); y1 = Math.max(y1, Y * persp);
-    }
-    const cx = (x0 + x1) / 2;
-    const cy = (y0 + y1) / 2;
-    return raw.map((p) => ({
-      x: W / 2 + (p.x - cx) * zoom,
-      y: H / 2 - (p.y - cy) * zoom,
-    }));
-  };
-  let offCanvas = 0;
-  let defaultFill = 0;
-  for (let yaw = 0; yaw < Math.PI * 2; yaw += 0.25) {
-    for (let pitch = -1.4; pitch <= 1.4; pitch += 0.35) {
-      const pts = place(yaw, pitch);
-      for (const p of pts) {
-        if (p.x < 0 || p.x > W || p.y < 0 || p.y > H) offCanvas += 1;
-      }
-      // The default resting view is what the panel opens on; it must be full.
-      if (Math.abs(yaw - 0.6) < 0.13 && Math.abs(pitch + 0.35) < 0.18) {
-        const xs = pts.map((p) => p.x);
-        const ys = pts.map((p) => p.y);
-        defaultFill = Math.max(defaultFill, Math.min(
-          (Math.max(...xs) - Math.min(...xs)) / W,
-          (Math.max(...ys) - Math.min(...ys)) / H,
-        ));
-      }
-    }
-  }
-  assert.ok(defaultFill >= 0.5, `the default view must fill half the canvas, got ${(defaultFill * 100).toFixed(0)}%`);
-  assert.strictEqual(offCanvas, 0, `no node may leave the canvas while rotating, ${offCanvas} did`);
 
   // Labels are handles, not paragraphs; the full text lives in `body`.
   const long = nodes.filter((n) => String(n.label ?? '').length > 32);
@@ -381,8 +319,9 @@ await check('the word cloud fills the canvas from every angle', async () => {
   const factNodes = nodes.filter((n) => n.kind === 'refined' && n.kindOf !== 'memory');
   const factSizes = new Set(factNodes.map((n) => (Number(n.size) || 4).toFixed(1)));
   assert.ok(factSizes.size >= 2, `fact sizes must vary, got ${factSizes.size} distinct value(s)`);
-  return `${(defaultFill * 100).toFixed(0)}% default fill, ${nodes.length} nodes, ${factSizes.size} fact sizes`;
+  return `${nodes.length} nodes, x/y/z spread ${spread('x').toFixed(0)}/${spread('y').toFixed(0)}/${spread('z').toFixed(0)}, ${factSizes.size} fact sizes`;
 });
+
 await check('organize runs the one-click tidy pass', async () => {
   const out = await call('organize', { retentionDays: 0 });
   assert.strictEqual(out.ok, true);

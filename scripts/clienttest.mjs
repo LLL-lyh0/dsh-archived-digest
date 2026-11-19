@@ -93,80 +93,207 @@ check('registers the center page under the same key', pageSlot?.definition?.key 
 check('the page component is a function', typeof pageSlot?.Component === 'function', typeof pageSlot?.Component);
 
 
-// ── word cloud layout ───────────────────────────────────────────────────────
-// The canvas itself cannot be driven here: `mini-react` never assigns `ref`, so
-// `canvasRef.current` stays null and `draw()` returns on its first line. The
-// geometry is exported for exactly this reason — a cloud that renders six hundred
-// labels on top of each other is a visible bug that no assertion was catching.
+// ── the 3D map's type scale ─────────────────────────────────────────────────
+// The canvas cannot be driven here (`mini-react` never assigns `ref`, so
+// `canvasRef.current` is null and `draw()` returns on its first line). So the
+// one invariant that decides whether the map is readable — a label's font size
+// comes from the *same* perspective as its position — is pinned two ways: the
+// projection is measured directly, and the renderer's arithmetic is read from
+// source, because the bug that shipped was a stray `* st.fitZoom` in `draw()`.
 {
-  const { layoutCloud } = module;
-  check('the panel exports its word-cloud layout', typeof layoutCloud === 'function');
+  const { projectPoint } = module;
+  const camera = (over = {}) => ({ yaw: 0.6, pitch: -0.35, zoom: 1, distance: 420, width: 620, height: 620, ...over });
 
-  const words = (count, chars = 8) => Array.from({ length: count }, (_, i) => ({
-    label: `${'词'.repeat(chars - String(i).length)}${i}`,
-    size: 3 + (i % 10),
+  // Perspective must shrink distant points and their type by the same factor.
+  const near = projectPoint({ x: 0, y: 0, z: -100 }, camera());
+  const far = projectPoint({ x: 0, y: 0, z: 300 }, camera());
+  check('a nearer point projects larger', near.scale > far.scale, `${near.scale.toFixed(3)} > ${far.scale.toFixed(3)}`);
+
+  // `cam.zoom` is already folded into `scale`, so the fit-to-canvas zoom belongs
+  // there and nowhere else. Multiplying the font size by it again squared it:
+  // on the live store that showed 20/249 labels with 12 topics instead of
+  // 27/249 with 18, because oversized type loses the overlap suppression. This
+  // is the exact defect a rendered-canvas test would have caught, so it is
+  // asserted against the source that actually runs.
+  const source = await readFile(join(here, '..', 'client.js'), 'utf8');
+  const sizeLine = /const size = item\.size[^;]*/.exec(source)?.[0] ?? '';
+  check('type size is not scaled by the fit zoom twice',
+    sizeLine !== '' && !/fitZoom/.test(sizeLine), sizeLine || 'no map size assignment found');
+  const camLine = /zoom:\s*st\.zoom[^,]*,/.exec(source)?.[0] ?? '';
+  check('the fit zoom reaches the projection through cam.zoom',
+    /zoom:\s*st\.zoom\s*\*\s*st\.fitZoom/.test(source), camLine || 'no cam.zoom assignment found');
+  // The perspective distance has to be a real constant: it was referenced but
+  // never defined, which is a ReferenceError that only fires once a canvas
+  // exists — invisible to every headless test.
+  check('the camera distance is defined, not just referenced',
+    /const SPACE_CAMERA\s*=\s*\d+/.test(source), /const SPACE_CAMERA\s*=\s*\d+/.exec(source)?.[0] ?? 'no definition');
+  // Fitting on the scene radius puts nodes off-canvas: perspective divides by
+  // depth, so the projected extent depends on the camera pose. Measured on the
+  // live store, the radius fit left 2 of 816 nodes outside at yaw 2.2 / pitch
+  // -1.2. The fit must sweep poses and use the worst projected box.
+  check('the fit measures the projected box, not the radius',
+    !/room\s*\/\s*maxR/.test(source) && /boxW/.test(source) && /boxH/.test(source),
+    /room\s*\/\s*maxR/.test(source) ? 'fit still uses the scene radius' : 'projected box sweep');
+}
+
+
+// ── memory views: 3D map, timeline, topic wall ──────────────────────────────
+// The previous renderer could not be exercised at all (`mini-react` never assigns
+// `ref`, so `draw()` returned on its first line), which is how it shipped drawing
+// six hundred labels on top of each other. The geometry and the data shaping are
+// pure functions for exactly this reason.
+{
+  const { projectPoint, suppressOverlaps, timelineGranularity, bucketFacts, groupTopics } = module;
+
+  const camera = (over = {}) => ({ yaw: 0.6, pitch: -0.35, zoom: 1, distance: 420, width: 620, height: 620, ...over });
+  const point = { x: 120, y: 30, z: -80 };
+
+  // The defect being pinned: the old layout ignored the camera entirely, so
+  // dragging, spinning and wheel-zoom produced no visible change at all.
+  const atRest = projectPoint(point, camera());
+  const turned = projectPoint(point, camera({ yaw: 2.0 }));
+  const zoomed = projectPoint(point, camera({ zoom: 2 }));
+  check('the camera moves the scene', Math.hypot(atRest.x - turned.x, atRest.y - turned.y) > 1, 'yaw shifts the point');
+  check('zoom moves the scene', Math.hypot(atRest.x - zoomed.x, atRest.y - zoomed.y) > 1, 'zoom shifts the point');
+  check('the resting pose is reproducible', projectPoint(point, camera()).x === atRest.x, 'same camera, same pixel');
+
+  // Suppression has to actually suppress: a 3D projection puts labels on top of
+  // each other (topics land a median 19px apart, labels average 187px wide).
+  const boxes = Array.from({ length: 120 }, (_, i) => ({
+    x: 40 + (i % 12) * 45,
+    y: 40 + Math.floor(i / 12) * 30,
+    depth: 400,
+    width: 70,
+    height: 16,
+    weight: i,
   }));
-
-  // No two boxes may overlap: that is the difference between a cloud and a smear.
-  const cloud = layoutCloud(words(80), { width: 620, height: 620 });
+  const { kept, total } = suppressOverlaps(boxes, { width: 620, height: 620 });
   let overlaps = 0;
-  for (let i = 0; i < cloud.placed.length; i += 1) {
-    for (let j = i + 1; j < cloud.placed.length; j += 1) {
-      const a = cloud.placed[i];
-      const b = cloud.placed[j];
+  for (let i = 0; i < kept.length; i += 1) {
+    for (let j = i + 1; j < kept.length; j += 1) {
+      const a = kept[i];
+      const b = kept[j];
       if (a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0) overlaps += 1;
     }
   }
-  check('no two words overlap', overlaps === 0, `${overlaps} overlapping pair(s) of ${cloud.placed.length}`);
+  check('suppression leaves no overlaps', overlaps === 0, `${kept.length}/${total} kept`);
+  // Heaviest wins the contested slot, or the biggest idea disappears.
+  check('the heaviest box survives', kept.some((box) => box.weight === 119), `heaviest weight ${Math.max(...kept.map((b) => b.weight))}`);
+  check('suppression reports the total', total === 120, String(total));
 
-  // A word clipped by the edge is as unreadable as an overlapping one.
-  const outside = cloud.placed.filter((p) => p.x0 < 0 || p.y0 < 0 || p.x1 > 620 || p.y1 > 620);
-  check('every word sits fully inside the canvas', outside.length === 0, `${outside.length} clipped`);
+  // Off-canvas words must not consume slots.
+  const far = suppressOverlaps([{ x: -500, y: -500, width: 80, height: 16, weight: 1, depth: 400 }], { width: 620, height: 620 });
+  check('off-canvas words are dropped', far.kept.length === 0, 'nothing kept');
 
-  // Placement must actually use the space, or the cloud collapses into a corner.
-  check('the cloud fills most of the canvas', cloud.ink >= 0.45, `${(cloud.ink * 100).toFixed(0)}% ink`);
+  // Timeline granularity: the live store covers 23 days but 71% of its facts land
+  // on one of them, so day columns would collapse the interesting part.
+  const dayFacts = (n) => Array.from({ length: n }, (_, i) => ({
+    id: `f${i}`,
+    kind: i % 3 === 0 ? 'decision' : 'fact',
+    createdAt: new Date(Date.UTC(2026, 9, 27, i % 6, i % 60)).toISOString(),
+  }));
+  const wideFacts = Array.from({ length: 30 }, (_, i) => ({
+    id: `w${i}`,
+    kind: 'fact',
+    createdAt: new Date(Date.UTC(2026, 9, 27 + (i % 20))).toISOString(),
+  }));
+  check('a wide range buckets by day', timelineGranularity(wideFacts) === 'day', timelineGranularity(wideFacts));
+  check('a single day buckets by hour', timelineGranularity(dayFacts(20)) === 'hour', timelineGranularity(dayFacts(20)));
+  check('an empty range still answers', timelineGranularity([]) === 'day', 'fallback');
 
-  // Fonts must be readable and sorted by weight — a 6px cloud is not a word cloud.
-  const sizes = cloud.placed.map((p) => p.size);
-  const smallest = Math.min(...sizes);
-  check('no word is smaller than 8px', smallest >= 8, `smallest ${smallest.toFixed(1)}px`);
-  // Weight has to reach the type. A cloud where every word is the same size says
-  // nothing about which idea matters most, and that is the entire point.
-  const distinctSizes = new Set(sizes.map((v) => v.toFixed(1)));
-  check('font size tracks the weight', distinctSizes.size >= 3, `${distinctSizes.size} distinct sizes`);
+  // A fact with no kind must still count: dropping it would make the timeline
+  // under-report the archive while looking perfectly healthy.
+  const unkinded = [...wideFacts, { id: 'nokind', createdAt: new Date(Date.UTC(2026, 9, 28)).toISOString() }];
+  const dayBuckets = bucketFacts(unkinded, 'day');
+  check('day buckets are ordered oldest first', dayBuckets.every((b, i) => i === 0 || dayBuckets[i - 1].key <= b.key), `${dayBuckets.length} buckets`);
+  check('no fact is lost when bucketing', dayBuckets.reduce((sum, b) => sum + b.total, 0) === unkinded.length, `${unkinded.length} accounted`);
+  check('buckets count each kind', dayBuckets.some((b) => b.kinds.fact > 0), 'kind split present');
 
-  // Fewer words must mean bigger type, not just the same cloud with gaps.
-  const few = layoutCloud(words(12), { width: 620, height: 620 });
-  const many = layoutCloud(words(160), { width: 620, height: 620 });
-  check('fewer words means larger type', few.minFont > many.minFont, `${few.minFont.toFixed(1)}px vs ${many.minFont.toFixed(1)}px`);
-
-  // A smaller canvas must not silently overflow.
-  const small = layoutCloud(words(60), { width: 380, height: 380 });
-  const smallOutside = small.placed.filter((p) => p.x0 < 0 || p.y0 < 0 || p.x1 > 380 || p.y1 > 380);
-  check('a smaller canvas still clips nothing', smallOutside.length === 0, `${small.placed.length} placed`);
-
-  // Most of what was asked for has to land. Showing 45% of the requested words
-  // without saying so is the same class of bug as drawing them on top of each
-  // other: the reader cannot tell which of their ideas are missing.
-  const asked = layoutCloud(words(100, 12), { width: 620, height: 620 });
-  const ratio = asked.placed.length / asked.total;
-  check('most requested words are actually placed', ratio >= 0.8, `${asked.placed.length}/${asked.total} placed`);
-
-  // Dropped words must never be shrunk below readable type to make them fit.
-  const tiny = Math.min(...asked.placed.map((p) => p.size));
-  check('placed words stay readable', tiny >= 10, `smallest ${tiny.toFixed(1)}px`);
-
-  // Long labels are shortened rather than allowed to run across the canvas. The
-  // real `clip` measures on the canvas; here a stub trims to a few characters so
-  // the assertion is about the layout honouring `clip`, not about font metrics.
-  const long = layoutCloud([{ label: '很长'.repeat(40), size: 9 }], {
-    width: 620,
-    height: 620,
-    clip: (text, maxWidth) => (text.length > 6 ? `${text.slice(0, 6)}…` : text),
-  });
-  const longText = long.placed[0]?.text ?? '';
-  check('an over-long label is clipped to fit', longText.endsWith('…'), `${longText.length} chars`);
+  // Topic wall: the only view that covers the whole store without a size budget.
+  // Labels chosen so alphabetical order DISAGREES with count order: with
+  // Alpha/Beta the two orders coincide and the sort assertion would pass
+  // even if the ranking were dropped entirely.
+  const topics = [{ id: 't1', label: 'Zulu' }, { id: 't2', label: 'Alpha' }, { id: 't3', label: 'Empty' }];
+  const wallFacts = [
+    { id: 'a', topic: 'Zulu', kind: 'decision' },
+    { id: 'b', topic: 'Zulu', kind: 'fact' },
+    { id: 'c', topic: 'Alpha', kind: 'open' },
+  ];
+  const wall = groupTopics(topics, wallFacts);
+  check('every topic becomes a card', wall.length === 3, `${wall.length} cards`);
+  check('cards are ordered by fact count', wall[0].label === 'Zulu' && wall[1].label === 'Alpha', `${wall[0].label} first`);
+  check('a card counts its own facts', wall.find((row) => row.label === 'Zulu').count === 2, '2 facts');
+  check('a card splits by kind', wall.find((row) => row.label === 'Zulu').kinds.decision === 1, 'decision counted');
+  check('an empty topic is still shown', wall.some((row) => row.label === 'Empty' && row.count === 0), 'Empty has 0');
+  check('facts are not double counted', wall.reduce((sum, row) => sum + row.count, 0) === wallFacts.length, '3 total');
 }
+
+
+  // The 3D map cannot show everything, so what it *chooses* to show is the
+  // feature. Measured on the live store: with facts included, 565 fact nodes sit
+  // inside the topic clusters and win the suppression grid, leaving only 8-11 of
+  // 116 topics visible. Structure-only plus a label cap lifts that to 18.
+  {
+    const { projectPoint, suppressOverlaps } = module;
+    const mapNodes = [
+      { id: 't1', kind: 'topic', label: '主题一', x: 0, y: 0, z: 0, size: 10, factCount: 20 },
+      { id: 't2', kind: 'topic', label: '主题二', x: 100, y: 0, z: 0, size: 10, factCount: 20 },
+      { id: 'f1', kind: 'refined', label: '事实一', x: 0, y: 0, z: 0, size: 3 },
+      { id: 'f2', kind: 'refined', label: '事实二', x: 100, y: 0, z: 0, size: 3 },
+    ];
+    const cam = { yaw: 0.6, pitch: -0.35, zoom: 1, distance: 420, width: 620, height: 620 };
+    const boxesFor = (nodes) => nodes.map((node) => {
+      const p = projectPoint(node, cam);
+      return { x: p.x, y: p.y, depth: p.depth, width: 60, height: 16,
+        weight: node.kind === 'topic' ? 1e5 + node.factCount : node.size };
+    });
+    // A topic and a fact share the same projected spot; the topic must win,
+    // otherwise the map shows noise instead of structure.
+    const contested = suppressOverlaps(boxesFor(mapNodes), { width: 620, height: 620 });
+    const topicsKept = contested.kept.filter((box) => box.weight >= 1e5).length;
+    check('a topic outranks the fact packed on top of it', topicsKept === 2, `${topicsKept}/2 topics kept`);
+
+    // Facts are filtered out by default; counting them is what the layer toggle
+    // is for. This mirrors `if (!st.showFacts) scene = scene.filter(...)`.
+    const structureOnly = mapNodes.filter((node) => node.kind !== 'refined');
+    check('the structure layer is separate from the facts', structureOnly.length === 2, `${structureOnly.length} structure nodes`);
+
+    // The label cap is what buys the structure back: full topic names run to
+    // ~190px while neighbours sit a median 19px apart, so uncapped labels
+    // collide and the grid drops half the topics. Swept on the live store at the
+    // fitted zoom (1.628, 250 structure nodes), the visible topics go 13 (no
+    // cap) -> 16 (160px) -> 18 (125px) -> 21 (70px), while the median visible
+    // topic label drops from 8 to 7 to 4 characters. The cap itself is read from
+    // source rather than copied, so weakening it fails here instead of passing.
+    const longLabel = 'ModularWarShip3D 项目分析与全屏 UI 改造规划';
+    const mapSource = await readFile(join(here, '..', 'client.js'), 'utf8');
+    const capLine = /const MAP_LABEL_MAX = (\d+)/.exec(mapSource);
+    check('the map label cap is defined', capLine !== null, capLine?.[0] ?? 'no MAP_LABEL_MAX');
+    const cap = capLine ? Number(capLine[1]) : 0;
+    check('the map label cap stays inside the measured sweet spot',
+      cap >= 100 && cap <= 160, `${cap}px (swept 100..160)`);
+
+    const ctx = {
+      font: '',
+      measureText(text) {
+        const m = /([\d.]+)px/.exec(this.font);
+        const size = m ? Number(m[1]) : 10;
+        let w = 0;
+        for (const ch of String(text)) w += /[\u2E80-\u9FFF]/.test(ch) ? size : size * 0.56;
+        return { width: w };
+      },
+    };
+    const widthOf = (text, size) => { ctx.font = `600 ${size}px x`; return ctx.measureText(text).width; };
+    const clipToWidth = (text, size, maxWidth) => {
+      if (widthOf(text, size) <= maxWidth) return text;
+      let cut = text.length;
+      while (cut > 2 && widthOf(`${text.slice(0, cut)}…`, size) > maxWidth) cut -= 1;
+      return `${text.slice(0, cut)}…`;
+    };
+    const capped = clipToWidth(longLabel, 10, cap);
+    check('an over-wide map label is capped', widthOf(capped, 10) <= cap, `${widthOf(capped, 10).toFixed(0)}px <= ${cap}px`);
+    check('a short label is left alone', clipToWidth('C盘瘦身', 10, cap) === 'C盘瘦身', 'unchanged');
+  }
 
 // ── server responses ────────────────────────────────────────────────────────
 // Mirrors DEFAULT_SETTINGS: automatic digesting and live capture ship on, because

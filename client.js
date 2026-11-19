@@ -228,6 +228,20 @@ window.__ModuleLoader__.load({
         spaceDensity: '词条数',
         spaceWords: '条',
         spaceDetail: '节点详情',
+        spaceFactsLayer: '事实层',
+        viewMap: '三维地图',
+        viewTimeline: '时间轴',
+        viewWall: '主题卡片',
+        timelineTitle: '事实时间轴',
+        timelineDays: '天',
+        timelineHours: '小时',
+        timelineFacts: '条事实',
+        timelineAll: '全部',
+        timelineTip: '点击任一根柱子查看该时段的事实。',
+        timelineJump: '在记忆中心查看',
+        wallTitle: '主题卡片墙',
+        wallTopics: '个主题',
+        wallEmpty: '还没有主题；先提炼几个会话。',
         organize: '一键整理',
         organizing: '整理中…',
         organizeDone: '整理完成，退休',
@@ -298,6 +312,20 @@ window.__ModuleLoader__.load({
         spaceDensity: 'Words',
         spaceWords: 'shown',
         spaceDetail: 'Node detail',
+        spaceFactsLayer: 'Facts',
+        viewMap: '3D map',
+        viewTimeline: 'Timeline',
+        viewWall: 'Topics',
+        timelineTitle: 'Facts over time',
+        timelineDays: 'day(s)',
+        timelineHours: 'hour(s)',
+        timelineFacts: 'facts',
+        timelineAll: 'All',
+        timelineTip: 'Click a bar to see the facts in that bucket.',
+        timelineJump: 'Open in memory centre',
+        wallTitle: 'Topic wall',
+        wallTopics: 'topics',
+        wallEmpty: 'No topics yet — digest a few sessions first.',
         organize: 'Tidy up',
         organizing: 'Tidying…',
         organizeDone: 'Tidied, retired',
@@ -462,6 +490,7 @@ window.__ModuleLoader__.load({
     });
 
     // ── styles ─────────────────────────────────────────────────────────────
+    const viewCssConst = "\n    .ad-views { display: flex; flex-direction: column; gap: 10px; }\n    .ad-timeline { display: flex; flex-direction: column; gap: 10px; }\n    .ad-timeline-plot { display: flex; align-items: flex-end; gap: 3px; height: 190px; padding: 8px 4px 0; overflow-x: auto; }\n    .ad-timeline-bar { flex: 1 1 0; min-width: 16px; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 3px; border: none; background: transparent; cursor: pointer; padding: 0; }\n    .ad-timeline-fill { width: 100%; min-height: 2px; display: flex; flex-direction: column; justify-content: flex-end; border-radius: 3px 3px 0 0; overflow: hidden; opacity: 0.85; }\n    .ad-timeline-bar:hover .ad-timeline-fill { opacity: 1; }\n    .ad-timeline-bar-on .ad-timeline-fill { opacity: 1; outline: 1px solid rgba(255,255,255,0.55); }\n    .ad-timeline-seg { width: 100%; display: block; }\n    .ad-timeline-tick { font-size: 10px; color: #6f7a90; white-space: nowrap; }\n    .ad-timeline-n { font-size: 10px; color: #8b93a7; }\n    .ad-timeline-bar-on .ad-timeline-n { color: #dfe6ff; }\n    .ad-timeline-legend { display: flex; flex-wrap: wrap; gap: 10px; }\n    .ad-timeline-detail { border: 1px solid #232c3e; border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; max-height: 320px; overflow: auto; }\n    .ad-wall { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }\n    .ad-wall-card { border: 1px solid #232c3e; border-radius: 10px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; background: rgba(16,21,34,0.6); }\n    .ad-wall-card-on { border-color: #3f4b66; background: rgba(22,29,46,0.95); grid-column: 1 / -1; }\n    .ad-wall-head { display: flex; align-items: flex-start; gap: 8px; border: none; background: transparent; cursor: pointer; text-align: left; padding: 0; }\n    .ad-wall-n { flex: 0 0 auto; font-size: 12px; font-weight: 700; color: #7fd1b9; min-width: 22px; }\n    .ad-wall-title { flex: 1 1 auto; font-size: 12.5px; color: #dfe6ff; line-height: 1.4; }\n    .ad-wall-bar { display: flex; height: 4px; border-radius: 2px; overflow: hidden; opacity: 0.8; }\n    .ad-wall-seg { display: block; }\n    .ad-wall-facts { display: flex; flex-direction: column; gap: 5px; margin-top: 4px; max-height: 300px; overflow: auto; }\n    .ad-wall-fact { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-size: 12px; color: #b9c2d4; }\n    .ad-wall-fact-text { flex: 1 1 260px; }";
     const spaceCssConst = "\n    .ad-space { display: flex; flex-direction: column; gap: 8px; position: relative; }\n    .ad-space-canvas {\n      width: 100%; max-width: 620px; aspect-ratio: 1 / 1; margin: 0 auto; display: block; border-radius: 10px;\n      background: #0e1320; cursor: grab; touch-action: none;\n    }\n    .ad-space-canvas:active { cursor: grabbing; }\n    .ad-space-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }\n    .ad-space-tool {\n      font-size: 12px; padding: 3px 10px; border-radius: 999px; cursor: pointer;\n      border: 1px solid #2b3448; background: transparent; color: #8b93a7;\n    }\n    .ad-space-tool:hover { border-color: #3f4b66; color: #c8d2e6; }\n    .ad-space-tool-on { border-color: #4f7d6d; color: #7fd1b9; }\n    .ad-space-range { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #8b93a7; }\n    .ad-space-range input { width: 96px; accent-color: #7fd1b9; }\n    .ad-space-count { font-size: 11px; color: #6f7a90; min-width: 34px; }\n    .ad-space-legend { display: flex; flex-wrap: wrap; gap: 8px; }\n    .ad-space-legend-item {\n      display: inline-flex; align-items: center; gap: 6px; font-size: 12px;\n      color: #8b93a7; padding: 2px 8px; border-radius: 999px;\n      border: 1px solid transparent; background: transparent; cursor: pointer;\n    }\n    .ad-space-legend-item:hover { border-color: #2b3448; color: #c8d2e6; }\n    .ad-space-legend-off { opacity: 0.38; text-decoration: line-through; }\n    .ad-space-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: 0 0 auto; }\n    .ad-space-detail {\n      border: 1px solid #232c3e; border-radius: 10px; padding: 10px 12px;\n      background: rgba(16,21,34,0.9); display: flex; flex-direction: column; gap: 6px;\n    }\n    .ad-space-detail-head { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #dfe6ff; }\n    .ad-space-detail-head strong { flex: 1 1 auto; font-weight: 600; }\n    .ad-space-detail-x {\n      border: none; background: transparent; color: #7c869a;\n      font-size: 16px; line-height: 1; cursor: pointer; padding: 0 2px;\n    }\n    .ad-space-detail-x:hover { color: #dfe6ff; }\n    .ad-space-detail-body { font-size: 12px; color: #9aa4ba; line-height: 1.55; }\n";
 
     const foldCssConst = `
@@ -741,152 +770,298 @@ window.__ModuleLoader__.load({
     }
 
 
-    const GROUP_COLOR = {
+    // ── memory views: geometry and data shaping ──────────────────────────────
+    //
+    // These are pure functions, exported on the module so tests can call them.
+    // That is not decoration: the previous renderer could not be exercised at all
+    // — `mini-react` never assigns `ref`, so `canvasRef.current` stays null and
+    // `draw()` returned on its first line — which is how it shipped drawing six
+    // hundred labels on top of each other.
+
+    /**
+     * Perspective distance shared by the projection and the fit-to-canvas zoom.
+     *
+     * These have to be the *same* number. The previous renderer derived its zoom
+     * from the scene radius (getting `zoom = 6`) while dividing by a fixed `400`,
+     * so the effective scale was `2.4 x 6 / 400 = 0.036` and 613 nodes collapsed
+     * into `13.9 x 7.4` pixels. One constant keeps the two in the same units.
+     */
+    /**
+     * Zoom that fits every scene point inside the canvas from any camera pose.
+     *
+     * The extent has to be measured *projected*, not from the scene radius:
+     * perspective divides by depth, so how much of the canvas the cloud covers
+     * depends on where the camera is. Fitting on the radius left 2 of 816 nodes
+     * off-canvas at some angles (yaw 2.2, pitch -1.2). Sweeping the poses and
+     * taking the worst projected box fixes it for every angle — measured
+     * `worst = 0` off-canvas over 840 poses, at a slightly tighter zoom.
+     *
+     * Pure and exported so the test exercises this arithmetic rather than a copy.
+     */
+    function fitZoomFor(nodes, width, height) {
+      if (!Array.isArray(nodes) || nodes.length === 0 || !(width > 0) || !(height > 0)) return 1;
+      let boxW = 1;
+      let boxH = 1;
+      for (let step = 0; step < 12; step += 1) {
+        const yaw = (step * Math.PI) / 6;
+        const cosY = Math.cos(yaw);
+        const sinY = Math.sin(yaw);
+        for (let pitch = -1.2; pitch <= 1.21; pitch += 0.3) {
+          const cosP = Math.cos(pitch);
+          const sinP = Math.sin(pitch);
+          let x0 = Infinity; let x1 = -Infinity; let y0 = Infinity; let y1 = -Infinity;
+          for (const node of nodes) {
+            const X = (node.x ?? 0) * cosY - (node.z ?? 0) * sinY;
+            const Z = (node.x ?? 0) * sinY + (node.z ?? 0) * cosY;
+            const Y = (node.y ?? 0) * cosP - Z * sinP;
+            const Z2 = (node.y ?? 0) * sinP + Z * cosP;
+            const persp = SPACE_CAMERA / Math.max(60, SPACE_CAMERA + Z2);
+            const px = X * persp;
+            const py = Y * persp;
+            if (px < x0) x0 = px;
+            if (px > x1) x1 = px;
+            if (py < y0) y0 = py;
+            if (py > y1) y1 = py;
+          }
+          boxW = Math.max(boxW, x1 - x0);
+          boxH = Math.max(boxH, y1 - y0);
+        }
+      }
+      // 86% of the canvas leaves room for the label around its point.
+      const fit = Math.min((width * 0.86) / boxW, (height * 0.86) / boxH);
+      return Math.max(0.2, Math.min(6, fit));
+    }
+    const SPACE_CAMERA = 420;
+
+    /**
+     * Widest a label may be in the 3D map, in px.
+     *
+     * The map is a cluster overview, not a transcript. Suppression already
+     * guarantees no two labels overlap, so a cap does not fix overlap — it buys
+     * *more labels*: a wider box evicts more neighbours. Measured on the live
+     * store (250 structure nodes, fitted zoom 1.63 and again at 1.55 after more
+     * facts landed), the visible topics go 13 (no cap) -> 16 (160px) ->
+     * 18 (125px) -> 19 (120px) -> 21 (90px), while the median *visible* topic
+     * label drops from 8 to 7 to 6 to 5 characters. 120px is where the count
+     * still climbs without the text collapsing: 140px shows the same 7
+     * characters but two fewer topics, and by 70px the median label is 4
+     * characters, i.e. mostly ellipsis. The full name stays one click away in
+     * the detail card, and the topic wall lists every one in full.
+     */
+    const MAP_LABEL_MAX = 120;
+    /** Where a scene point lands on screen, for one camera pose. */
+    function projectPoint(point, cam) {
+      const cosY = Math.cos(cam.yaw);
+      const sinY = Math.sin(cam.yaw);
+      const cosP = Math.cos(cam.pitch);
+      const sinP = Math.sin(cam.pitch);
+      const X = point.x * cosY - point.z * sinY;
+      const Z = point.x * sinY + point.z * cosY;
+      const Y = point.y * cosP - Z * sinP;
+      const Z2 = point.y * sinP + Z * cosP;
+      // Never let a point cross the camera plane and flip sign.
+      const depth = Math.max(60, cam.distance + Z2);
+      const scale = (cam.distance / depth) * cam.zoom;
+      return {
+        x: cam.width / 2 + (X - (cam.centerX ?? 0)) * scale,
+        y: cam.height / 2 - (Y - (cam.centerY ?? 0)) * scale,
+        depth,
+        scale,
+      };
+    }
+
+    /**
+     * Keep the boxes that do not overlap, heaviest first.
+     *
+     * A 3D scene projected to 620px puts labels on top of each other — measured
+     * on the live store, topics land a median 19px apart while their labels
+     * average 187px wide, so overlap is guaranteed and no camera angle avoids
+     * it. Dropping the losers is what makes the rest readable; the caller is
+     * responsible for saying how many were dropped.
+     */
+    function suppressOverlaps(boxes, options = {}) {
+      const cell = Math.max(6, options.cell ?? 24);
+      const width = options.width ?? 620;
+      const height = options.height ?? 620;
+      const list = Array.isArray(boxes) ? boxes.filter((b) => b && Number.isFinite(b.x) && Number.isFinite(b.y)) : [];
+      if (list.length === 0) return { kept: [], total: 0 };
+
+      const ordered = list
+        .slice()
+        .sort((a, b) => (b.weight ?? 0) - (a.weight ?? 0) || (a.depth ?? 0) - (b.depth ?? 0));
+      const grid = new Map();
+      const kept = [];
+      const cellsOf = (x0, y0, x1, y1) => {
+        const keys = [];
+        for (let c = Math.floor(x0 / cell); c <= Math.floor(x1 / cell); c += 1) {
+          for (let r = Math.floor(y0 / cell); r <= Math.floor(y1 / cell); r += 1) keys.push(`${c},${r}`);
+        }
+        return keys;
+      };
+
+      for (const box of ordered) {
+        const halfW = (Number(box.width) || 0) / 2;
+        const halfH = (Number(box.height) || 0) / 2;
+        const x0 = box.x - halfW;
+        const x1 = box.x + halfW;
+        const y0 = box.y - halfH;
+        const y1 = box.y + halfH;
+        // Off-canvas words are hidden anyway; keeping them would waste slots.
+        if (x1 < 0 || y1 < 0 || x0 > width || y0 > height) continue;
+        let hit = false;
+        for (const key of cellsOf(x0, y0, x1, y1)) {
+          const bucket = grid.get(key);
+          if (!bucket) continue;
+          for (const at of bucket) {
+            const other = kept[at];
+            if (x0 < other.x1 && x1 > other.x0 && y0 < other.y1 && y1 > other.y0) { hit = true; break; }
+          }
+          if (hit) break;
+        }
+        if (hit) continue;
+        kept.push({ ...box, x0, y0, x1, y1 });
+        const at = kept.length - 1;
+        for (const key of cellsOf(x0, y0, x1, y1)) {
+          const bucket = grid.get(key);
+          if (bucket) bucket.push(at);
+          else grid.set(key, [at]);
+        }
+      }
+      return { kept, total: list.length };
+    }
+
+    /** Bucket size that makes a fact range readable: hours when it is one day. */
+    function timelineGranularity(facts) {
+      const stamps = (Array.isArray(facts) ? facts : [])
+        .map((fact) => Date.parse(fact?.createdAt ?? ''))
+        .filter(Number.isFinite);
+      if (stamps.length === 0) return 'day';
+      const span = Math.max(...stamps) - Math.min(...stamps);
+      // One day or less: day columns would be a single bar, so use hours.
+      return span <= 24 * 3600 * 1000 ? 'hour' : 'day';
+    }
+
+    /** Group facts into time buckets, counting each kind. Oldest bucket first. */
+    function bucketFacts(facts, granularity = 'day') {
+      const size = granularity === 'hour' ? 13 : 10; // 'YYYY-MM-DDTHH' vs 'YYYY-MM-DD'
+      const buckets = new Map();
+      for (const fact of Array.isArray(facts) ? facts : []) {
+        const stamp = Date.parse(fact?.createdAt ?? '');
+        if (!Number.isFinite(stamp)) continue;
+        const key = new Date(stamp).toISOString().slice(0, size);
+        const bucket = buckets.get(key) ?? { key, total: 0, kinds: {} };
+        bucket.total += 1;
+        const kind = fact.kind ?? 'fact';
+        bucket.kinds[kind] = (bucket.kinds[kind] ?? 0) + 1;
+        buckets.set(key, bucket);
+      }
+      return [...buckets.values()].sort((a, b) => a.key.localeCompare(b.key));
+    }
+
+    /**
+     * Topics as wall cards, biggest first.
+     *
+     * The card carries its own kind split so the wall answers "what is this
+     * about, and how much of it is decided vs still open" without a second
+     * click. Facts per topic come from the fact list rather than the topic body,
+     * because the body is a rendered markdown blob.
+     */
+    function groupTopics(topics, facts) {
+      const byTopic = new Map();
+      for (const fact of Array.isArray(facts) ? facts : []) {
+        const key = fact?.topic;
+        if (!key) continue;
+        const row = byTopic.get(key) ?? { count: 0, kinds: {} };
+        row.count += 1;
+        const kind = fact.kind ?? 'fact';
+        row.kinds[kind] = (row.kinds[kind] ?? 0) + 1;
+        byTopic.set(key, row);
+      }
+      return (Array.isArray(topics) ? topics : [])
+        .map((topic) => {
+          const row = byTopic.get(topic.label) ?? { count: 0, kinds: {} };
+          return {
+            id: topic.id,
+            label: topic.label ?? topic.id,
+            body: topic.body ?? '',
+            topic,
+            count: row.count,
+            kinds: row.kinds,
+          };
+        })
+        .sort((a, b) => b.count - a.count || String(a.label).localeCompare(String(b.label)));
+    }
+
+    const VIEW_COLOR = {
       category: '#f2a65b',
       topic: '#7fd1b9',
       refined: '#8fb0ff',
       doc: '#e08fb0',
     };
+    const KIND_COLOR = {
+      decision: '#7fb2d1',
+      fact: '#7fd1b9',
+      open: '#e0b070',
+      preference: '#b48fd0',
+      pitfall: '#e08fb0',
+      procedure: '#9fb4ff',
+    };
 
     /**
-     * Interactive 3D word cloud of the memory store.
+     * Interactive 3D map of the memory store.
      *
-     * Behaviour borrowed from Galaxy Brain's cortex mount: the scene never sits
-     * perfectly still (a slow auto-rotation, pausable), every camera change is
-     * eased rather than snapped, near words bloom while far ones recede into the
-     * haze, and the legend doubles as a visibility filter. Plain 2D canvas so the
-     * panel stays dependency-free — `project()` is the whole "3D".
+     * The scene comes from `buildSpaceGraph` and the camera is the only thing
+     * that moves: each frame projects the points, keeps the heaviest of whatever
+     * does not overlap, and paints. Nothing is re-laid-out while orbiting, which
+     * is what makes dragging and zooming cost 0.6ms instead of 400ms.
      */
-    /**
-     * Camera distance, in scene units. `project()` divides by the depth of a
-     * point measured from here, and `fitZoom()` inverts the same formula, so the
-     * two can never disagree about how large the scene should be.
-     */
-    const SPACE_CAMERA = 420;
-
-    function SpaceView({ graph, loading, onSelect }) {
+    function MemoryMapView({ graph, loading, onSelect }) {
       const canvasRef = React.useRef(null);
       const stateRef = React.useRef({
         yaw: 0.6, pitch: -0.35, zoom: 1,
         tYaw: 0.6, tPitch: -0.35, tZoom: 1,
         w: 0, h: 0, dragging: false, lastX: 0, lastY: 0, moved: false,
-        spin: false, introUntil: 0, t: 0, last: 0, centerX: 0, centerY: 0,
+        spin: false, t: 0, last: 0, fitZoom: 1, showFacts: false,
       });
       const mouseRef = React.useRef({ x: -1, y: -1, hover: null });
-      const wordsRef = React.useRef([]);
+      const sceneRef = React.useRef([]);
+      const keptRef = React.useRef({ kept: [], total: 0 });
+      const measureRef = React.useRef(new Map());
       const rafRef = React.useRef(0);
       const loopRef = React.useRef(0);
       const [hidden, setHidden] = React.useState({});
-      const [density, setDensity] = React.useState(120);
-      const [selected, setSelected] = React.useState(null);
       const [spin, setSpin] = React.useState(false);
+      const [showFacts, setShowFacts] = React.useState(false);
+      const [selected, setSelected] = React.useState(null);
       const hiddenRef = React.useRef({});
-      const densityRef = React.useRef(120);
-      const selectedRef = React.useRef(null);
+      const seedRef = React.useRef(null);
+      const [shown, setShown] = React.useState({ kept: 0, total: 0 });
 
       hiddenRef.current = hidden;
-      densityRef.current = density;
-      selectedRef.current = selected;
       stateRef.current.spin = spin;
+      stateRef.current.showFacts = showFacts;
 
-      const project = (node, st, drift) => {
-        const cosY = Math.cos(st.yaw);
-        const sinY = Math.sin(st.yaw);
-        const x1 = node.x * cosY - node.z * sinY;
-        const z1 = node.x * sinY + node.z * cosY;
-        const cosP = Math.cos(st.pitch);
-        const sinP = Math.sin(st.pitch);
-        const y1 = (node.y + drift) * cosP - z1 * sinP;
-        const z2 = (node.y + drift) * sinP + z1 * cosP;
-        // Keep a point from crossing the camera plane and flipping sign.
-        const depth = Math.max(60, SPACE_CAMERA + z2);
-        const persp = (SPACE_CAMERA / depth) * st.zoom;
-        // Perspective shifts the whole cloud off the origin, so recentre on the
-        // frame's own bounding box; without this one side always clips.
-        return {
-          x: st.w / 2 + (x1 - st.centerX) * persp,
-          y: st.h / 2 - (y1 - st.centerY) * persp,
-          depth,
-        };
+      /** Measure a label once per (text, size) pair, not once per frame. */
+      const widthOf = (ctx, text, size) => {
+        const key = `${text}|${size.toFixed(1)}`;
+        const cache = measureRef.current;
+        const hit = cache.get(key);
+        if (hit !== undefined) return hit;
+        ctx.font = `600 ${size.toFixed(1)}px system-ui, sans-serif`;
+        // The cache is keyed by exact size, so it cannot grow past one entry per
+        // (label, size) the layout actually uses.
+        const width = ctx.measureText(text).width;
+        cache.set(key, width);
+        return width;
       };
 
-      /** Clip a label so it never overflows the cloud's readable width. */
-      const fitText = (ctx, label, maxWidth) => {
-        if (ctx.measureText(label).width <= maxWidth) return label;
-        let cut = label.length;
-        while (cut > 2 && ctx.measureText(`${label.slice(0, cut)}…`).width > maxWidth) cut -= 1;
-        return `${label.slice(0, cut)}…`;
+      /** Shorten a label to `maxWidth`, keeping the longest prefix that fits. */
+      const clipToWidth = (ctx, text, size, maxWidth) => {
+        if (widthOf(ctx, text, size) <= maxWidth) return text;
+        let cut = text.length;
+        while (cut > 2 && widthOf(ctx, `${text.slice(0, cut)}…`, size) > maxWidth) cut -= 1;
+        return `${text.slice(0, cut)}…`;
       };
-
-      const wordFont = (ctx, size, weight) => {
-        ctx.font = `${weight} ${size.toFixed(1)}px system-ui, sans-serif`;
-      };
-
-      /**
-       * Where each word actually lands this frame.
-       *
-       * Painting every node at its projected coordinate is not a cloud, it is a
-       * pile: six hundred labels drawn over one another read as a smear, and no
-       * amount of zooming fixes it because the overlap is in the layout, not in
-       * the scale. So words are placed heaviest-first into a coarse occupancy
-       * grid, and anything that would sit on top of a word already down is left
-       * out of the frame. What survives is cached, so hit-testing and the pointer
-       * cursor agree with what is actually on screen.
-       */
-      const layoutRef = React.useRef({ placed: [], total: 0 });
-
-      const layoutWords = (ctx) => {
-        const st = stateRef.current;
-        const W = st.w;
-        const H = st.h;
-        let words = wordsRef.current;
-        for (const kind of Object.keys(hiddenRef.current)) {
-          if (hiddenRef.current[kind]) words = words.filter((word) => word.node.kind !== kind);
-        }
-        if (words.length === 0) {
-          layoutRef.current = { placed: [], total: 0 };
-          return layoutRef.current;
-        }
-        // The geometry lives in `layoutCloud` so tests can run it directly; this
-        // wrapper only supplies the canvas measurement, the per-word depth used
-        // for the haze, and keeps the hovered/selected word on screen even when
-        // the grid already claimed its slot.
-        const measureWith = (weight) => (text, size) => {
-          wordFont(ctx, size, weight);
-          return ctx.measureText(text).width;
-        };
-        const options = (weight, tries) => ({
-          width: W,
-          height: H,
-          tries,
-          measure: measureWith(weight),
-          clip: (text, maxWidth, size) => {
-            wordFont(ctx, size, weight);
-            return fitText(ctx, text, maxWidth);
-          },
-        });
-        const result = layoutCloud(
-          words.map((word) => ({ node: word, label: word.label, size: word.size })),
-          options('600', 4000),
-        );
-        const placed = result.placed.map((entry) => ({
-          ...entry,
-          p: { x: entry.x, y: entry.y, depth: project(entry.word.node, st, 0).depth },
-        }));
-        for (const id of [mouseRef.current.hover, selectedRef.current]) {
-          if (!id) continue;
-          if (placed.some((entry) => entry.word.node.id === id)) continue;
-          const word = words.find((w) => w.node.id === id);
-          if (!word) continue;
-          const single = layoutCloud([{ node: word, label: word.label, size: word.size }], options('700', 4000));
-          for (const entry of single.placed) {
-            placed.push({ ...entry, p: { x: entry.x, y: entry.y, depth: project(word.node, st, 0).depth } });
-          }
-        }
-        layoutRef.current = { placed, total: result.total };
-        return layoutRef.current;
-      };
-
       const draw = () => {
         const canvas = canvasRef.current;
         if (!canvas) return;
@@ -896,7 +1071,6 @@ window.__ModuleLoader__.load({
         st.w = canvas.width;
         st.h = canvas.height;
 
-        // A soft vertical wash instead of a flat fill, so far words sit in haze.
         const bg = ctx.createLinearGradient(0, 0, 0, canvas.height);
         bg.addColorStop(0, '#0f1524');
         bg.addColorStop(0.55, '#0d1220');
@@ -904,8 +1078,12 @@ window.__ModuleLoader__.load({
         ctx.fillStyle = bg;
         ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-        const { placed, total } = layoutWords(ctx);
-        if (total === 0) {
+        let scene = sceneRef.current;
+        if (!st.showFacts) scene = scene.filter((item) => item.node.kind !== 'refined');
+        if (hiddenRef.current && Object.keys(hiddenRef.current).some((k) => hiddenRef.current[k])) {
+          scene = scene.filter((item) => !hiddenRef.current[item.node.kind]);
+        }
+        if (scene.length === 0) {
           ctx.fillStyle = '#7c869a';
           ctx.font = '13px system-ui, sans-serif';
           ctx.textAlign = 'center';
@@ -914,124 +1092,129 @@ window.__ModuleLoader__.load({
           return;
         }
 
+        const cam = {
+          yaw: st.yaw,
+          pitch: st.pitch,
+          zoom: st.zoom * st.fitZoom,
+          distance: SPACE_CAMERA,
+          width: canvas.width,
+          height: canvas.height,
+        };
+        const boxes = [];
+        for (const item of scene) {
+          const p = projectPoint(item.node, cam);
+          // `cam.zoom` already carries `fitZoom`, and `projectPoint` folds it
+          // into `scale`. Multiplying by it again squared it: measured on the
+          // live store that showed 20/249 labels with 12 topics instead of
+          // 27/249 with 18, because bigger type loses the suppression grid.
+          const size = item.size * p.scale;
+          if (size < 6) continue;
+          // Cap before measuring: the cap is what decides how many topics fit.
+          const label = item.text.length > 4 && widthOf(ctx, item.text, size) > MAP_LABEL_MAX
+            ? clipToWidth(ctx, item.text, size, MAP_LABEL_MAX)
+            : item.text;
+          const width = widthOf(ctx, label, size);
+          boxes.push({
+            ref: item,
+            text: label,
+            x: p.x,
+            y: p.y,
+            depth: p.depth,
+            width: width + 3,
+            height: size * 1.18 + 2,
+            weight: item.weight,
+            size,
+          });
+        }
+        const result = suppressOverlaps(boxes, { width: canvas.width, height: canvas.height });
+        keptRef.current = result;
+        if (shown.kept !== result.kept.length || shown.total !== result.total) {
+          setShown({ kept: result.kept.length, total: result.total });
+        }
+
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        const selId = selectedRef.current;
+        const selId = selected;
         const hoverId = mouseRef.current.hover;
         let nearest = Infinity;
         let farthest = -Infinity;
-        for (const entry of placed) {
-          if (entry.p.depth < nearest) nearest = entry.p.depth;
-          if (entry.p.depth > farthest) farthest = entry.p.depth;
+        for (const box of result.kept) {
+          if (box.depth < nearest) nearest = box.depth;
+          if (box.depth > farthest) farthest = box.depth;
         }
         const span = Math.max(1, farthest - nearest);
-        // Far words first, so a near word always paints over a distant one.
-        const order = placed.slice().sort((a, b) => b.p.depth - a.p.depth);
-
-        for (const entry of order) {
-          const id = entry.word.node.id;
-          const isHover = hoverId === id;
-          const isSel = selId === id;
-          const near = 1 - Math.min(1, Math.max(0, (entry.p.depth - nearest) / span));
-          const alpha = isHover || isSel ? 1 : 0.34 + 0.66 * near * near;
-
+        // Far first, so a near word paints over a distant one.
+        const order = result.kept.slice().sort((a, b) => b.depth - a.depth);
+        for (const box of order) {
+          const item = box.ref;
+          const isHover = hoverId === item.node.id;
+          const isSel = selId === item.node.id;
+          const near = 1 - Math.min(1, Math.max(0, (box.depth - nearest) / span));
+          const alpha = isHover || isSel ? 1 : 0.3 + 0.7 * near * near;
           if (isHover || isSel) {
-            // Soft bloom behind the active word: stacked translucent passes.
             ctx.save();
-            ctx.globalAlpha = 0.18;
-            ctx.fillStyle = entry.word.color;
-            wordFont(ctx, entry.size * 1.06, '700');
-            ctx.fillText(entry.text, entry.p.x, entry.p.y);
-            ctx.globalAlpha = 0.11;
-            wordFont(ctx, entry.size * 1.18, '700');
-            ctx.fillText(entry.text, entry.p.x, entry.p.y);
+            ctx.globalAlpha = 0.2;
+            ctx.fillStyle = item.color;
+            ctx.font = `700 ${(box.size * 1.08).toFixed(1)}px system-ui, sans-serif`;
+            ctx.fillText(box.text, box.x, box.y);
             ctx.restore();
           }
-
-          wordFont(ctx, entry.size, isHover || isSel ? '700' : '600');
+          ctx.font = `${isHover || isSel ? '700' : '600'} ${box.size.toFixed(1)}px system-ui, sans-serif`;
           ctx.globalAlpha = alpha;
-          ctx.fillStyle = entry.word.color;
-          ctx.fillText(entry.text, entry.p.x, entry.p.y);
+          ctx.fillStyle = item.color;
+          ctx.fillText(box.text, box.x, box.y);
           ctx.globalAlpha = 1;
-
           if (isSel) {
             ctx.lineWidth = 1.4;
             ctx.strokeStyle = 'rgba(255,255,255,0.9)';
-            ctx.strokeText(entry.text, entry.p.x, entry.p.y);
-          } else if (isHover) {
-            ctx.lineWidth = 1;
-            ctx.strokeStyle = 'rgba(255,255,255,0.55)';
-            ctx.strokeText(entry.text, entry.p.x, entry.p.y);
+            ctx.strokeText(box.text, box.x, box.y);
           }
         }
 
-        // How much of the store this frame actually shows. Placement drops
-        // whatever will not fit, so without this the panel silently hides most
-        // of a large archive and looks like it lost the rest.
-        if (placed.length < total) {
+        if (result.kept.length < result.total) {
           ctx.font = '11px system-ui, sans-serif';
-          ctx.fillStyle = 'rgba(160,172,196,0.72)';
+          ctx.fillStyle = 'rgba(160,172,196,0.75)';
           ctx.textAlign = 'left';
           ctx.textBaseline = 'alphabetic';
-          ctx.fillText(`${placed.length} / ${total}`, 10, canvas.height - 9);
+          ctx.fillText(`显示 ${result.kept.length} / ${result.total}`, 10, canvas.height - 9);
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
         }
-
-        // Tooltip for the hovered word.
-        if (hoverId) {
-          const entry = placed.find((x) => x.word.node.id === hoverId);
-          if (entry) {
-            const label = String(entry.word.node.label ?? entry.word.node.id);
-            ctx.font = '12px system-ui, sans-serif';
-            const width = Math.min(280, ctx.measureText(label).width + 18);
-            ctx.fillStyle = 'rgba(10,14,24,0.94)';
-            ctx.fillRect(entry.p.x + 10, entry.p.y - 24, width, 21);
-            ctx.strokeStyle = 'rgba(255,255,255,0.14)';
-            ctx.lineWidth = 1;
-            ctx.strokeRect(entry.p.x + 10.5, entry.p.y - 23.5, width, 21);
-            ctx.fillStyle = '#dfe6ff';
-            ctx.textAlign = 'left';
-            ctx.fillText(label, entry.p.x + 19, entry.p.y - 9);
-            ctx.textAlign = 'center';
-          }
-        }
       };
 
+      /** Rebuild the drawable scene. Runs on data or canvas size change only. */
+      const buildScene = React.useCallback(() => {
+        const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
+        sceneRef.current = nodes
+          .filter((node) => String(node.label ?? '') !== '')
+          .map((node) => ({
+            node,
+            text: String(node.label ?? node.id),
+            // Topics and categories carry the structure, so they win the
+            // suppression contest against the facts packed around them.
+            size: node.kind === 'category' ? 15
+              : node.kind === 'topic' ? 10 + Math.min(4, (node.factCount ?? 0) * 0.12)
+                : node.kind === 'doc' ? 8
+                  : 7,
+            weight: node.kind === 'category' ? 1e6
+              : node.kind === 'topic' ? 1e5 + (node.factCount ?? 0)
+                : node.kind === 'doc' ? 1e3 : (node.size ?? 4),
+            color: VIEW_COLOR[node.kind] ?? '#9fb4ff',
+          }));
+        measureRef.current = new Map();
+      }, [graph]);
+
+      /** Fit once per scene/size change so the cloud does not jump while orbiting. */
+      const fitView = React.useCallback(() => {
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        const nodes = sceneRef.current.map((item) => item.node);
+        stateRef.current.fitZoom = fitZoomFor(nodes, canvas.width, canvas.height);
+      }, []);
 
       const requestDraw = React.useCallback(() => {
         cancelAnimationFrame(rafRef.current);
         rafRef.current = requestAnimationFrame(draw);
-      }, [loading]);
-
-      /** Ease the camera toward its target and repaint; self-cancels when idle. */
-      /**
-       * Ease the camera toward its target and repaint.
-       *
-       * The loop self-cancels the moment nothing is moving: a settled camera with
-       * no spin, no hover and the intro drift finished stops scheduling frames.
-       * That matters beyond battery — a panel that always requests another frame
-       * can never let an event loop drain (it hangs headless smoke tests).
-       */
-      /** Projected bounding-box centre for one camera orientation. */
-      const centerAt = React.useCallback((yaw, pitch) => {
-        let x0 = Infinity; let x1 = -Infinity; let y0 = Infinity; let y1 = -Infinity;
-        for (const word of wordsRef.current) {
-          const node = word.node;
-          const X = (node.x ?? 0) * Math.cos(yaw) - (node.z ?? 0) * Math.sin(yaw);
-          const Z = (node.x ?? 0) * Math.sin(yaw) + (node.z ?? 0) * Math.cos(yaw);
-          const Y = (node.y ?? 0) * Math.cos(pitch) - Z * Math.sin(pitch);
-          const Z2 = (node.y ?? 0) * Math.sin(pitch) + Z * Math.cos(pitch);
-          const persp = SPACE_CAMERA / Math.max(60, SPACE_CAMERA + Z2);
-          const px = X * persp;
-          const py = Y * persp;
-          if (px < x0) x0 = px;
-          if (px > x1) x1 = px;
-          if (py < y0) y0 = py;
-          if (py > y1) y1 = py;
-        }
-        if (!Number.isFinite(x0)) return { x: 0, y: 0 };
-        return { x: (x0 + x1) / 2, y: (y0 + y1) / 2 };
       }, []);
 
       const tick = React.useCallback((timestamp) => {
@@ -1039,30 +1222,27 @@ window.__ModuleLoader__.load({
         const dt = st.last ? Math.min(80, timestamp - st.last) : 16;
         st.last = timestamp;
         st.t += dt;
-
         if (st.spin && !st.dragging && mouseRef.current.hover === null) {
-          st.tYaw += dt * 0.00012;
+          st.tYaw += dt * 0.00015;
         }
         const ease = Math.min(1, dt / 90);
         st.yaw += (st.tYaw - st.yaw) * ease;
         st.pitch += (st.tPitch - st.pitch) * ease;
         st.zoom += (st.tZoom - st.zoom) * ease;
-        const centre = centerAt(st.yaw, st.pitch);
-        st.centerX += (centre.x - st.centerX) * ease;
-        st.centerY += (centre.y - st.centerY) * ease;
-
-        const settled = Math.abs(st.tYaw - st.yaw) < 0.0005
-          && Math.abs(st.tPitch - st.pitch) < 0.0005
-          && Math.abs(st.tZoom - st.zoom) < 0.0005;
-        const intro = st.t < st.introUntil;
-        const animating = !settled || st.spin || intro || mouseRef.current.hover !== null;
         draw();
-        if (animating) {
+        const moving = Math.abs(st.tYaw - st.yaw) > 0.0005
+          || Math.abs(st.tPitch - st.pitch) > 0.0005
+          || Math.abs(st.tZoom - st.zoom) > 0.0005;
+        // Hover deliberately does NOT keep the loop alive: it used to, and since
+        // every frame then re-laid out the cloud at ~400ms each, resting the
+        // mouse on a word froze the panel to 2.5fps. Hover repaints once instead.
+        if (moving || st.spin) {
           loopRef.current = requestAnimationFrame(tick);
         } else {
           loopRef.current = 0;
+          st.last = 0;
         }
-      }, [centerAt]);
+      }, []);
 
       const ensureLoop = React.useCallback(() => {
         if (loopRef.current) return;
@@ -1070,114 +1250,20 @@ window.__ModuleLoader__.load({
         loopRef.current = requestAnimationFrame(tick);
       }, [tick]);
 
-      /**
-       * Zoom that makes the cloud fill the canvas without ever spilling out of it.
-       *
-       * Fitting to the scene radius overestimates badly: the farthest node is not
-       * also the one nearest the camera, so a radius fit leaves the cloud at about
-       * 40% of the box. Measuring the projected extent instead needs the rotation
-       * too, because the extent depends on where the camera is — so sweep the
-       * orientations once at zoom 1 (the projection is linear in zoom) and take the
-       * worst case. That keeps every word on screen while filling the frame.
-       */
-
-      const fitZoom = React.useCallback(() => {
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-        const words = wordsRef.current;
-        if (words.length === 0) return;
-        let boxW = 1;
-        let boxH = 1;
-        for (let step = 0; step < 12; step += 1) {
-          const yaw = (step * Math.PI) / 6;
-          for (let p = -1.2; p <= 1.21; p += 0.3) {
-            let x0 = Infinity; let x1 = -Infinity; let y0 = Infinity; let y1 = -Infinity;
-            for (const word of words) {
-              const node = word.node;
-              const X = (node.x ?? 0) * Math.cos(yaw) - (node.z ?? 0) * Math.sin(yaw);
-              const Z = (node.x ?? 0) * Math.sin(yaw) + (node.z ?? 0) * Math.cos(yaw);
-              const Y = (node.y ?? 0) * Math.cos(p) - Z * Math.sin(p);
-              const Z2 = (node.y ?? 0) * Math.sin(p) + Z * Math.cos(p);
-              const persp = SPACE_CAMERA / Math.max(60, SPACE_CAMERA + Z2);
-              const px = X * persp;
-              const py = Y * persp;
-              if (px < x0) x0 = px;
-              if (px > x1) x1 = px;
-              if (py < y0) y0 = py;
-              if (py > y1) y1 = py;
-            }
-            if (x1 - x0 > boxW) boxW = x1 - x0;
-            if (y1 - y0 > boxH) boxH = y1 - y0;
-          }
-        }
-        const room = 0.86;
-        const st = stateRef.current;
-        st.tZoom = Math.max(0.35, Math.min(8, Math.min(
-          (canvas.width * room) / boxW,
-          (canvas.height * room) / boxH,
-        )));
-        // Recentre for the resting orientation so the first paint is balanced.
-        const home = centerAt(st.tYaw, st.tPitch);
-        st.centerX = home.x;
-        st.centerY = home.y;
-      }, []);
-
-      const buildWords = React.useCallback(() => {
-        const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
-        // Fold repeated labels before choosing how many to draw. The store holds
-        // six separate "接续交接" topics and six "工作目录" ones; drawing each
-        // occurrence spends six slots on one idea and pushes five other ideas off
-        // the canvas. One word per label, carrying the count, is what a reader
-        // expects from a word cloud — and it is what makes the density setting
-        // mean something, since the survivors are one per distinct idea.
-        const byLabel = new Map();
-        for (const node of nodes) {
-          const label = String(node.label ?? node.id);
-          const key = `${node.kind}|${label}`;
-          const seen = byLabel.get(key);
-          if (!seen) {
-            byLabel.set(key, {
-              node,
-              label,
-              size: Number(node.size) || 4,
-              color: GROUP_COLOR[node.kind] ?? '#9fb4ff',
-              count: 1,
-            });
-            continue;
-          }
-          seen.count += 1;
-          // Keep the heaviest occurrence so a frequent idea keeps its weight.
-          if ((Number(node.size) || 0) > seen.size) {
-            seen.size = Number(node.size) || 4;
-            seen.node = node;
-          }
-        }
-        const sorted = [...byLabel.values()].sort((a, b) => b.size - a.size);
-        // `density` is a word budget, not a percentage. A 620px box holds roughly
-        // a hundred 13-character words at 11px before the type has to shrink past
-        // reading; asking for "100% of 643" was a promise the canvas could never
-        // keep, which is why the cloud looked like a smear. The slider now picks
-        // how many ideas to show and the layout honours it.
-        const keep = Math.max(20, densityRef.current);
-        wordsRef.current = sorted.slice(0, keep);
-        // Bounded intro: settle the camera then stop. Never a permanent frame loop.
-        stateRef.current.introUntil = stateRef.current.t + 900;
-      }, [graph, density]);
-
       React.useEffect(() => {
-        buildWords();
-        fitZoom();
+        buildScene();
+        fitView();
         ensureLoop();
-      }, [graph, density, buildWords, fitZoom, ensureLoop]);
+      }, [buildScene, fitView, ensureLoop]);
 
       React.useEffect(() => {
         const canvas = canvasRef.current;
         if (!canvas) return undefined;
         const resize = () => {
           const rect = canvas.getBoundingClientRect();
-          canvas.width = Math.max(300, Math.floor(rect.width || 500));
-          canvas.height = Math.max(300, Math.floor(rect.height || 400));
-          fitZoom();
+          canvas.width = Math.max(280, Math.floor(rect.width || 500));
+          canvas.height = Math.max(280, Math.floor(rect.height || 500));
+          fitView();
           ensureLoop();
         };
         resize();
@@ -1188,7 +1274,7 @@ window.__ModuleLoader__.load({
           loopRef.current = 0;
           cancelAnimationFrame(rafRef.current);
         };
-      }, [fitZoom, ensureLoop]);
+      }, [fitView, ensureLoop]);
 
       const onPointerDown = (event) => {
         const st = stateRef.current;
@@ -1202,41 +1288,34 @@ window.__ModuleLoader__.load({
         const canvas = event.currentTarget;
         const st = stateRef.current;
         const rect = canvas.getBoundingClientRect();
-        mouseRef.current.x = event.clientX - rect.left;
-        mouseRef.current.y = event.clientY - rect.top;
+        const mx = event.clientX - rect.left;
+        const my = event.clientY - rect.top;
+        mouseRef.current.x = mx;
+        mouseRef.current.y = my;
         if (st.dragging) {
           const dx = event.clientX - st.lastX;
           const dy = event.clientY - st.lastY;
           if (Math.abs(dx) + Math.abs(dy) > 2) st.moved = true;
-          st.tYaw += dx * 0.01;
-          st.yaw = st.tYaw;
-          st.tPitch = Math.max(-1.4, Math.min(1.4, st.tPitch - dy * 0.01));
-          st.pitch = st.tPitch;
-          const centre = centerAt(st.yaw, st.pitch);
-          st.centerX = centre.x;
-          st.centerY = centre.y;
+          st.tYaw += dx * 0.008;
+          st.tPitch = Math.max(-1.4, Math.min(1.4, st.tPitch - dy * 0.008));
           st.lastX = event.clientX;
           st.lastY = event.clientY;
           ensureLoop();
           return;
         }
-        st.w = canvas.width;
-        st.h = canvas.height;
-        const mx = mouseRef.current.x;
-        const my = mouseRef.current.y;
-        // Only painted words are hit-testable: a handle dropped as a collision
-        // is not on screen, so hovering its slot must not claim it.
-        const near = layoutRef.current.placed.slice().sort((a, b) => a.p.depth - b.p.depth);
+        // Only painted words are hit-testable: a suppressed label is not on
+        // screen, so hovering its slot must not claim it.
         let found = null;
-        for (const entry of near) {
-          if (mx >= entry.x0 - 3 && mx <= entry.x1 + 3 && my >= entry.y0 - 3 && my <= entry.y1 + 3) {
-            found = entry.word.node.id;
-            break;
+        for (const box of keptRef.current.kept) {
+          if (mx >= box.x0 && mx <= box.x1 && my >= box.y0 && my <= box.y1) {
+            if (!found || box.weight > found.weight) found = box;
           }
         }
-        if (found !== mouseRef.current.hover) {
-          mouseRef.current.hover = found;
-          ensureLoop();
+        const next = found ? found.ref.node.id : null;
+        if (next !== mouseRef.current.hover) {
+          mouseRef.current.hover = next;
+          // One repaint for the highlight — the loop stays idle.
+          requestDraw();
         }
       };
       const onPointerUp = (event) => {
@@ -1245,56 +1324,55 @@ window.__ModuleLoader__.load({
         st.dragging = false;
         try { event.currentTarget.releasePointerCapture(event.pointerId); } catch { /* ignore */ }
         if (wasDrag) return;
-        const found = mouseRef.current.hover;
-        if (found) {
-          const word = wordsRef.current.find((w) => w.node.id === found);
-          if (word) {
-            setSelected((prev) => (prev === found ? null : found));
-            if (onSelect) onSelect(word.node);
+        const id = mouseRef.current.hover;
+        if (id) {
+          const item = sceneRef.current.find((entry) => entry.node.id === id);
+          if (item) {
+            setSelected((prev) => (prev === id ? null : id));
+            if (onSelect) onSelect(item.node);
           }
         } else {
           setSelected(null);
         }
-        ensureLoop();
+        requestDraw();
       };
       const onWheel = (event) => {
         event.preventDefault();
         const st = stateRef.current;
-        st.tZoom = Math.max(0.2, Math.min(6, st.tZoom * (event.deltaY < 0 ? 1.12 : 0.89)));
+        st.tZoom = Math.max(0.3, Math.min(5, st.tZoom * (event.deltaY < 0 ? 1.12 : 0.89)));
         ensureLoop();
       };
       const resetView = () => {
         const st = stateRef.current;
         st.tYaw = 0.6;
         st.tPitch = -0.35;
+        st.tZoom = 1;
         setSelected(null);
-        fitZoom();
+        fitView();
         ensureLoop();
       };
 
       const groups = Array.isArray(graph?.groups) ? graph.groups : [];
       const anyHidden = Object.values(hidden).some(Boolean);
+      const selectedItem = selected ? sceneRef.current.find((entry) => entry.node.id === selected) : null;
       return h('div', { className: 'ad-space' },
         h('div', { className: 'ad-space-tools' },
           h('button', {
             type: 'button',
             className: `ad-space-tool${spin ? ' ad-space-tool-on' : ''}`,
-            onClick: () => setSpin((prev) => !prev),
+            onClick: () => { setSpin((prev) => !prev); ensureLoop(); },
           }, spin ? t.spaceSpinOn : t.spaceSpinOff),
           h('button', { type: 'button', className: 'ad-space-tool', onClick: resetView }, t.spaceReset),
-          h('label', { className: 'ad-space-range' },
-            h('span', null, t.spaceDensity),
-            h('input', {
-              type: 'range',
-              min: 20,
-              max: 300,
-              step: 20,
-              value: density,
-              onChange: (event) => setDensity(Number(event.target.value) || 120),
-            }),
-            h('span', { className: 'ad-space-count' },
-              `${layoutRef.current.placed.length}/${wordsRef.current.length} ${t.spaceWords}`),
-          ),
+          h('button', {
+            type: 'button',
+            className: `ad-space-tool${showFacts ? ' ad-space-tool-on' : ''}`,
+            onClick: () => {
+              setShowFacts((prev) => !prev);
+              measureRef.current = new Map();
+              ensureLoop();
+            },
+          }, t.spaceFactsLayer),
+          h('span', { className: 'ad-space-count' }, `${shown.kept} / ${shown.total} ${t.spaceWords}`),
         ),
         h('canvas', {
           ref: canvasRef,
@@ -1302,7 +1380,12 @@ window.__ModuleLoader__.load({
           onPointerDown,
           onPointerMove,
           onPointerUp,
-          onPointerLeave: () => { mouseRef.current.hover = null; ensureLoop(); },
+          onPointerLeave: () => {
+            if (mouseRef.current.hover !== null) {
+              mouseRef.current.hover = null;
+              requestDraw();
+            }
+          },
           onWheel,
         }),
         groups.length > 0
@@ -1310,29 +1393,204 @@ window.__ModuleLoader__.load({
             type: 'button',
             key: group.kind,
             className: `ad-space-legend-item${hidden[group.kind] ? ' ad-space-legend-off' : ''}`,
-            onClick: () => setHidden((prev) => ({ ...prev, [group.kind]: !prev[group.kind] })),
+            onClick: () => { setHidden((prev) => ({ ...prev, [group.kind]: !prev[group.kind] })); ensureLoop(); },
           },
-            h('i', { className: 'ad-space-dot', style: { background: GROUP_COLOR[group.kind] } }),
+            h('i', { className: 'ad-space-dot', style: { background: VIEW_COLOR[group.kind] } }),
             `${group.label} (${group.count})`,
           )))
           : null,
-        selected
-          ? (() => {
-            const word = wordsRef.current.find((w) => w.node.id === selected);
-            if (!word) return null;
-            const node = word.node;
-            return h('div', { className: 'ad-space-detail' },
-              h('div', { className: 'ad-space-detail-head' },
-                h('i', { className: 'ad-space-dot', style: { background: word.color } }),
-                h('strong', null, String(node.label ?? node.id)),
-                h('button', { type: 'button', className: 'ad-space-detail-x', onClick: () => setSelected(null) }, '×'),
-              ),
-              h('div', { className: 'ad-hint' }, `${node.kind ?? ''}${node.topic ? ` · ${node.topic}` : ''}${node.count ? ` · ${node.count}` : ''}`),
-              node.body ? h('div', { className: 'ad-space-detail-body' }, String(node.body)) : null,
-            );
-          })()
+        selectedItem
+          ? h('div', { className: 'ad-space-detail' },
+            h('div', { className: 'ad-space-detail-head' },
+              h('i', { className: 'ad-space-dot', style: { background: selectedItem.color } }),
+              h('strong', null, selectedItem.node.body ?? selectedItem.text),
+              h('button', { type: 'button', className: 'ad-space-detail-x', onClick: () => { setSelected(null); requestDraw(); } }, '×'),
+            ),
+            h('div', { className: 'ad-hint' },
+              `${selectedItem.node.kind ?? ''}`
+              + `${selectedItem.node.topic ? ` · ${selectedItem.node.topic}` : ''}`
+              + `${selectedItem.node.factCount != null ? ` · ${selectedItem.node.factCount} 条` : ''}`),
+          )
           : null,
         h('div', { className: 'ad-hint' }, anyHidden ? t.spaceFiltered : t.spaceTip),
+      );
+    }
+
+    /**
+     * Facts over time, stacked by kind.
+     *
+     * Only 15% of the store fits on the 3D canvas at a readable size, so the
+     * timeline is what actually shows the whole archive: it needs one bar per
+     * time bucket, not one label per fact. Bucket size picks itself — hours when
+     * the range is a single day, days otherwise — because the live store covers
+     * 23 days but 71% of its facts land on one of them.
+     */
+    function TimelineView({ facts, onPick }) {
+      const granularity = React.useMemo(() => timelineGranularity(facts), [facts]);
+      const buckets = React.useMemo(() => bucketFacts(facts, granularity), [facts, granularity]);
+      const [active, setActive] = React.useState(null);
+      const [kindFilter, setKindFilter] = React.useState('');
+
+      const kinds = React.useMemo(() => {
+        const seen = new Set();
+        for (const bucket of buckets) Object.keys(bucket.kinds).forEach((k) => seen.add(k));
+        return [...seen].sort();
+      }, [buckets]);
+
+      const visible = buckets.map((bucket) => {
+        if (!kindFilter) return bucket;
+        return { ...bucket, total: bucket.kinds[kindFilter] ?? 0 };
+      });
+      const peak = Math.max(1, ...visible.map((bucket) => bucket.total));
+      const total = visible.reduce((sum, bucket) => sum + bucket.total, 0);
+
+      const bucketFactsOf = (key) => (Array.isArray(facts) ? facts : []).filter((fact) => {
+        const stamp = Date.parse(fact?.createdAt ?? '');
+        if (!Number.isFinite(stamp)) return false;
+        return new Date(stamp).toISOString().slice(0, granularity === 'hour' ? 13 : 10) === key;
+      });
+
+      return h('div', { className: 'ad-card ad-timeline' },
+        h('div', { className: 'ad-row' },
+          h('div', { className: 'ad-card-title', style: { flex: '1 1 auto' } }, t.timelineTitle),
+          h('span', { className: 'ad-hint' }, `${buckets.length} ${granularity === 'hour' ? t.timelineHours : t.timelineDays} · ${total} ${t.timelineFacts}`),
+        ),
+        h('div', { className: 'ad-row ad-seg' },
+          h('button', {
+            type: 'button',
+            className: `ad-seg-item${kindFilter === '' ? ' ad-seg-on' : ''}`,
+            onClick: () => setKindFilter(''),
+          }, t.timelineAll),
+          kinds.map((kind) => h('button', {
+            type: 'button',
+            key: kind,
+            className: `ad-seg-item${kindFilter === kind ? ' ad-seg-on' : ''}`,
+            onClick: () => setKindFilter(kindFilter === kind ? '' : kind),
+          }, `${kind} (${buckets.reduce((sum, bucket) => sum + (bucket.kinds[kind] ?? 0), 0)})`)),
+        ),
+        h('div', { className: 'ad-timeline-plot' },
+          visible.map((bucket) => {
+            const heightPct = Math.max(1, Math.round((bucket.total / peak) * 100));
+            return h('button', {
+              type: 'button',
+              key: bucket.key,
+              className: `ad-timeline-bar${active === bucket.key ? ' ad-timeline-bar-on' : ''}`,
+              title: `${bucket.key} · ${bucket.total}`,
+              onClick: () => setActive(active === bucket.key ? null : bucket.key),
+            },
+              h('span', { className: 'ad-timeline-fill', style: { height: `${heightPct}%` } },
+                kinds.map((kind) => {
+                  const n = bucket.kinds[kind] ?? 0;
+                  if (n === 0) return null;
+                  return h('span', {
+                    key: kind,
+                    className: 'ad-timeline-seg',
+                    style: { flex: `${n} 0 0`, background: KIND_COLOR[kind] ?? '#7fb2d9' },
+                  });
+                }),
+              ),
+              h('span', { className: 'ad-timeline-tick' },
+                granularity === 'hour' ? bucket.key.slice(11, 13) + 'h' : bucket.key.slice(5)),
+              h('span', { className: 'ad-timeline-n' }, String(bucket.total)),
+            );
+          }),
+        ),
+        h('div', { className: 'ad-timeline-legend' },
+          kinds.map((kind) => h('span', { key: kind, className: 'ad-space-legend-item' },
+            h('i', { className: 'ad-space-dot', style: { background: KIND_COLOR[kind] ?? '#7fb2d9' } }),
+            kind,
+          ))),
+        active
+          ? h('div', { className: 'ad-timeline-detail' },
+            h('div', { className: 'ad-item-title' }, `${active} · ${bucketFactsOf(active).length} ${t.timelineFacts}`),
+            bucketFactsOf(active).slice(0, 40).map((fact) => h('div', { className: 'ad-item', key: fact.id },
+              h('div', { className: 'ad-item-body' }, fact.text),
+              h('div', { className: 'ad-session-facts' },
+                h('span', { className: 'ad-tag ad-tag-mute' }, fact.kind),
+                h('span', { className: 'ad-tag' }, fact.topic ?? '—'),
+                h('span', { className: 'ad-hint' }, `^${fact.id}`),
+                onPick ? h('button', { type: 'button', className: 'ad-btn ad-btn-ghost', onClick: () => onPick(fact) }, t.timelineJump) : null,
+              ),
+            )),
+          )
+          : h('div', { className: 'ad-hint' }, t.timelineTip),
+      );
+    }
+
+    /**
+     * Every topic as a card, biggest first.
+     *
+     * This is the view that answers "what is in here" without a size budget:
+     * 116 cards carry all 2447 facts, where the 3D canvas can show about 120
+     * labels and the timeline shows counts but not names.
+     */
+    function TopicWallView({ topics, facts, onPick }) {
+      const rows = React.useMemo(() => groupTopics(topics, facts), [topics, facts]);
+      const [open, setOpen] = React.useState(null);
+      const factsOf = (label) => (Array.isArray(facts) ? facts : []).filter((fact) => fact.topic === label);
+
+      if (rows.length === 0) return h('div', { className: 'ad-card' }, h('div', { className: 'ad-hint' }, t.wallEmpty));
+
+      return h('div', { className: 'ad-card' },
+        h('div', { className: 'ad-row' },
+          h('div', { className: 'ad-card-title', style: { flex: '1 1 auto' } }, t.wallTitle),
+          h('span', { className: 'ad-hint' }, `${rows.length} ${t.wallTopics} · ${rows.reduce((sum, row) => sum + row.count, 0)} ${t.timelineFacts}`),
+        ),
+        h('div', { className: 'ad-wall' },
+          rows.map((row) => {
+            const kinds = Object.keys(row.kinds).sort();
+            const isOpen = open === row.id;
+            return h('div', { key: row.id, className: `ad-wall-card${isOpen ? ' ad-wall-card-on' : ''}` },
+              h('button', {
+                type: 'button',
+                className: 'ad-wall-head',
+                onClick: () => setOpen(isOpen ? null : row.id),
+              },
+                h('span', { className: 'ad-wall-n' }, String(row.count)),
+                h('span', { className: 'ad-wall-title' }, row.label),
+              ),
+              h('div', { className: 'ad-wall-bar' },
+                kinds.map((kind) => h('span', {
+                  key: kind,
+                  className: 'ad-wall-seg',
+                  title: `${kind}: ${row.kinds[kind]}`,
+                  style: { flex: `${row.kinds[kind]} 0 0`, background: KIND_COLOR[kind] ?? '#7fb2d9' },
+                }))),
+              isOpen
+                ? h('div', { className: 'ad-wall-facts' },
+                  factsOf(row.label).map((fact) => h('div', { className: 'ad-wall-fact', key: fact.id },
+                    h('span', { className: 'ad-tag ad-tag-mute' }, fact.kind),
+                    h('span', { className: 'ad-wall-fact-text' }, fact.text),
+                    onPick ? h('button', { type: 'button', className: 'ad-btn ad-btn-ghost', onClick: () => onPick(fact) }, t.timelineJump) : null,
+                  )))
+                : null,
+            );
+          }),
+        ),
+      );
+    }
+
+    /** The three memory views behind one switcher. */
+    function MemoryViews({ graph, topics, facts, loading, onSelect, onPick }) {
+      const [view, setView] = React.useState('map');
+      return h('div', { className: 'ad-views' },
+        h('div', { className: 'ad-row ad-seg' },
+          [
+            ['map', t.viewMap, graph?.nodes?.length ?? 0],
+            ['timeline', t.viewTimeline, facts?.length ?? 0],
+            ['wall', t.viewWall, topics?.length ?? 0],
+          ].map(([key, label, count]) => h('button', {
+            type: 'button',
+            key,
+            className: `ad-seg-item${view === key ? ' ad-seg-on' : ''}`,
+            onClick: () => setView(key),
+          }, `${label} (${count})`)),
+        ),
+        view === 'map'
+          ? h(MemoryMapView, { graph, loading, onSelect })
+          : view === 'timeline'
+            ? h(TimelineView, { facts, onPick })
+            : h(TopicWallView, { topics, facts, onPick }),
       );
     }
 
@@ -1361,6 +1619,8 @@ window.__ModuleLoader__.load({
       const [factStats, setFactStats] = React.useState(null);
       const [showInvalidated, setShowInvalidated] = React.useState(false);
       const [memoryView, setMemoryView] = React.useState('topics');
+      // Set when the timeline or wall sends the user to a specific fact.
+      const [factFocus, setFactFocus] = React.useState(null);
       const [recallQuery, setRecallQuery] = React.useState('');
       const [recallResult, setRecallResult] = React.useState(null);
       const [consolidating, setConsolidating] = React.useState(false);
@@ -1782,7 +2042,14 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'ad-btn ad-btn-ghost', onClick: loadSpace, disabled: spaceLoading }, t.reload),
           ),
           h('div', { className: 'ad-hint' }, t.spaceHint),
-          h(SpaceView, { graph: spaceGraph, loading: spaceLoading, onSelect: setSpaceDetail }),
+          h(MemoryViews, {
+            graph: spaceGraph,
+            topics: topicList,
+            facts: factList,
+            loading: spaceLoading,
+            onSelect: setSpaceDetail,
+            onPick: (fact) => { setFactFocus(fact.id); setMemoryView('facts'); setTab('memory'); },
+          }),
           spaceDetail
             ? h('div', { className: 'ad-item' },
                 h('div', { className: 'ad-item-title', onClick: () => setSpaceDetail(null) }, `${t.spaceDetail} — ${spaceDetail.kind}`),
@@ -2392,7 +2659,7 @@ window.__ModuleLoader__.load({
       );
 
       return h('div', { className: 'ad-view', 'data-dsh-plugin': PANEL_ID },
-        h('style', null, CSS + spaceCssConst + ruleCssConst + foldCssConst),
+        h('style', null, CSS + spaceCssConst + viewCssConst + ruleCssConst + foldCssConst),
         h('div', { className: 'ad-head' },
           h('div', { className: 'ad-title-row' },
             h('div', { className: 'ad-title' }, t.title),
@@ -2427,197 +2694,17 @@ window.__ModuleLoader__.load({
       );
     }
 
-    /**
-     * Word-cloud layout: place weighted labels into non-overlapping boxes.
-     *
-     * Exported on the module (see `return { ..., layoutCloud }` below) so tests
-     * can call the real geometry. It sits in `client.js` rather than `lib/`
-     * because the client half is loaded as one bundle with no module resolution —
-     * a relative import would not resolve — but the panel's canvas cannot be
-     * driven from a harness either (`mini-react` never assigns `ref`, so
-     * `canvasRef.current` is null and `draw()` returns immediately). Exposing the
-     * pure function is the only way to exercise the maths that actually runs.
-     */
-    const CLOUD_FILL = 0.62;
-    /** Below this the type stops being readable, so words are dropped instead. */
-    const CLOUD_MIN_FONT = 10;
-
-    /** Rough label width at a font size: CJK is square, Latin just over half. */
-    function cloudWidth(text, size, latinAdvance = 0.56) {
-      let width = 0;
-      for (const ch of String(text)) {
-        width += /[\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/.test(ch) ? size : size * latinAdvance;
-      }
-      return width;
-    }
-
-    /**
-     * Font size that lets `count` words of average length `avgChars` fill `fill`
-     * of the canvas. A word of C characters at F px occupies about
-     * `(C * 0.75 * F) * (1.1 * F)`; solving for F keeps the result legible at
-     * both ends, where a fixed multiplier gave 34px type for forty words and 7px
-     * for two hundred with nothing in between that actually fit.
-     */
-    function cloudFontFor(count, avgChars, width, height, fill = CLOUD_FILL) {
-      const chars = Math.max(4, avgChars);
-      return Math.sqrt((width * height * fill) / Math.max(1, count * chars * 0.825));
-    }
-
-    /**
-     * One placement pass at a fixed font band.
-     *
-     * Returns the words that fit, each with its box, plus the font band used.
-     * Kept separate from `layoutCloud` so the outer function can retry at a
-     * narrower band without recursing into itself.
-     */
-    function placeCloud(list, opts) {
-      const { width, height, measure, clip, padding, tries, minFont, maxFont } = opts;
-      const total = list.length;
-      const sizeLo = Math.min(...list.map((word) => Number(word.size) || 0));
-      const sizeHi = Math.max(...list.map((word) => Number(word.size) || 0));
-      const sizeSpan = sizeHi - sizeLo || 1;
-
-      // Heaviest first: titles earn their space and small facts fill in around.
-      const prepared = list
-        .slice()
-        .sort((a, b) => (Number(b.size) || 0) - (Number(a.size) || 0))
-        .map((word) => {
-          const weight = Math.max(0, Math.min(1, ((Number(word.size) || 0) - sizeLo) / sizeSpan));
-          const size = minFont + (maxFont - minFont) * weight;
-          const text = clip(String(word.label), width * 0.56, size);
-          return { word, text, size, boxWidth: measure(text, size) + padding * 2 };
-        });
-
-      const cell = Math.max(6, Math.min(16, Math.round(Math.min(width, height) / 60)));
-      const grid = new Map();
-      const placed = [];
-
-      const cellsOf = (x0, y0, x1, y1) => {
-        const keys = [];
-        const c0 = Math.floor(x0 / cell);
-        const c1 = Math.floor(x1 / cell);
-        const r0 = Math.floor(y0 / cell);
-        const r1 = Math.floor(y1 / cell);
-        for (let c = c0; c <= c1; c += 1) {
-          for (let r = r0; r <= r1; r += 1) keys.push(`${c},${r}`);
-        }
-        return keys;
-      };
-
-      const collides = (x0, y0, x1, y1) => {
-        for (const key of cellsOf(x0, y0, x1, y1)) {
-          const bucket = grid.get(key);
-          if (!bucket) continue;
-          for (const at of bucket) {
-            const other = placed[at];
-            if (x0 < other.x1 && x1 > other.x0 && y0 < other.y1 && y1 > other.y0) return true;
-          }
-        }
-        return false;
-      };
-
-      const tryPlace = (entry, px, py) => {
-        const boxHeight = entry.size * 1.12 + padding * 2;
-        const x0 = px - entry.boxWidth / 2;
-        const x1 = px + entry.boxWidth / 2;
-        const y0 = py - boxHeight / 2;
-        const y1 = py + boxHeight / 2;
-        // Fully inside: a clipped word is as unreadable as an overlapping one.
-        if (x0 < 0 || y0 < 0 || x1 > width || y1 > height) return false;
-        if (collides(x0, y0, x1, y1)) return false;
-        placed.push({ word: entry.word, text: entry.text, size: entry.size, x: px, y: py, x0, y0, x1, y1 });
-        const at = placed.length - 1;
-        for (const key of cellsOf(x0, y0, x1, y1)) {
-          const bucket = grid.get(key);
-          if (bucket) bucket.push(at);
-          else grid.set(key, [at]);
-        }
-        return true;
-      };
-
-      // r = step * sqrt(i), so this step reaches the far corner within `tries`.
-      const step = Math.max(1.5, Math.hypot(width, height) / Math.sqrt(2 * tries));
-      for (const entry of prepared) {
-        if (tryPlace(entry, width / 2, height / 2)) continue;
-        for (let i = 1; i <= tries; i += 1) {
-          const angle = i * 0.3;
-          const radius = step * Math.sqrt(i);
-          if (tryPlace(entry, width / 2 + Math.cos(angle) * radius, height / 2 + Math.sin(angle) * radius)) break;
-        }
-      }
-
-      const ink = placed.reduce((sum, p) => sum + (p.x1 - p.x0) * (p.y1 - p.y0), 0) / (width * height);
-      return { placed, total, minFont, maxFont, ink };
-    }
-
-    /**
-     * Lay `words` into a `width` x `height` canvas.
-     *
-     * Each word needs `{ label, size }`; `size` is any comparable weight, mapped
-     * linearly onto the font range. The heaviest word goes in the middle and every
-     * next word spirals outward until it finds a slot where it neither overlaps
-     * anything already placed nor gets clipped by the edge — anchoring to a
-     * projected 3D position instead collapses a cluster into a few dozen pixels,
-     * so nearly every word collides inside its own group and the rest of the
-     * canvas stays empty.
-     *
-     * When most of the requested words do not fit, the font band is narrowed and
-     * the pass repeats. Without that the cloud silently showed 45% of what was
-     * asked for, and the reader had no way to tell which ideas were missing.
-     */
-    function layoutCloud(words, options = {}) {
-      const width = Number(options.width) > 0 ? Number(options.width) : 620;
-      const height = Number(options.height) > 0 ? Number(options.height) : 620;
-      const measure = options.measure ?? ((text, size) => cloudWidth(text, size));
-      const clip = options.clip ?? ((text) => String(text));
-      const padding = Number.isFinite(options.padding) ? options.padding : 2;
-      const tries = Math.max(64, Number(options.tries) || 8000);
-
-      const list = Array.isArray(words) ? words.filter((word) => word && String(word.label ?? '') !== '') : [];
-      if (list.length === 0) return { placed: [], total: 0, minFont: 0, maxFont: 0, ink: 0, scale: 1 };
-
-      const total = list.length;
-      const avgChars = Math.max(
-        4,
-        list.reduce((sum, word) => sum + String(word.label).length, 0) / total,
-      );
-      const target = cloudFontFor(total, avgChars, width, height, options.fill);
-      const baseMax = Math.max(11, Math.min(options.maxFont ?? 30, target * 2));
-      const baseMin = Math.max(options.minFont ?? 9, Math.min(baseMax, target * 0.9));
-
-      const want = Number.isFinite(options.fitRatio) ? options.fitRatio : 0.9;
-      const maxPasses = Math.max(1, Number(options.passes) || 6);
-      const band = (scale) => ({
-        width,
-        height,
-        measure,
-        clip,
-        padding,
-        tries,
-        minFont: Math.max(CLOUD_MIN_FONT, baseMin * scale),
-        maxFont: Math.max(12, baseMax * scale),
-      });
-
-      let scale = 1;
-      let best = placeCloud(list, band(scale));
-      for (let pass = 1; pass < maxPasses; pass += 1) {
-        if (best.placed.length >= total * want) break;
-        // Shrink with how much still needs to fit; stop before type gets unreadable.
-        const next = Math.max(0.34, scale * Math.sqrt(Math.max(0.3, best.placed.length / total)) * 0.97);
-        if (next >= scale - 1e-6 || next < 0.34) break;
-        const attempt = placeCloud(list, band(next));
-        if (attempt.placed.length <= best.placed.length) break;
-        scale = next;
-        best = attempt;
-      }
-
-      return { ...best, scale };
-    }
-
     return {
       inject: ['slots'],
-      /** Pure layout, exposed so tests exercise the geometry the panel runs. */
-      layoutCloud,
+      /** Map geometry, exposed so tests run the real arithmetic. */
+      fitZoomFor,
+      /** 3D map geometry, exposed for the same reason. */
+      projectPoint,
+      suppressOverlaps,
+      /** Timeline and wall shaping. */
+      timelineGranularity,
+      bucketFacts,
+      groupTopics,
       apply(ctx) {
         const disposers = [];
         disposers.push(ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
