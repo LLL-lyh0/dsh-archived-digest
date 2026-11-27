@@ -32,6 +32,7 @@ import {
   purgeTrash,
 } from './lib/memory-store.js';
 import { readUsage, recordLoad, decideMirrorQuota } from './lib/skill-usage.js';
+import { applyCuration, planCuration, CURATION_MERGE_THRESHOLD } from './lib/skill-curate.js';
 import { listArchivedSessions, listLiveSessions, totalLogBytes, findSessionDir } from './lib/inventory.js';
 import { readState, writeState, pushRun } from './lib/state.js';
 import {
@@ -172,6 +173,16 @@ const DEFAULT_SETTINGS = {
    * lesson stays recoverable.
    */
   selfCheckMergeSkills: true,
+  /**
+   * Retire skills whose only subject is the delegation protocol itself.
+   *
+   * Measured on this machine: 25 of 514 skills retold one incident — "delegated to
+   * review, the mnemon tools were not bound, so I reported skipped instead of faking
+   * a write" — most with near-identical descriptions. They are the one family that
+   * is repetition rather than knowledge. Skills that were ever loaded are never
+   * retired, and everything removed is archived to `skill-trash/`.
+   */
+  retireDelegationMeta: true,
   /** Let a self-check purge quarantined trash directories. */
   selfCheckPurgeTrash: false,
   /**
@@ -1101,7 +1112,7 @@ function buildOps(ctx, storeRootRef) {
    * the content-archive index. It never deletes content that is still
    * referenced — superseded facts are only forgotten past `retentionDays`.
    */
-  async function compact({ mergeSkills = false, purgeTrash: purgeToo = false, pruneStale = true, retentionDays = 0 } = {}) {
+  async function compact({ mergeSkills = false, purgeTrash: purgeToo = false, pruneStale = true, retentionDays = 0, curate = false, retireDelegationMeta = null } = {}) {
     const root = storeRoot();
     let before = await memoryHealth();
     const beforeContent = await contentStats(root);
@@ -1111,6 +1122,34 @@ function buildOps(ctx, storeRootRef) {
     const subjectOf = await memorySubjectOf(root);
     pruneTopics(ledger);
     ledger.topics = buildTopics(ledger, { subjectOf });
+
+    // 1b. Curate the catalogue before folding: retire what is only about the
+    //     delegation protocol itself, then let the merge pass work on what is left.
+    //     Retirement is gated on evidence of use — a skill anybody loaded is kept no
+    //     matter what it is about — and everything removed is archived to
+    //     `skill-trash/`, so this is a shelf change, not a deletion.
+    let curated = null;
+    if (curate) {
+      try {
+        const settingsForCuration = await readSettings(root);
+        const skillIndex = await readSkillIndex(root);
+        const usage = await readUsage(root);
+        const outcome = await applyCuration(root, skillIndex, usage, {
+          retireDelegationMeta: retireDelegationMeta ?? settingsForCuration.retireDelegationMeta !== false,
+          mergeThreshold: CURATION_MERGE_THRESHOLD,
+          apply: true,
+        });
+        curated = {
+          retired: outcome.retired.length,
+          retiredSlugs: outcome.retired.slice(0, 40),
+          merged: outcome.merged.length,
+        };
+        // The merge above rewrote the index; the fold pass below re-reads it.
+        if (outcome.retired.length > 0 || outcome.merged.length > 0) mergeSkills = mergeSkills || true;
+      } catch (error) {
+        console.warn(`[${NS}] catalogue curation failed:`, error);
+      }
+    }
 
     // 2. Fact merge / stale prune / skill fold through the self-check pipeline.
     //    The report is kept so the caller can say what was folded; the health
@@ -1171,6 +1210,7 @@ function buildOps(ctx, storeRootRef) {
       },
       content: { before: beforeContent.bytes, after: afterContent.bytes, sessions: afterContent.sessions },
       quota,
+      curated,
     };
   }
 
@@ -1844,6 +1884,7 @@ function routeHandler(ops) {
           // POST to this route therefore tidies without rewriting the skill catalogue.
           sendJson(res, 200, await ops.compact({
             mergeSkills: body?.mergeSkills === true,
+            curate: body?.curate === true,
             purgeTrash: body?.purgeTrash === true,
             pruneStale: true,
             retentionDays: Number(body?.retentionDays) > 0 ? Number(body.retentionDays) : 0,
@@ -1940,6 +1981,7 @@ function registerTools(ctx, ops) {
         force: { type: 'boolean', description: 'digest: include already-cleaned sessions. cleanup: allow cleaning sessions with no stored memory (destructive).' },
         apply: { type: 'boolean', description: 'selfcheck: actually compact. Default false = report only. Facts are superseded (never deleted) when applied.' },
         mergeSkills: { type: 'boolean', description: 'compact/organize: fold near-duplicate skills together. On by default in the background pass; pass false to leave the catalogue alone.' },
+        curate: { type: 'boolean', description: 'compact: retire skills that only describe the delegation protocol itself, then fold near-duplicates. Skills that were ever loaded are never retired; removals are archived to skill-trash/.' },
         purgeTrash: { type: 'boolean', description: 'selfcheck: also delete everything in the store\'s trash directory.' },
         query: { type: 'string', description: 'memories: optional filter over the memory list.' },
         text: { type: 'string', description: 'remember: the fact text. Passed through the same merge pipeline as digested facts, so a restatement updates the existing fact instead of duplicating it.' },
@@ -2013,6 +2055,7 @@ function registerTools(ctx, ops) {
         case 'compact':
           return ops.compact({
             mergeSkills: args?.mergeSkills === true,
+            curate: args?.curate === true,
             purgeTrash: args?.purgeTrash === true,
             retentionDays: Number(args?.retentionDays) > 0 ? Number(args.retentionDays) : 0,
           });
@@ -2026,6 +2069,7 @@ function registerTools(ctx, ops) {
             // Skill merging stays opt-in here too, so an agent call cannot rewrite the
             // skill catalogue by accident.
             mergeSkills: args?.mergeSkills === true,
+            curate: args?.curate === true,
             purgeTrash: args?.purgeTrash === true,
             retentionDays: Number(args?.retentionDays) > 0 ? Number(args.retentionDays) : 0,
           });
@@ -2095,7 +2139,15 @@ function startScheduler(ctx, ops, storeRootRef) {
 
       if (pending.length === 0 && livePending.length === 0) return;
 
-      const batch = pending.slice(0, settings.autoMaxPerRun);
+      // A backlog larger than a few sessions is the normal state after a night of
+      // transport failures, and it is exactly when the small per-run cap stops
+      // being a safety valve and becomes the reason the archive never catches up.
+      // Measured on this machine: 491 sessions, 185 of them waiting, 3 per 30
+      // minutes = 31 hours of nothing but catch-up.
+      const cap = pending.length >= 24
+        ? Math.max(settings.autoMaxPerRun, 8)
+        : settings.autoMaxPerRun;
+      const batch = pending.slice(0, cap);
       const liveBatch = livePending.slice(0, Math.max(1, Number(settings.liveMaxPerRun) || 2));
       const all = [...batch, ...liveBatch].map((session) => session.sessionId);
       await ops.digest({ sessionIds: all, live: true });
@@ -2121,6 +2173,7 @@ function startScheduler(ctx, ops, storeRootRef) {
           const merged = await ops.compact({
             pruneStale: true,
             mergeSkills: settings.selfCheckMergeSkills !== false,
+            curate: settings.retireDelegationMeta !== false,
           });
           const folded = (merged?.skills?.merges ?? []).filter((merge) => merge.action === 'merged').length;
           if (folded > 0) console.log(`[${NS}] folded ${folded} duplicate skill(s)`);

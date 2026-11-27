@@ -81,7 +81,7 @@ $DSH_HOME/archived-digest/
 | `autoEnabled` | `true` | 后台自动提炼总开关。**默认开启**：只在有新会话时按间隔跑，每次最多 `autoMaxPerRun` 个 |
 | `autoIntervalMinutes` | `30` | 自动跑批间隔 |
 | `autoMaxPerRun` | `3` | 每次自动跑批最多提炼几个会话（串行，避免抢你交互的 token） |
-| `autoRetryFailed` | `true` | 失败过的会话下次是否重试（最多 3 次） |
+| `autoRetryFailed` | `true` | 失败过的会话下次是否重试。**瞬时失败永不放弃**（只按退避等），见「失败与重试」一节 |
 | `cleanupMode` | `'off'` | 提炼成功后怎么处理日志：`off` / `logs`（只删 `.zstd`）/ `dir`（删整个会话目录）/ `trash`（丢回收站） |
 | `cleanupMinAgeDays` | `7` | 只清理**日志 mtime** 超过这么多天的会话 |
 | `extractSkills` | `true` | 是否顺带提炼可复用技能 |
@@ -91,6 +91,13 @@ $DSH_HOME/archived-digest/
 | `liveMaxPerRun` | `2` | 每次自动跑批最多提炼几个实时会话 |
 | `liveSettleSeconds` | `90` | 实时会话静默多少秒后算结束 |
 | `selfCheckMergeSkills` | `true` | 整理时是否合并近义技能；默认开，被合并的那个归档到 `skill-trash/` |
+| `retireDelegationMeta` | `true` | 整理时是否撤下「只讲委派协议本身」的元技能（见「撤下协议复述」一节）。**加载过的永不撤** |
+| `mirrorQuota` | `true` | 整理时是否按配额收缩 `$DSH_HOME/skills` 镜像目录（只动镜像，不动本地库） |
+| `mirrorMaxVisible` | `120` | 镜像目录里最多保留多少条「每轮可见」的技能 |
+| `mirrorRecentDays` | `30` | 最近这么多天产出的技能自动保留，不看加载记录 |
+| `autoRecall` | `true` | 每轮按当前提问自动检索并注入历史结论（见「自动召回」一节） |
+| `autoRecallMinChars` | `6` | 提问短于这个长度就不自动检索（「继续」「好」这类不需要翻历史） |
+| `autoRecallMaxChars` | `1400` | 注入块的字符预算，超出按行边界截断 |
 | `selfCheckPurgeTrash` | `false` | 整理时是否清空回收站 |
 | `maxSourceChars` | `14000` | 送给模型的原始转录上限（从尾部往前截，结论在尾部） |
 | `maxTokens` | `2400` | 模型输出上限 |
@@ -98,11 +105,29 @@ $DSH_HOME/archived-digest/
 
 三处需要强调：
 
-**自动提炼默认是关的。** 关着的时候调度器仍然每 60 秒醒一次，但只读设置、什么都不做。要它自己干活，得在面板里打开。
+**自动提炼默认是开的。** 只在有新会话时按间隔跑，每次最多 `autoMaxPerRun` 个——但积压超过 24 个时批量自动放大到 8 个，否则清理一次历史要等几十个小时。
 
 **`cleanupMode` 默认 `'off'`。** 提炼完不会自动删任何东西，直到你显式选一种清理模式。即使选了，也只会动**已经有记忆落盘**的会话——没有记忆的会话会被拒绝（`NOT_DIGESTED`），除非走强制路径。
 
-**`captureLiveSessions` 默认 `false`。** 见下节。
+**`captureLiveSessions` 默认是开的。** 见下节。
+
+## 失败与重试：为什么 185 个会话一直没被提炼
+
+自动跑批有一个比「没扫到」更隐蔽的失败模式：**扫到了、也试过了、然后被永久拉黑**。本机实测 `state.json`：`digested 396 / skipped 21 / failed 215`，491 个会话目录里 `failed: 185`——每个会话都被尝试过，问题是失败之后再也不碰。
+
+**根因是把「路由次数」当成了「运行次数」。** 一次提炼会在 fallback 链上依次试最多 4 条路由，而 `recordFailure` 记的 `attempts` 是**试了几条路由**。`needsDigest` 却拿它跟「最多重试 3 次」比 → **一个晚上的网络故障就等于 4 次失败**，第二天 151 个会话集体出局。失败码分布印得清清楚楚：`TRANSPORT 151（全部 attempts=4，"Connection error."）`、`INVALID_REQUEST 42`、`TIMEOUT 13`、`PARSE_FAILED 8`、`NO_LLM 1`。
+
+现在按**失败的性质**分三类处理（`lib/digester.js`）：
+
+| 类别 | 失败码 | 行为 |
+| --- | --- | --- |
+| 永久 | `NO_LOG` `EMPTY_SOURCE` `PARSE_FAILED` | 不再尝试。重试只会白烧 token |
+| 请求 | `INVALID_REQUEST` | 重试到第 6 次（`REQUEST_MAX_RUNS`）为止——这是内容或参数问题，给几次机会证明它不是偶然 |
+| 瞬时 | `TRANSPORT` `TIMEOUT` `NO_LLM` `NO_ROUTE` `NO_SERVICE` `EMPTY_OUTPUT` `MAX_TOKENS` `INTERNAL` `RATE_LIMIT` `BUSY` | **永不放弃**，只按 `retryDelayMs` 退避等待（15 分钟起，翻倍，封顶 6 小时） |
+
+`state.json` 里另记一个 **`runs`**（真跑了几晚），与 `attempts`（今晚试了几条路由）分开。旧记录没有 `runs` 时按 `attempts` 当 run 计，所以升级不会让老会话凭空复活成无限重试。
+
+**效果**：修复后在真库上重新计算队列，可提炼会话从「0」变成 **192 个**（`TRANSPORT 143` / `INVALID_REQUEST 37` / `TIMEOUT 11` / 从未跑过 1）。这一条有 `scripts/retrytest.mjs`（10 项）与 `scripts/retry-mutate.mjs`（9 个变异）双侧钉住——包括「旧形状的失败记录仍会被拾起」和「退避有上限，`runs: 40` 也不会等成无限长」。
 
 ## 实时会话：为什么「刚聊完的」原来不在范围内
 
@@ -153,6 +178,7 @@ $DSH_HOME/archived-digest/
 | 重复事实合并 | 文本高度相似的同 kind 事实，保留强的、把弱的标 `validUntil` + `supersededBy` | 整理时执行 |
 | 失效事实清理 | 强度低于地板的 `open` 类事实标为失效 | 整理时执行 |
 | 重复技能合并 | **按「教训」而非名字**判定同义技能并合成一个（见下节） | **默认执行**；落选者归档到 `skill-trash/` 而非删除 |
+| 元技能撤下 | 只讲「委派协议本身」的复述类技能（mnemon 工具没绑定 → 报 skipped）整条撤下 | **默认执行**；加载过的一律不撤，撤下的归档到 `skill-trash/` |
 
 ### 技能近义归并：按「教训」判同，不按名字
 
@@ -175,6 +201,23 @@ $DSH_HOME/archived-digest/
 
 **合并按簇执行，不按对。** 簇 A≈B≈C 里，按对合并会把 C 的步骤写进 B、随后又把 B 删掉，C 的内容就丢了。现在每簇只写一次，把全簇的 steps / pitfalls / verification / **sources** 都并进存活者——最后这一项有单独的回归断言：`writeSkill` 的去重只认 `sessionId`，不显式传 losers 的 sources 就会丢掉，存活者会看起来「只来自一个会话」，从而在之后的排序与合并里被低估。
 
+### 撤下协议复述：只撤「同一件事的第 N 个说法」，不撤工程教训
+
+技能库里最难看的一类冗余不是内容重复，而是**同一件事被反复复述**：本机有 25 条技能都在讲同一句「被委派做 mnemon 复核，但 mnemon 工具没绑定，于是报 skipped 而不是伪造写入」，名字分别是 `delegated-review-without-tool-bindings`、`mnemon-delegated-review-missing-tools`、`escape-gated-delegated-review`、`diagnose-missing-tools-in-run-code-subagent`……归并只能把它们并成一条，而这条**教的东西本身不值得占一个目录条目**：它描述的是协议边界，不是可复用做法。
+
+**口径是窄的，这是刻意的。** 最初按「名字里含 `dsh` / `plugin` / `delegated` / `mnemon` / `tool-binding`」筛出 54 条（10.4%），逐条看下来发现其中 26 条是**DSH 插件工程技能**（`dsh-plugin-click-404-debug`、`dsh-client-plugin-sidebar-panel`、`dsh-plugin-upgrade-with-runtime-pnpm`、`dsh-startup-plugin-load-triage`、`dsh-sandbox-git-commit-escalation`…）——那恰恰是日常最常用的工作，撤掉等于删掉最有复用价值的教训。所以最终只撤 **delegation / mnemon / unbound-mcp / tool-binding** 这一族，且 **`loads > 0` 直接豁免**：规则用来丢弃没人读的东西，不是用来推翻读者。
+
+**只匹配名字与标题，不匹配 description。** `textOf` 只拼 `slug + title`。第一版把 description 也拼进去，于是 `dsh-plugin-click-404-debug` 因为描述里提到「mnemon 桥是好的」而被误撤——描述里合法地提到某个词，并不意味着它属于那个族。
+
+**先撤后并，顺序有含义。** 先 `removeSkill` 归档，再对剩下的技能做归并。反过来的话，簇会把将死技能的步骤折进幸存者，让「协议故事」活在另一个名字里——你撤掉了一条，却在别处得到它的简化版。有断言钉住：将死技能不会出现在任何簇的成员里。
+
+**归并阈值 0.40，但加了中位数与程序地板。** 阈值本身是量出来的：真库 516 条在 0.40 上有 124 对相似；`0.35 / 0.40 / 0.45 / 0.50` 分别得到 343 / 124 / 52 / 17 对。直接按 0.40 合并是错的——**124 对里「`stepCoverage ≥ 0.5` 或 `score ≥ 0.55` 的只有 1 对**，也就是说这个区间绝大多数是**用词相近的不同教训**（`github-repo-security-audit-via-sparse-clone` ↔ `verify-issue-fixed-on-current-main` 共享 git remote 词汇，程序完全不同）。所以两处收紧（`lib/skill-curate.js`）：
+
+- **幸存者取中位数（medoid）**，不是「细节最多」也不是字母序。并查集的传递聚类会链式搭桥：A≈B、B≈C 就得到 {A,B,C}，而 A 与 C 可能毫无关系。对簇内其余成员相似度之和最大的那个才是簇的中心。
+- **成员必须与 medoid 直接相似 ≥ 阈值，且（`stepCoverage ≥ PROCEDURE_FLOOR` 或 `score ≥ STRONG_SCORE`）**——complete linkage，切断链式搭桥。地板 `0.35` 是 p10 标定的：全库 `stepCoverage` 的上限只有 **0.507**，124 对的分位是 `0.507 / 0.358 / 0.269 / 0.197 / 0.159 / 0.127`，所以设 0.5 等于又造一条永不触发的线（和上一节 0.62 同一个错）。
+
+**真库效果**：516 → **488** 条，撤下 19 条协议复述、折并 9 条（8 个簇，最大簇 3 条），镜像目录同步降到 119 条。`scripts/curatetest.mjs`（13 项）+ `scripts/curate-mutate.mjs`（9 个变异）钉住全部判据，包括「仅共享词汇、无程序重叠 → 不合并」与「折叠必须把被并方的独特 pitfall 带过来」。
+
 ### 蒸馏时先看目录：不要再造一个近义词
 
 只靠事后归并治不住重复，因为**提炼那一刻的模型根本不知道目录里已经有什么**：`lib/distill.js` 的 prompt 里只有本次会话，模型每次都在 500 多条已有技能之外重新发明一个名字。于是同一件教训被拆成 `delegated-review-without-tool-bindings`、`mnemon-delegated-review-with-missing-tools`、`delegated-memory-review-without-tool-bindings` 等 10 条。
@@ -192,6 +235,7 @@ $DSH_HOME/archived-digest/
 - 撤下 = `unmirrorSkill`，只删镜像那份、并在索引里记 `mirror: null` + `unmirroredAt`；**本地库的 `SKILL.md` 原样保留**，所以仍可检索、仍能用 `remirrorSkill` 一键放回。手工技能（不带标记的）永不触碰。
 - 面板技能页多一个「每轮可见 N / M」的读数，条目上撤下的那条显示「已从目录撤下（可恢复）」而不是「发布失败」——这两件事在界面上必须分得开。
 - 执行时机：`compact()` 的第 4 步自动跑（默认 `mirrorQuota: true`），面板「整理目录」按钮走 `/skills/quota`。**默认 dry-run**：`apply` 必须显式传 `true`，所以面板上一个漏传参数的 bug 不会悄悄缩表。
+- 计数从哪来：`tools/post-execute` 钩子记 `skill` 工具的加载。钩子上线之前的历史加载**可以回填**——`scripts/backfill-usage.mjs` 扫全部会话日志的 `tool/call` 事件，实测 491 个会话里 118 次技能加载、命中 38 条（共 514 条）。不回填的话，所有老技能都会被当成「从未用过」，第一次跑配额就会把它们全撤下。
 
 **为什么用并查集聚类而不是逐对合并。** 三个互相相似的技能 A≈B≈C，逐对合并的结果取决于排序：先合 B→A 会让 C 指向一个已经不存在的技能；先合 C→B 会让 A 落单而 B 消失。两种都是错的，而且引入输入顺序依赖。并查集一次成簇，簇内按「细节数 → sources 数 → slug」选存活者，结果与输入顺序无关（有断言钉住）。
 
@@ -365,10 +409,14 @@ node scripts/skillcompat.mjs  # SKILL.md 对技能中心可解析，23 项
 node scripts/mirrortest.mjs   # 技能发布与不覆盖用户技能，14 项
 node scripts/skillusage.mjs   # 目录配额：保留判据 / cap 排序 / pin / 撤下与恢复 / 不碰手工技能，13 项
 node scripts/distilltest.mjs  # 蒸馏 prompt 里的「已有目录」段落：排序、截断、位置，9 项
+node scripts/curatetest.mjs   # 元技能撤下 / 中位数幸存者 / 程序地板 / 先撤后并 / 归档，13 项
+node scripts/retrytest.mjs    # 失败分类 / 退避 / 永不放弃瞬时失败 / runs 与 attempts 分离，10 项
 node scripts/autorecall-mutate.mjs # 自动召回的 15 个反向验证（每个变异必须让对应用例变红）
 node scripts/distill-mutate.mjs    # 目录提示的 7 个反向验证
 node scripts/skillusage-mutate.mjs # 目录配额的 11 个反向验证
 node scripts/usagecount-mutate.mjs # 加载计数的 2 个反向验证（工具名带命名空间、面板读用量）
+node scripts/curate-mutate.mjs     # 元技能撤下的 9 个反向验证
+node scripts/retry-mutate.mjs      # 重试策略的 9 个反向验证
 node scripts/e2e.mjs          # 真实归档会话（63.6 MB / 4063 轮）走完提炼 → 事实 → 主题
 node scripts/livee2e.mjs      # 真实未归档会话（27 MB / 501 轮）同样走完整条路
 node scripts/seqprobe.mjs <session-id>  # 打印该会话的 seq 水位线与 compaction 取证
@@ -376,6 +424,7 @@ node scripts/appendcheck.mjs <session-id> snapshot|verify # 证明日志前缀�
 node scripts/dupecalibrate.mjs # 在真实 facts.json 上标定重复阈值（不是测试，是判据）
 node scripts/clustermetric.mjs # 在真实 facts.json 上打出聚类分布（不是测试，是判据）
 node scripts/relevancecalibrate.mjs # 在真实库上重测相关性下限的落点（不是测试，是判据）
+node scripts/backfill-usage.mjs # 从历史会话日志回填技能加载次数（--apply 才写；不是测试，是修复）
 ```
 
 全部离线跑，不发网络请求，不碰真实 store。测试里临时改了 `DSH_HOME` 或 `DSH_ARCHIVED_DIGEST_SKILLS`，所以不会往你真实的 `~/.dsh/skills` 里丢假技能。
@@ -396,7 +445,7 @@ node scripts/relevancecalibrate.mjs # 在真实库上重测相关性下限的落
 
 权威加权也验过。`recall` 给 `searchFacts` 传 `authorityWeight: 2`，让「用户确认过的话」压过「模型猜的、但恰好词更像的一条」。这条测试刻意让低权威的那条**更贴题**：于是不加权时它以 `relevance` 领先，加权后必须被反超。把 `lib/facts.js` 里那行 `score += (authorityRank(factAuthority(fact)) / 6) * authorityWeight;` 注释掉，用例立刻报「the user-stated fact should lead once authority is weighted」；恢复后转绿。权重为 0 时必须与旧行为逐字节一致，这一条也一并断言，免得默认调用方被悄悄改排序。
 
-## 十五个实现上的坑（都已在代码里处理）
+## 三十五个实现上的坑（都已在代码里处理）
 
 **zstd 日志是多帧追加的。** `zstdDecompressSync(整个文件)` 和流式解码都**只吐出第一帧**——一个 16703 字节的文件只解出 211 字节，看起来像"日志是空的"。正确做法是按 magic bytes `28 b5 2f fd` 切帧逐段解压（`lib/session-log.js` 的 `decodeZstdFrames`）。
 
@@ -481,6 +530,10 @@ node scripts/relevancecalibrate.mjs # 在真实库上重测相关性下限的落
 **给测试的假 ctx 加新钩子，会连带炸掉别的门禁脚本。** `registerHooks` 用了 `ctx.on(...)` 与 `ctx.inject(...)` 之后，`tiers-test` 的 stub 没有这两个方法，`apply()` 直接 `TypeError: ctx.on is not a function`，整套 18 条用例全红——看起来像功能回归，其实是 stub 落后。同一轮还踩到第二个：工具从一个变两个之后，`tools.register` 用「后注册覆盖」的写法只留下最后一个，于是 `tiers-test` 拿去调 `recall` 的是管理工具，报 `unknown action`。两个都改成**按名字**取（`registeredTools.get('memory_recall')`）才稳。
 
 **三条「永远为真」的断言，都是自己写出来的。** ① `typeof skills.json?.visible === 'number'`——任何数字都过，把 `visible` 写成常量 `true` 也咬不住；② 给 GET 路由加 `req.method !== 'GET'` 守卫并写一条「GET 不能撤下技能」的断言——测试 harness 的 GET **不带 body**，`apply` 永远 false，守卫删掉照样绿；③ 给 op 的 `apply = false` 默认值做变异——路由**总是显式传** `apply`，默认值只影响工具直调，和路由断言无关。三条都改成了「断言那个真的决定行为的表达式」。
+
+**把「路由次数」当成「运行次数」，会在一夜之间把一个库判死。** 这是本轮最贵的一个 bug：一次提炼在 fallback 链上依次试最多 4 条路由，`recordFailure` 记的 `attempts` 是「试了几条路由」，而 `needsDigest` 拿它跟「最多重试 3 次」比。于是**一个晚上的网络故障 = 4 次失败**，第二天 151 个会话被永久拉黑，`state.json` 里 185 个 `failed` 从此不再被扫——每个会话都明明被尝试过。教训有两条：① 一个计数器如果同时被两种含义复用，它的名字必须写成其中一种（现在明确记 `runs` = 真跑了几晚，`attempts` = 今晚试了几条路由）；② **失败要按性质分类，不能按次数分类**：`TRANSPORT` / `TIMEOUT` 这类瞬时错误重试一百次也是对的，`PARSE_FAILED` 一次都不该再试。
+
+**「用词相近」不是「同一件事」，而且这个差距可以量出来。** 相似度 ≥ 0.40 的技能对有 124 对，但其中「`stepCoverage ≥ 0.5` 或 `score ≥ 0.55`」的只有 **1 对**——也就是说这个区间几乎全是**词汇巧合**（共享 git remote 术语的两件毫不相干的事）。直接按 0.4 合并会把 A 的教训埋进 B 的名字里，比不合并更糟。修法是加两层收紧：幸存者取**中位数**（medoid，而不是「细节最多」，那只是词多的那个）、成员必须与 medoid 直接相似（complete linkage，切断 A≈B≈C 的链式搭桥），再加一条按 p10 标定的程序地板。**判据必须在真实分布上标定**：全库 `stepCoverage` 的上限只有 0.507，谁把地板设成 0.5，谁就又造了一条永不触发的线。
 
 **绝不要用 PowerShell 的 `Get-Content` / `Set-Content` 改含中文的 UTF-8 源码。** 这条代价最大：为在 `scripts/hosttest.mjs` 里追加一个 import，用了 `(Get-Content .\f -Raw) -replace ... | Set-Content -Encoding utf8 .\f`——PS 5.1 的 `Get-Content -Raw` 按 **ANSI/GBK** 解码 UTF-8，中文全变乱码，`Set-Content` 又把它写回，文件从此 `SyntaxError`，并且被加了 BOM。逆向恢复只到八成：把乱码字符逐字按 GBK 反查回字节能还原大部分（`unknown chars: 0`），但 3 字节 UTF-8 与 2 字节 GBK 的**长度错位**会永久吃掉每个中文字符串结尾前的一两个字，59 行需要逐个重建；用 `git show HEAD:` 的原文按 ASCII 骨架匹配能救回老行，剩下的必须手写。**正确的批量改文件方式**：`edit` 工具，或 node 脚本 `readFileSync(..., 'utf8')` + `writeFileSync`。同一族的坑还有：PowerShell here-string 里含 `)` 的 JS 会被 PS 解析坏（`SyntaxError: missing ) after argument list`），**调试脚本一律先落盘再跑**。
 
