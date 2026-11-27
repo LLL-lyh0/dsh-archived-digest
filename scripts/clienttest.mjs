@@ -369,10 +369,14 @@ const SESSIONS = {
 };
 const MEMORIES = { ok: true, memories: [{ sessionId: DONE, title: 'Zstd frames', summary: 'Multi-frame decode', tags: ['zstd'], chars: 620, digestedAt: '2026-10-20T00:00:00.000Z', file: 'memories/x.md' }], total: 1 };
 const SKILLS = { ok: true, skills: [
-  { slug: 'decode-multiframe-zstd', title: 'Decode multiframe zstd', description: 'Split on magic bytes first.', sources: [DONE], updatedAt: '2026-10-20T00:00:00.000Z', file: 'skills/x/SKILL.md', mirror: 'C:\\Users\\TGL\\.dsh\\skills\\decode-multiframe-zstd\\SKILL.md', mirrorError: null },
+  { slug: 'decode-multiframe-zstd', title: 'Decode multiframe zstd', description: 'Split on magic bytes first.', sources: [DONE], updatedAt: '2026-10-20T00:00:00.000Z', file: 'skills/x/SKILL.md', mirror: 'C:\\Users\\TGL\\.dsh\\skills\\decode-multiframe-zstd\\SKILL.md', mirrorError: null, visible: true, loads: 4 },
   // A skill whose name collided with a hand-written one: published copy absent.
-  { slug: 'taken-name', title: 'Taken name', description: 'Could not publish.', sources: [DONE], updatedAt: '2026-10-19T00:00:00.000Z', file: 'skills/y/SKILL.md', mirror: null, mirrorError: 'MIRROR_OCCUPIED' },
-], total: 2 };
+  { slug: 'taken-name', title: 'Taken name', description: 'Could not publish.', sources: [DONE], updatedAt: '2026-10-19T00:00:00.000Z', file: 'skills/y/SKILL.md', mirror: null, mirrorError: 'MIRROR_OCCUPIED', visible: false, loads: 0 },
+  // Withdrawn by the quota on purpose: no mirror, no error, and a timestamp that
+  // says why. Without this row the panel would show every unpublished skill as a
+  // failure, which is exactly the reading the quota exists to avoid.
+  { slug: 'idle-notebook', title: 'Idle notebook', description: 'Never opened.', sources: [DONE], updatedAt: '2026-09-01T00:00:00.000Z', file: 'skills/z/SKILL.md', mirror: null, mirrorError: null, unmirroredAt: '2026-11-20T00:00:00.000Z', visible: false, loads: 0 },
+], total: 3, visible: 1 };
 
 setRoute('api/dsh-archived-digest/status', () => ({ ...STATUS, settings: { ...SETTINGS } }));
 setRoute('api/dsh-archived-digest/sessions', () => SESSIONS);
@@ -633,6 +637,29 @@ check('the skills tab names the source session', skillText.includes('bbbb2222'),
 // panel must distinguish published from blocked rather than showing a bare list.
 check('a published skill says so', skillText.includes('已发布到技能中心'), 'published badge');
 check('a name collision is flagged, not hidden', skillText.includes('同名技能已存在'), 'collision badge');
+// The catalogue is injected into every prompt, so the tab leads with the number
+// that is actually billed (1 of 3) rather than the number of skills on disk.
+check('the skills tab counts only what reaches the prompt', skillText.includes('每轮可见') && skillText.includes('1 / 3'), 'visible counter');
+check('a withdrawn skill reads as withdrawn, not as a failure', skillText.includes('已从目录撤下（可恢复）'), 'withdrawn badge');
+check('the tab offers to tidy the catalogue', skillText.includes('整理目录'), 'tidy action');
+
+// Tidy = dry run first, apply second. Both answers come from the same endpoint,
+// so a panel that forgets the preview would withdraw a number it never showed.
+let quotaRuns = 0;
+setRoute('api/dsh-archived-digest/skills/quota', ({ body }) => {
+  quotaRuns += 1;
+  return body?.apply === true ? { ok: true, applied: true, withdrawn: 2, mirrored: 1, kept: 1, max: 120 } : { ok: true, applied: false, wouldWithdraw: 2, mirrored: 3, kept: 1, max: 120 };
+});
+const quotaTidyButton = MiniReact.findAll(current.tree, (node) => node.tag === 'button' && MiniReact.textOf(node) === '整理目录')[0];
+check('the tidy button is wired', quotaTidyButton !== undefined, quotaTidyButton ? 'present' : 'missing');
+quotaTidyButton.props.onClick();
+await flush();
+await flush();
+const quotaCalls = calls.filter((call) => call.method === 'POST' && call.path === 'api/dsh-archived-digest/skills/quota');
+check('tidying previews on the server before it applies', quotaCalls.length === 2
+  && JSON.parse(quotaCalls[0].body).apply === false
+  && JSON.parse(quotaCalls[1].body).apply === true, quotaCalls.map((call) => call.body).join(' -> '));
+check('tidying reports how many skills left the prompt', MiniReact.textOf(current.tree).includes('已撤下： 2'), 'withdrawn count');
 
 // ── rule centre (folded into settings) ──────────────────────────────────────
 // Rules are a rarely-touched governance surface, so they live in a collapsed

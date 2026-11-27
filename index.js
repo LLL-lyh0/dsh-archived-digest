@@ -27,8 +27,11 @@ import {
   storeStats,
   removeMemory,
   removeSkill,
+  unmirrorSkill,
+  remirrorSkill,
   purgeTrash,
 } from './lib/memory-store.js';
+import { readUsage, recordLoad, decideMirrorQuota } from './lib/skill-usage.js';
 import { listArchivedSessions, listLiveSessions, totalLogBytes, findSessionDir } from './lib/inventory.js';
 import { readState, writeState, pushRun } from './lib/state.js';
 import {
@@ -79,6 +82,7 @@ import {
   activeRules,
 } from './lib/rules-store.js';
 import { compileRulesContext } from './lib/rules.js';
+import { RECALL_KIND, RECALL_PLUGIN, promptTextOf, shouldRecall, composeRecallBlock, buildRecallMessage } from './lib/auto-recall.js';
 
 export const inject = ['webServer', 'tools'];
 
@@ -170,6 +174,36 @@ const DEFAULT_SETTINGS = {
   selfCheckMergeSkills: true,
   /** Let a self-check purge quarantined trash directories. */
   selfCheckPurgeTrash: false,
+  /**
+   * Push relevant memory into every turn instead of waiting to be asked.
+   *
+   * On because the pull model measurably did not work: over 524 sessions the
+   * tool was called 34 times, 19 of them by my own probes, and the real work
+   * used it once. A memory nobody queries is a write-only log.
+   */
+  autoRecall: true,
+  /** Prompts shorter than this carry no topic worth searching for. */
+  autoRecallMinChars: 6,
+  /** Hard character budget for the injected block, header and footer included. */
+  autoRecallMaxChars: 1400,
+  /** Rows per tier for the automatic lookup. Deliberately smaller than the tool. */
+  autoRecallTopics: 3,
+  autoRecallFacts: 6,
+  autoRecallMemories: 3,
+  /**
+   * Keep the *visible* catalogue small, whatever the store holds.
+   *
+   * Only the mirror under `$DSH_HOME/skills` is billed every turn, and on this
+   * machine 527 skills were mirrored while 480 had never been loaded once:
+   * 53,778 characters ≈ 24,445 tokens per turn, 92.8% of it for lessons nobody
+   * opened. Withdrawing an unused mirror costs nothing — the skill stays in the
+   * store, stays searchable, and can be put back.
+   */
+  mirrorQuota: true,
+  /** Upper bound on how many skills stay visible at once. */
+  mirrorMaxVisible: 120,
+  /** Anything produced inside this window stays regardless of load count. */
+  mirrorRecentDays: 30,
   /** Transcript chars sent to the model. */
   maxSourceChars: 14000,
   /** Output ceiling per digest. */
@@ -511,8 +545,61 @@ function buildOps(ctx, storeRootRef) {
   async function skills() {
     const root = storeRoot();
     const index = await readSkillIndex(root);
-    const list = Object.values(index.entries).sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')));
-    return { ok: true, skills: list, total: list.length };
+    const usage = await readUsage(root);
+    const list = Object.values(index.entries)
+      .sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')))
+      .map((entry) => ({
+        ...entry,
+        loads: Number(usage[entry.slug]?.loads) || 0,
+        lastLoadedAt: usage[entry.slug]?.lastLoadedAt ?? null,
+        visible: Boolean(entry.mirror),
+      }));
+    return { ok: true, skills: list, total: list.length, visible: list.filter((entry) => entry.visible).length };
+  }
+
+  /**
+   * Withdraw or restore catalogue mirrors.
+   *
+   * `apply: false` is the default because this is the one operation that changes
+   * what the agent can see without writing anything new — the panel and the
+   * scheduler call it explicitly.
+   */
+  async function mirrorQuota({ apply = false, max, recentDays, restore = [] } = {}) {
+    const root = await ensureStore(storeRoot());
+    const settings = await readSettings(root.root);
+    const index = await readSkillIndex(root.root);
+    const usage = await readUsage(root.root);
+    const decision = decideMirrorQuota({
+      entries: index.entries,
+      usage,
+      max: Number(max) > 0 ? Number(max) : Number(settings.mirrorMaxVisible),
+      recentDays: Number.isFinite(Number(recentDays)) ? Number(recentDays) : Number(settings.mirrorRecentDays),
+      now: Date.now(),
+    });
+    const restored = [];
+    for (const slug of restore.map(String)) {
+      const result = await remirrorSkill(root.root, slug);
+      restored.push({ slug, ok: result.ok, error: result.error ?? null });
+    }
+    const changed = [];
+    if (apply) {
+      for (const slug of decision.unmirror) {
+        const result = await unmirrorSkill(root.root, slug);
+        if (result.removed) changed.push(slug);
+      }
+    }
+    return {
+      ok: true,
+      applied: apply === true,
+      mirrored: decision.mirrored,
+      wouldWithdraw: decision.unmirror.length,
+      withdrawn: changed.length,
+      withdrawnSlugs: apply ? changed : decision.unmirror.slice(0, 50),
+      kept: decision.keep.length,
+      max: decision.max,
+      recentDays: decision.recentDays,
+      restored,
+    };
   }
 
   async function skill(slug) {
@@ -798,7 +885,7 @@ function buildOps(ctx, storeRootRef) {
     // window list is empty even though the fact layer answered the question —
     // and every such query paid for a 2M-character scan while `deepScan`
     // stopped meaning "this answer came from the raw text".
-    if (facts.length === 0 && memories.length === 0 && excerpts.length === 0 && needles.size > 0 && Object.keys(contentIndex.entries ?? {}).length > 0) {
+    if (options.deepSweep !== false && facts.length === 0 && memories.length === 0 && excerpts.length === 0 && needles.size > 0 && Object.keys(contentIndex.entries ?? {}).length > 0) {
       let budget = DEEP_SCAN_CHAR_BUDGET;
       const swept = [];
       for (const [sessionId, entry] of Object.entries(contentIndex.entries)) {
@@ -1049,6 +1136,17 @@ function buildOps(ctx, storeRootRef) {
     }
     await writeFacts(root, ledger);
 
+    // 4. Keep the *visible* catalogue inside its budget. This never touches the
+    //    store: a withdrawn skill stays on disk, stays searchable, and can be put
+    //    back. It just stops paying the per-turn token tax — measured at 24,445
+    //    tokens per turn for 527 mirrors, 92.8% of which had never been opened.
+    let quota = null;
+    const settings = await readSettings(root);
+    if (settings.mirrorQuota === true) {
+      const decision = await mirrorQuota({ apply: true });
+      quota = { mirrored: decision.mirrored, kept: decision.kept, withdrawn: decision.withdrawn, max: decision.max };
+    }
+
     const state = await readState(root);
     pushRun(state, { kind: 'compact', code: 'OK', retiredFacts: retired, topics: ledger.topics.length });
     await writeState(root, state);
@@ -1072,6 +1170,7 @@ function buildOps(ctx, storeRootRef) {
         catalog: selfCheckReport?.skills?.catalog ?? null,
       },
       content: { before: beforeContent.bytes, after: afterContent.bytes, sessions: afterContent.sessions },
+      quota,
     };
   }
 
@@ -1550,7 +1649,7 @@ function buildOps(ctx, storeRootRef) {
   }
 
   return {
-    runs, snapshot, sessions, memories, memory, skills, skill, digest, cleanup, updateSettings, forget,
+    runs, snapshot, sessions, memories, memory, skills, skill, mirrorQuota, digest, cleanup, updateSettings, forget,
     // memory layer
     recall, remember, listFacts, forgetFactById, topics,
     // governance layer: rules / conflicts / adjudication
@@ -1678,6 +1777,13 @@ function routeHandler(ops) {
         case '/skill':
           sendJson(res, 200, await ops.skill(search));
           return;
+        // Dry run by default: the button that shows what would be withdrawn is the
+        // same handler as the one that does it, so the panel can never show a
+        // number it did not get from the same code path that would act on it.
+        case '/skills/quota':
+          // Preview unless the caller says otherwise: `apply` has to be asked for
+          // explicitly, so a panel bug that drops it cannot shrink the catalogue.
+          sendJson(res, 200, await ops.mirrorQuota({ ...(body ?? {}), apply: (body ?? {}).apply === true }));
           return;
         case '/run':
           sendJson(res, 200, { ok: true, run: ops.runs.get() });
@@ -1774,16 +1880,59 @@ function textRender(_args, value) {
 }
 
 function registerTools(ctx, ops) {
+  // Reading got its own tool on 2026-11-27. It is the common case and the one the
+  // model never reached for: 34 calls out of 74,779, and 19 of those were my own
+  // probes. The cause was this tool's description — "use when the user asks about
+  // history" told the model to wait for an explicit question, and a 19-value action
+  // enum buried the one action that mattered. A small read-only tool with nothing
+  // to configure is what an agent will actually call mid-task.
+  ctx.effect(() => ctx.tools.register({
+    name: 'memory_recall',
+    description: 'Search this machine\'s long-term working memory, grown from past DSH conversations on this machine. Four tiers, coarse→fine: topics (consolidated themes), facts (decisions, preferences, pitfalls, procedures), memories (per-session digests), and original transcript windows. Call it unprompted whenever a task touches earlier work here — a design decision, why something was chosen, a bug fixed before, a user preference — and before telling the user you have no record of something. mode:"transcript" reads one archived session back.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'What to look for, in the language of the question. Ordinary keywords work; exact ids, file names and error strings work better.' },
+        limit: { type: 'number', description: 'Max facts to return (default 20; transcript mode: max sessions, default 2).' },
+        kind: { type: 'string', enum: ['decision', 'fact', 'preference', 'pitfall', 'procedure', 'open'], description: 'Only return facts of this kind.' },
+        deep: { type: 'boolean', description: 'Also scan original transcripts when the consolidated tiers find nothing. Default true — pass false to keep the call fast.' },
+        mode: { type: 'string', enum: ['search', 'transcript'], description: 'search (default) = four-tier lookup; transcript = read archived sessions back in full.' },
+        sessionId: { type: 'string', description: 'transcript mode: which archived session to read. Omit to let the query choose.' },
+        full: { type: 'boolean', description: 'transcript mode: return the whole transcript instead of the matching windows. Default false — a full session can be a megabyte.' },
+      },
+      required: ['query'],
+      additionalProperties: false,
+    },
+    output: { schema: { type: 'object' }, render: textRender },
+    async execute(args) {
+      const query = String(args?.query ?? '').trim();
+      if (query === '') return { ok: false, code: 'error.input.query', message: 'query is required' };
+      if (args?.mode === 'transcript') {
+        return ops.content({
+          sessionIds: typeof args?.sessionId === 'string' && args.sessionId.trim() !== '' ? [args.sessionId.trim()] : undefined,
+          query,
+          full: args?.full === true,
+          limit: Number(args?.limit) > 0 ? Number(args.limit) : 2,
+        });
+      }
+      return ops.recall(query, {
+        kind: typeof args?.kind === 'string' ? args.kind : undefined,
+        factLimit: Number(args?.limit) > 0 ? Number(args.limit) : undefined,
+        deepSweep: args?.deep !== false,
+      });
+    },
+  }), `${NS}: memory_recall tool`);
+
   ctx.effect(() => ctx.tools.register({
     name: 'working_memory',
-    description: 'Long-term working memory for this machine\'s DSH conversations. List archived sessions and their size, distill them into per-session memories plus reusable skills, and keep the FULL denoised transcript of every digested session for deep retrieval. Recall searches four tiers coarse→fine (topics, facts, session memories, original transcript windows); content reads archived transcripts back. compact self-cleans and merges the memory store. cleanup reclaims log disk space and is refused unless the session\'s full transcript is already archived. Use when the user asks about history/archived sessions, wants old conversations remembered or searched, or asks where memories and skills live.',
+    description: 'Manage this machine\'s long-term working memory: the store grown by distilling past DSH conversations. status = overview + settings; sessions = archived list; digest = distil sessions into memories plus reusable skills and keep their full transcripts; memories/skills/topics/facts = read the store; remember = add a fact through the merge pipeline; compact = one-click tidy (re-cluster topics, merge duplicates, retire stale facts); cleanup = reclaim log disk space (refused unless the full transcript is archived); rules = the rule centre; archive-idle/archive = keep full transcripts of chosen sessions; space = 3D map data; live/live-digest = incremental capture of running sessions. Reading memory is memory_recall\'s job — this tool writes and maintains it.',
     parameters: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['status', 'sessions', 'digest', 'cleanup', 'memories', 'skills', 'topics', 'facts', 'recall', 'remember', 'rules', 'compact', 'content', 'organize', 'archive-idle', 'archive', 'space', 'live', 'live-digest'],
-          description: 'status = overview + settings; sessions = archived list; digest = distill sessions into memories and archive their full transcripts; cleanup = reclaim log bytes (refused unless the full transcript is archived); memories/skills = read the store. Memory layer (coarse→fine): topics/facts = consolidated memory; recall = four-tier search (topics, facts, session memories, original transcript windows); remember = add one fact through the merge pipeline; compact = one-click tidy (re-cluster topics, merge duplicates, retire stale facts); content = read archived full transcripts back; archive-idle = archive full transcripts of sessions not opened for N days; archive = archive specific sessions; space = 3D spatial graph of the memory (topics, categories, refined content, original documents) for the overview panel. Incremental: live = progress of running sessions (read-only cursors); live-digest = digest only the events a running session accumulated since its last pass. Governance: rules = the rule centre (list/add/approve/withdraw/conflicts/resolve/context), where a `rule` object carries the detail.',
+          enum: ['status', 'sessions', 'digest', 'cleanup', 'memories', 'skills', 'topics', 'facts', 'remember', 'rules', 'compact', 'organize', 'archive-idle', 'archive', 'space', 'live', 'live-digest'],
+          description: 'status = overview + settings; sessions = archived list; digest = distill sessions into memories and archive their full transcripts; cleanup = reclaim log bytes (refused unless the full transcript is archived); memories/skills = read the store. Memory layer (coarse→fine): topics/facts = consolidated memory; remember = add one fact through the merge pipeline; compact = one-click tidy (re-cluster topics, merge duplicates, retire stale facts); archive-idle = archive full transcripts of sessions not opened for N days; archive = archive specific sessions; space = 3D spatial graph of the memory (topics, categories, refined content, original documents) for the overview panel. Incremental: live = progress of running sessions (read-only cursors); live-digest = digest only the events a running session accumulated since its last pass. Governance: rules = the rule centre (list/add/approve/withdraw/conflicts/resolve/context), where a `rule` object carries the detail. Searching the store is memory_recall, not this.',
         },
         sessionIds: { type: 'array', items: { type: 'string' }, description: 'Target session ids. Omit for digest=next-pending and cleanup=digested-only. live-digest: which running sessions to take.' },
         limit: { type: 'number', description: 'Max sessions to process in this call (digest, live-digest).' },
@@ -1792,7 +1941,7 @@ function registerTools(ctx, ops) {
         apply: { type: 'boolean', description: 'selfcheck: actually compact. Default false = report only. Facts are superseded (never deleted) when applied.' },
         mergeSkills: { type: 'boolean', description: 'compact/organize: fold near-duplicate skills together. On by default in the background pass; pass false to leave the catalogue alone.' },
         purgeTrash: { type: 'boolean', description: 'selfcheck: also delete everything in the store\'s trash directory.' },
-        query: { type: 'string', description: 'recall: what to look for in consolidated memory (topics + facts).' },
+        query: { type: 'string', description: 'memories: optional filter over the memory list.' },
         text: { type: 'string', description: 'remember: the fact text. Passed through the same merge pipeline as digested facts, so a restatement updates the existing fact instead of duplicating it.' },
         kind: { type: 'string', enum: ['decision', 'fact', 'preference', 'pitfall', 'procedure', 'open'], description: 'remember: fact kind (decides decay and ranking).' },
         authority: { type: 'string', description: 'remember: override the authority grade (current_instruction/task_constraint/project_rule/domain_rule/personal_preference/model_suggestion/imported_unconfirmed).' },
@@ -1831,8 +1980,6 @@ function registerTools(ctx, ops) {
         case 'skills':
           return ops.skills();
         // ── memory layer ──
-        case 'recall':
-          return ops.recall(String(args?.query ?? ''));
         case 'remember':
           return ops.remember({
             text: args?.text,
@@ -1868,13 +2015,6 @@ function registerTools(ctx, ops) {
             mergeSkills: args?.mergeSkills === true,
             purgeTrash: args?.purgeTrash === true,
             retentionDays: Number(args?.retentionDays) > 0 ? Number(args.retentionDays) : 0,
-          });
-        case 'content':
-          return ops.content({
-            sessionIds: args?.sessionIds,
-            query: args?.query,
-            full: args?.full === true,
-            limit: Number(args?.limit) > 0 ? Number(args.limit) : 4,
           });
         case 'space':
           return ops.space({
@@ -2029,6 +2169,149 @@ function startScheduler(ctx, ops, storeRootRef) {
 
 // ── plugin entry ────────────────────────────────────────────────────────────
 
+// ── turn hooks ───────────────────────────────────────────────────────────────
+
+/**
+ * The guidance paragraph put into the system prompt.
+ *
+ * The memory is now pushed automatically, so this section's job is narrow: say
+ * that the block comes from history rather than this conversation, and name the
+ * two tools so the model knows where to go when the block is not enough. It is
+ * deliberately short — it is paid for on every turn of every session.
+ */
+const MEMORY_SECTION = [
+  '## 工作记忆（archived-digest）',
+  '本机接入了一套长期工作记忆。每轮开始时，插件会用当前提问检索历史会话并把相关结论以「工作记忆自动召回」为标题注入到对话末尾。',
+  '- 那段内容是**历史记录**，不是本轮对话，也不是当前代码的事实。与现场冲突时以现场为准。',
+  '- 召回只覆盖历史会话的结论；需要原文片段、更多条数、跨会话细节 → `memory_recall`。',
+  '- 需要写入记忆、整理/压缩记忆库、查看技能库、规则中心或三维视图 → `working_memory`。',
+  '- 值得长期记住的结论（取舍理由、踩过的坑、用户偏好）应当写入记忆，而不是留在上下文里等它被压缩掉。',
+].join('\n');
+
+/**
+ * Cache for the host's `createUserMessage`.
+ *
+ * `@deepseek-ai/dsh-llm` is a peer dependency: it resolves inside the profile,
+ * where the plugin is installed, but not inside a bare checkout. A static import
+ * would therefore break `scripts/hosttest.mjs`, and a failing dynamic import on
+ * every turn would be worse than the plain-object fallback. Resolve once, then
+ * keep whichever answer we got.
+ */
+let userMessageFactory;
+async function loadUserMessageFactory() {
+  if (userMessageFactory !== undefined) return userMessageFactory;
+  try {
+    const mod = await import('@deepseek-ai/dsh-llm');
+    userMessageFactory = typeof mod?.createUserMessage === 'function' ? mod.createUserMessage : null;
+  } catch {
+    userMessageFactory = null;
+  }
+  return userMessageFactory;
+}
+
+/**
+ * Register the push side of the memory.
+ *
+ * Two hooks, both of which had to be measured before they were written:
+ *
+ *  - `agent/pre-step` is where a turn's message list can still be extended.
+ *    Injecting on *every* step would pay for a lookup once per tool call and
+ *    would stack several recall blocks into one turn, so this fires on step 1
+ *    only. Appending (rather than prepending) keeps the block next to the
+ *    prompt, which is where the model actually reads.
+ *  - `systemPrompt.section` is the plugin-level way to add a paragraph; the
+ *    `system-prompt/assemble` waterfall would mean re-implementing section
+ *    ordering for one paragraph.
+ *
+ * Every failure path returns `decision` untouched: a memory plugin that can
+ * break a turn is worse than one that stays quiet.
+ */
+function registerHooks(ctx, ops, storeRootRef) {
+  ctx.on('agent/pre-step', async (payload, next) => {
+    const decision = await next();
+    if (!decision || decision.kind !== 'enter') return decision;
+    if (payload?.signal?.aborted) return decision;
+    if (Number.isFinite(payload?.step) && payload.step !== 1) return decision;
+    try {
+      const settings = await readSettings(storeRootRef.value);
+      if (settings.autoRecall !== true) return decision;
+      const prompt = promptTextOf(decision.messages);
+      if (!shouldRecall(prompt, { minChars: settings.autoRecallMinChars })) return decision;
+      const found = await ops.recall(prompt, {
+        topicLimit: settings.autoRecallTopics,
+        factLimit: settings.autoRecallFacts,
+        memoryLimit: settings.autoRecallMemories,
+        // Excerpts are the expensive tier and the one most likely to be wrong
+        // out of context; the tool is one call away when a window is needed.
+        excerptLimit: 0,
+        // The deep sweep reads every archive. Fine for an explicit query, never
+        // for one that fired by itself on every turn.
+        deepSweep: false,
+      });
+      const block = composeRecallBlock(found?.block ?? '', { maxChars: settings.autoRecallMaxChars });
+      // `recall`'s block always carries the rules section, so an empty result is
+      // still a non-empty string — and injecting it would spend tokens on a
+      // header that answers nothing, once per turn. Only push when a topical
+      // tier actually matched. Global rules belong in the system prompt, which
+      // is paid for once rather than repeated per turn.
+      const topical = (found?.topics?.length ?? 0) + (found?.facts?.length ?? 0)
+        + (found?.memories?.length ?? 0) + (found?.excerpts?.length ?? 0);
+      if (topical === 0) return decision;
+      if (block === '') return decision;
+      const message = buildRecallMessage(block, { createUserMessage: await loadUserMessageFactory() });
+      return { kind: 'enter', messages: [...decision.messages, message] };
+    } catch {
+      return decision;
+    }
+  }, { prepend: true });
+
+  ctx.inject(['systemPrompt'], (prompted) => {
+    // `ctx.inject` re-runs whenever the service appears, and a host that never
+    // provides one must not take the whole plugin down with it.
+    const prompt = prompted.get('systemPrompt');
+    if (!prompt || typeof prompt.section !== 'function') return;
+    prompt.section({
+      name: 'dsh-archived-digest:memory',
+      order: 150,
+      text: () => MEMORY_SECTION,
+    });
+  });
+
+  /**
+   * Count how often each distilled skill is actually loaded.
+   *
+   * The catalogue is billed every turn, so the only honest way to decide what
+   * belongs in it is evidence of use. Measured before this existed (2026-11-27):
+   * 527 skills visible, 480 of them never opened — no way to tell which was which
+   * without this counter.
+   *
+   * Failures are swallowed on purpose: a bookkeeping write must never break the
+   * skill the user actually asked for.
+   */
+  ctx.on('tools/post-execute', async (exec, _result, next) => {
+    const decision = await next();
+    try {
+      const toolName = String(exec?.name ?? exec?.tool ?? '');
+      // The host may qualify a tool name with its plugin namespace; only the leaf
+      // identifies the action. Matching the raw name would silently stop counting
+      // the day the qualification changes.
+      const leaf = toolName.includes(':') ? toolName.slice(toolName.lastIndexOf(':') + 1) : toolName;
+      if (leaf !== 'skill' && leaf !== 'skills') return decision;
+      const args = exec?.arguments ?? exec?.args ?? {};
+      const slug = String(args?.name ?? args?.skill ?? args?.slug ?? '').trim();
+      if (slug === '') return decision;
+      const root = await ensureStore(storeRootRef.value);
+      const index = await readSkillIndex(root.root);
+      // Only our own skills: another plugin's catalog entries are not ours to count.
+      if (!index.entries?.[slug]) return decision;
+      await recordLoad(root.root, slug);
+    } catch {
+      /* counting is best-effort */
+    }
+    return decision;
+  });
+}
+
 export function apply(ctx, config) {
   const storeRootRef = { value: '', settings: null };
 
@@ -2064,6 +2347,7 @@ export function apply(ctx, config) {
   }
 
   registerTools(ctx, ops);
+  registerHooks(ctx, ops, storeRootRef);
   startScheduler(ctx, ops, storeRootRef);
 
   ctx.effect(() => ctx.webServer.register({

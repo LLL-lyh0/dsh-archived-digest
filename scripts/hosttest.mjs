@@ -8,7 +8,9 @@
  * restart.
  */
 import { apply } from '../index.js';
-import { writeSkill, writeMemory } from '../lib/memory-store.js';
+import { writeSkill, writeMemory, unmirrorSkill, removeSkill } from '../lib/memory-store.js';
+import { archiveTranscript } from '../lib/content-archive.js';
+import { RECALL_KIND, promptTextOf, shouldRecall, composeRecallBlock, buildRecallMessage } from '../lib/auto-recall.js';
 import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,7 +22,7 @@ function check(name, ok, detail) {
 }
 
 // ── fake host ──────────────────────────────────────────────────────────────
-const registered = { routes: [], tools: [], effects: [] };
+const registered = { routes: [], tools: [], effects: [], listeners: [], sections: [] };
 /** Every dispose returned by ctx.effect — run in the finally block. */
 const disposers = [];
 const fakeCtx = {
@@ -30,9 +32,20 @@ const fakeCtx = {
     if (typeof dispose === 'function') disposers.push(dispose);
     return dispose ?? (() => {});
   },
-  get() { return undefined; },
-  async get() { return undefined; },
+  get(name) {
+    // Only the prompt service is needed; it is a stub that records sections.
+    if (name === 'systemPrompt') {
+      return { section: (spec) => registered.sections.push(spec) };
+    }
+    return undefined;
+  },
   inject(names, fn) { fn(fakeCtx); return () => {}; },
+  // `agent/pre-step` is a waterfall: cordis hands each listener the next
+  // function, so the fake keeps the listener and the test supplies `next`.
+  on(name, listener) {
+    registered.listeners.push({ name, listener });
+    return () => {};
+  },
   webServer: {
     register(surface) { registered.routes.push(surface); return () => {}; },
   },
@@ -215,9 +228,164 @@ try {
     `${bread.json?.memories?.length} entries for a nonsense query`
   );
 
+  // ── auto-recall ───────────────────────────────────────────────────────────
+  // The memory used to be pull-only, and measurably nobody pulled: 34 calls in
+  // 74,779, 19 of them my own probes. These checks pin the push side — that it
+  // exists, that it appends, and that it stays inside its budget.
+  const preStep = registered.listeners.find((entry) => entry.name === 'agent/pre-step');
+  check('apply() registered the pre-step hook', Boolean(preStep), registered.listeners.map((e) => e.name).join(','));
+
+  const guidance = registered.sections.find((section) => section.name === 'dsh-archived-digest:memory');
+  const guidanceText = guidance?.text?.() ?? '';
+  check('the system prompt gains a memory section', guidanceText.includes('工作记忆'), guidance?.name);
+  check('the memory section is cheap enough to pay every turn', guidanceText.length > 0 && guidanceText.length <= 900,
+    `${guidanceText.length} chars`);
+
+  const userTurn = (text) => ({
+    kind: 'enter',
+    messages: [{ id: 'u1', role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } }],
+  });
+  const nextOf = (decision) => async () => decision;
+  const drive = (step, decision) => preStep.listener({ step, signal: { aborted: false } }, nextOf(decision));
+
+  const recalled = await drive(1, userTurn('统一 zstd 帧校验'));
+  const injected = recalled.messages?.[recalled.messages.length - 1];
+  const injectedText = String(injected?.content?.[0]?.text ?? '');
+  check('the turn gains one appended message', recalled.messages?.length === 2, `${recalled.messages?.length} messages`);
+  // Appended, not prepended: the block belongs next to the prompt. Length alone
+  // cannot tell the two apart, so the original turn must still be first.
+  check('the block is appended after the prompt', recalled.messages?.[0]?.id === 'u1' && recalled.messages?.[1]?.source?.kind === RECALL_KIND,
+    `first is ${recalled.messages?.[0]?.id}`);
+  check('the injected message is stamped as ours', injected?.source?.kind === RECALL_KIND, injected?.source?.kind);
+  check('the block says where it came from', injectedText.includes('工作记忆自动召回') && injectedText.includes('历史'),
+    injectedText.slice(0, 40));
+  check('the block carries the memory that matches the prompt', injectedText.includes('统一 zstd 帧校验'),
+    injectedText.includes('zstd') ? 'matched zstd' : 'no zstd at all');
+  check('the block stays inside its character budget',
+    injectedText.length <= 1400, `${injectedText.length} chars of a 1400 budget`);
+  check('automatic recall never pays for the excerpt tier',
+    !injectedText.includes('Original transcript excerpts'), injectedText.includes('excerpts') ? 'excerpts present' : 'none');
+
+  const idle = await drive(1, userTurn('继续'));
+  check('a prompt with no topic is left alone', idle.messages?.length === 1, `${idle.messages?.length} messages`);
+  const later = await drive(2, userTurn('统一 zstd 帧校验'));
+  check('only the first step of a turn recalls', later.messages?.length === 1, `${later.messages?.length} messages`);
+  const skipped = await preStep.listener({ step: 1, signal: { aborted: true } }, nextOf(userTurn('统一 zstd 帧校验')));
+  check('an aborted turn is left alone', skipped.messages?.length === 1, `${skipped.messages?.length} messages`);
+  // The halted decision carries messages on purpose: with an empty one the
+  // prompt guard alone would stop the hook, and the check would pass whether or
+  // not the halt guard exists.
+  const halted = await preStep.listener({ step: 1, signal: {} }, nextOf({ kind: 'halt', messages: userTurn('统一 zstd 帧校验').messages }));
+  check('a halted decision passes through untouched', halted?.kind === 'halt' && halted.messages?.length === 1, halted?.kind);
+  check('a two-character prompt is not a query', shouldRecall('继续', { minChars: 6 }) === false, 'minChars gate');
+
+  // Our own block must never become the next query, or a turn with no fresh
+  // question would recall its own recall.
+  const echo = promptTextOf([
+    { role: 'user', content: [{ type: 'text', text: '真实问题：zstd 帧校验' }], source: { kind: 'user' } },
+    { role: 'user', content: [{ type: 'text', text: '## 工作记忆自动召回' }], source: { kind: RECALL_KIND } },
+  ]);
+  check('the injected block is not reused as a query', echo === '真实问题：zstd 帧校验', echo);
+  check('a slash command is not a query', shouldRecall('/compact', { minChars: 1 }) === false, 'slash command');
+  check('punctuation alone is not a query', shouldRecall('？？？', { minChars: 1 }) === false, 'punctuation');
+
+  // Truncation must be visible and must cut on a line boundary, not mid-sentence.
+  const long = Array.from({ length: 200 }, (_, i) => `- 历史${i}：一条足够长的历史结论，用来撑爆这一轮的预算。`).join('\n');
+  const tight = composeRecallBlock(long, { maxChars: 600 });
+  check('an oversized block is truncated', tight.length <= 600 && tight.includes('已截断'), `${tight.length} chars`);
+  const keptLines = tight.split('\n').filter((line) => line.startsWith('- 历史'));
+  check('truncation lands on a line boundary',
+    tight.includes('已截断') && keptLines.length > 0 && keptLines.every((line) => line.endsWith('预算。')),
+    `${keptLines.length} kept, last: ${(keptLines[keptLines.length - 1] ?? '').slice(-12)}`);
+
+  const plain = buildRecallMessage('hi', { id: 'fixed' });
+  check('the fallback message keeps the host shape', plain.role === 'user' && plain.id === 'fixed' && plain.source?.kind === RECALL_KIND,
+    `${plain.role}/${plain.id}`);
+  const built = buildRecallMessage('hi', { createUserMessage: (spec) => ({ viaHost: true, ...spec }) });
+  check('the host constructor is used when present', built.viaHost === true && built.source?.kind === RECALL_KIND, String(built.viaHost));
+
+  // The decision is shared with every other listener on the waterfall. Growing
+  // its array in place would leak this turn's recall into whatever runs next,
+  // and the fresh-literal comparison below cannot see that — so hold one
+  // decision object across the call and measure the same array twice.
+  const shared = userTurn('统一 zstd 帧校验');
+  const before = shared.messages.length;
+  const grown = await drive(1, shared);
+  check('the hook does not mutate the decision it was handed',
+    shared.messages.length === before && grown.messages.length === before + 1,
+    `${before} -> ${shared.messages.length}, returned ${grown.messages.length}`);
+
+  // A transcript-only match proves the fixture is real: the tool's own lookup
+  // finds it in the archive. The automatic one must not, because the sweep reads
+  // every archive and that is a price a per-turn lookup may not pay.
+  await archiveTranscript(storeRoot, {
+    sessionId: 'session-host-deep',
+    extracted: { transcript: '我们把 eelgrass 锚点改成二次曲线，解决了大风浪下的漂移。' },
+    digestedAt: at(0),
+  });
+  const deepTurn = await drive(1, userTurn('eelgrass 锚点 漂移'));
+  check('a transcript-only match is not swept automatically', deepTurn.messages?.length === 1, `${deepTurn.messages?.length} messages`);
+  const deepTool = await registered.tools.find((tool) => tool.name === 'memory_recall')?.execute({ query: 'eelgrass 锚点 漂移' });
+  check('the same query does reach the archive when asked explicitly',
+    (deepTool?.excerpts ?? []).length > 0, `${(deepTool?.excerpts ?? []).length} excerpts`);
+
+  // A withdrawn skill must stop counting as a per-turn cost but keep being listed:
+  // the panel's whole point is showing what exists next to what is billed.
+  await writeSkill(storeRoot, {
+    name: 'quota-fixture',
+    description: 'A skill seeded only so the catalogue reports something to count.',
+    steps: ['seed it', 'count it'],
+  }, { foldInto: false });
   const skills = await call('GET', '/api/dsh-archived-digest/skills');
   check('/skills responds', skills.status === 200 && Array.isArray(skills.json?.skills), `${skills.json?.skills?.length} entries`);
 
+  // A withdrawn skill must stop counting as a per-turn cost but keep being listed:
+  // the panel's whole point is showing what exists next to what is billed.
+  const victim = skills.json?.skills?.[0]?.slug;
+  check('/skills reports how many reach the prompt',
+    typeof skills.json?.visible === 'number'
+      && skills.json.visible === skills.json.skills.filter((entry) => entry.mirror).length,
+    `visible ${skills.json?.visible} of ${skills.json?.skills?.length}`);
+  await unmirrorSkill(storeRoot, victim);
+  const listedAfterWithdraw = await call('GET', '/api/dsh-archived-digest/skills');
+  const withdrawnRow = listedAfterWithdraw.json?.skills?.find((entry) => entry.slug === victim);
+  check('a withdrawn skill still lists but stops counting against the prompt',
+    withdrawnRow !== undefined && withdrawnRow.visible === false
+      && listedAfterWithdraw.json.visible < skills.json.visible,
+    `${skills.json?.visible} -> ${listedAfterWithdraw.json?.visible}`);
+
+  // The quota endpoint is a POST and defaults to a dry run, so a panel bug that
+  // forgets `apply` can never withdraw anything.
+  const quotaPreview = await call('POST', '/api/dsh-archived-digest/skills/quota', {}, { 'x-dsh-archived-digest': '1' });
+  check('/skills/quota previews without changing anything',
+    quotaPreview.status === 200 && quotaPreview.json?.applied === false
+      && typeof quotaPreview.json?.wouldWithdraw === 'number',
+    `wouldWithdraw ${quotaPreview.json?.wouldWithdraw}`);
+
+  // Loads are counted from the host's tool stream, because a skill that is never
+  // loaded is a skill nobody needs. The name may arrive qualified by a plugin
+  // namespace, so the leaf identifies the action — and any other tool must not be
+  // counted at all.
+  const postExecute = registered.listeners.find((entry) => entry.name === 'tools/post-execute');
+  check('apply() registered the tool hook', Boolean(postExecute), registered.listeners.map((e) => e.name).join(','));
+  const readUsageFile = async () => {
+    try { return JSON.parse(await readFile(join(storeRoot, 'skill-usage.json'), 'utf8')); } catch { return {}; }
+  };
+  const passThrough = async () => ({ kind: 'pass' });
+  await postExecute?.listener({ name: 'read', arguments: { name: 'quota-fixture' } }, null, passThrough);
+  check('a skill named by another tool is not counted',
+    (await readUsageFile())['quota-fixture'] === undefined, JSON.stringify(await readUsageFile()));
+  await postExecute?.listener({ name: 'dsh:skill', arguments: { name: 'quota-fixture' } }, null, passThrough);
+  const usageAfterLoad = await readUsageFile();
+  check('a qualified skill load still counts',
+    usageAfterLoad['quota-fixture']?.loads === 1, JSON.stringify(usageAfterLoad['quota-fixture'] ?? null));
+  const skillsAfterLoad = await call('GET', '/api/dsh-archived-digest/skills');
+  const loadedRow = skillsAfterLoad.json?.skills?.find((entry) => entry.slug === 'quota-fixture');
+  check('/skills shows how often a skill was loaded', loadedRow?.loads === 1, `loads ${loadedRow?.loads}`);
+
+  // The seeded skill was only here to be counted; the tidy-up fixture below pins
+  // an exact catalogue size, so it has to leave the same way it arrived.
+  await removeSkill(storeRoot, 'quota-fixture', { purge: true });
   // The digest below needs a session that is on disk and worth reading.
   const target = presentRow?.sessionId;
 
@@ -246,6 +414,33 @@ try {
     (afterStatus.json?.failures ?? []).map((entry) => entry.code).join(','));
 
   // ── the agent tool ───────────────────────────────────────────────────────
+  // Reading lives in its own tool since 2026-11-27: the 19-action management tool
+  // was called 34 times in 74,779 calls, so the read path has to be reachable
+  // without knowing an action enum.
+  const recallTool = registered.tools.find((entry) => entry.name === 'memory_recall');
+  check('apply() registered the read tool alongside it', Boolean(recallTool),
+    registered.tools.map((entry) => entry.name).join(','));
+  const emptyQuery = await recallTool?.execute({ query: '   ' });
+  check('the read tool refuses an empty query', emptyQuery?.ok === false, emptyQuery?.code);
+  const readHit = await recallTool?.execute({ query: 'eelgrass 锚点 漂移' });
+  check('the read tool returns the four tiers', Array.isArray(readHit?.topics) && Array.isArray(readHit?.facts) && typeof readHit?.block === 'string',
+    `topics=${readHit?.topics?.length} facts=${readHit?.facts?.length}`);
+  const readTranscript = await recallTool?.execute({ query: 'eelgrass 锚点', mode: 'transcript' });
+  check('the read tool returns transcript windows by default',
+    readTranscript?.ok !== false && (readTranscript?.results ?? []).length > 0
+      && typeof readTranscript.results[0].transcript === 'undefined'
+      && (readTranscript.results[0].excerpts ?? []).length > 0,
+    `${readTranscript?.results?.length} sessions`);
+  const readFull = await recallTool?.execute({ query: 'eelgrass 锚点', mode: 'transcript', full: true });
+  check('the read tool returns the whole transcript when asked',
+    typeof readFull?.results?.[0]?.transcript === 'string'
+      && readFull.results[0].transcript.includes('eelgrass'),
+    `${String(readFull?.results?.[0]?.transcript ?? '').length} chars`);
+  const manageTool = registered.tools.find((entry) => entry.name === 'working_memory');
+  const manageActions = manageTool?.parameters?.properties?.action?.enum ?? [];
+  check('the management tool no longer hides the read actions', !manageActions.includes('recall') && !manageActions.includes('content'),
+    manageActions.join(','));
+
   const tool = registered.tools.find((entry) => entry.name === 'working_memory');
   const toolStatus = await tool.execute({ action: 'status' });
   check('tool status works', toolStatus?.ok === true && toolStatus.counts.archived > 0, `archived=${toolStatus?.counts?.archived}`);
@@ -410,7 +605,12 @@ try {
     `${afterFold} → ${afterOptOut}`);
 
   const failed = results.filter((entry) => !entry.ok);
-  console.log(`\n${failed.length === 0 ? 'all' : failed.length + ' of'} ${results.length} checks passed`);
+  if (failed.length === 0) {
+    console.log(`\nall ${results.length} checks passed`);
+  } else {
+    console.log(`\n${failed.length} of ${results.length} checks FAILED:`);
+    for (const entry of failed) console.log(`  - ${entry.name}`);
+  }
   process.exitCode = failed.length === 0 ? 0 : 1;
 } finally {
   // Release every effect first: the scheduler holds a live interval, so without

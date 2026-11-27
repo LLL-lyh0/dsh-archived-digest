@@ -34,6 +34,7 @@ window.__ModuleLoader__.load({
       memory: 'api/dsh-archived-digest/memory',
       skills: 'api/dsh-archived-digest/skills',
       skill: 'api/dsh-archived-digest/skill',
+      quota: 'api/dsh-archived-digest/skills/quota',
       run: 'api/dsh-archived-digest/run',
       settings: 'api/dsh-archived-digest/settings',
       digest: 'api/dsh-archived-digest/digest',
@@ -177,6 +178,15 @@ window.__ModuleLoader__.load({
         mirrorOk: '已发布到技能中心',
         mirrorOccupied: '同名技能已存在，未覆盖',
         mirrorFailed: '发布失败',
+        // The catalogue is injected into every turn's prompt, so its size is a
+        // standing cost. These strings always name the billed number, not the total.
+        quotaVisible: '每轮可见',
+        quotaHint: '只有这里计数的技能会进入提示词。撤下的仍留在记忆库、仍可检索、可随时恢复。',
+        quotaTidy: '整理目录',
+        quotaBusy: '整理中…',
+        quotaTight: '目录已在预算内，没有需要撤下的条目。',
+        quotaWithdrawn: '已撤下：',
+        quotaHidden: '已从目录撤下（可恢复）',
         search: '搜索…',
         memorySource: '来源会话',
         // settings
@@ -408,6 +418,13 @@ window.__ModuleLoader__.load({
         mirrorOk: 'Published to skills center',
         mirrorOccupied: 'Name taken, not overwritten',
         mirrorFailed: 'Publish failed',
+        quotaVisible: 'In every prompt',
+        quotaHint: 'Only the skills counted here reach the prompt. Withdrawn ones stay in the store, stay searchable, and can be put back.',
+        quotaTidy: 'Tidy catalogue',
+        quotaBusy: 'Tidying…',
+        quotaTight: 'The catalogue is already inside its budget; nothing to withdraw.',
+        quotaWithdrawn: 'Withdrawn:',
+        quotaHidden: 'Withdrawn from catalogue (restorable)',
         search: 'Search…',
         memorySource: 'Source session',
         settingsTitle: 'Settings',
@@ -1694,6 +1711,8 @@ window.__ModuleLoader__.load({
       const [sessionList, setSessionList] = React.useState([]);
       const [memoryList, setMemoryList] = React.useState([]);
       const [skillList, setSkillList] = React.useState([]);
+      const [quotaBusy, setQuotaBusy] = React.useState(false);
+      const [quotaNote, setQuotaNote] = React.useState('');
       const [run, setRun] = React.useState(null);
       const [error, setError] = React.useState('');
       const [notice, setNotice] = React.useState('');
@@ -1764,6 +1783,33 @@ window.__ModuleLoader__.load({
           .then((data) => setSkillList(Array.isArray(data?.skills) ? data.skills : []))
           .catch((caught) => setError(String(caught?.message ?? caught)));
       }, []);
+
+      /**
+       * Tidy the visible catalogue.
+       *
+       * Dry run first, then apply: both numbers come from the same server
+       * function, so the panel cannot promise one count and withdraw another.
+       * Nothing is deleted — a withdrawn skill keeps its store copy.
+       */
+      const organizeQuota = React.useCallback(async () => {
+        setQuotaBusy(true);
+        setQuotaNote('');
+        setError('');
+        try {
+          const preview = await postJson(API.quota, { apply: false });
+          if (!(Number(preview?.wouldWithdraw) > 0)) {
+            setQuotaNote(t.quotaTight);
+            return;
+          }
+          const done = await postJson(API.quota, { apply: true });
+          setQuotaNote(`${t.quotaWithdrawn} ${Number(done?.withdrawn) || 0}`);
+          await loadSkills();
+        } catch (caught) {
+          setError(String(caught?.message ?? caught));
+        } finally {
+          setQuotaBusy(false);
+        }
+      }, [loadSkills, t]);
 
       const loadMemoryLayer = React.useCallback(() => {
         return fetchView(API.facts)
@@ -2413,11 +2459,27 @@ window.__ModuleLoader__.load({
           : null,
       );
 
+      const visibleSkills = skillList.filter((entry) => entry.visible).length;
       const skillsTab = h('div', { className: 'ad-card' },
         h('div', { className: 'ad-row' },
           h('div', { className: 'ad-card-title', style: { flex: '1 1 auto' } }, `${t.tabSkills} (${skillList.length})`),
           h('button', { type: 'button', className: 'ad-btn ad-btn-ghost', onClick: loadSkills }, t.reload),
         ),
+        // The catalogue is a per-turn cost, so the tab leads with the number that
+        // is actually billed rather than the number of skills that exist.
+        h('div', { className: 'ad-stats' },
+          h(Stat, { label: t.quotaVisible, value: `${visibleSkills} / ${skillList.length}` }),
+        ),
+        h('div', { className: 'ad-row' },
+          h('div', { className: 'ad-hint', style: { flex: '1 1 auto' } }, t.quotaHint),
+          h('button', {
+            type: 'button',
+            className: 'ad-btn ad-btn-ghost',
+            onClick: organizeQuota,
+            disabled: quotaBusy,
+          }, quotaBusy ? t.quotaBusy : t.quotaTidy),
+        ),
+        quotaNote ? h('div', { className: 'ad-hint' }, quotaNote) : null,
         skillList.length === 0
           ? h('div', { className: 'ad-hint' }, t.skillsEmpty)
           : skillList.map((entry) => h('div', { className: 'ad-item', key: entry.slug },
@@ -2433,7 +2495,11 @@ window.__ModuleLoader__.load({
                     ? h('span', { className: 'ad-tag ad-tag-err', title: String(entry.mirrorError) }, t.mirrorFailed)
                     : entry.mirror
                       ? h('span', { className: 'ad-tag ad-tag-ok', title: entry.mirror }, t.mirrorOk)
-                      : null,
+                      : entry.unmirroredAt
+                        // Withdrawn on purpose, not failed: say so, or the row reads
+                        // like a publishing bug the user should chase.
+                        ? h('span', { className: 'ad-tag', title: relativeDate(entry.unmirroredAt) }, t.quotaHidden)
+                        : null,
                 Array.isArray(entry.sources) ? entry.sources.slice(0, 5).map((source) => h('span', { className: 'ad-tag', key: source }, shortId(source))) : null,
                 h('span', null, relativeDate(entry.updatedAt)),
               ),

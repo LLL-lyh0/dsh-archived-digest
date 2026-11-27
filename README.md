@@ -167,13 +167,31 @@ $DSH_HOME/archived-digest/
 | body | description + whenToUse + steps + pitfalls + verification | 主判据；description 是那句话的问题陈述，正是重复项会复述的东西 |
 | coverage | 双方 steps 互相解释的程度，**取两个方向的较小值** | 区分「换个说法的同一套流程」与「窄技能只是宽技能的特例」——单向覆盖率会把后者误判成前者 |
 
-阈值用真实目录标定，不是拍的：**报告 0.50（18 对）、自动归并 0.62（4 个簇）**。不对称是故意的——假合并会静默毁掉一条独立教训，假不合并只是多一个目录条目，所以自动归并的线必须高于报告线。
+阈值用真实目录标定，不是拍的。**旧值 0.62 是一条从未生效的线**：在 526 条真实技能上跑完全部 138,075 个配对，全库最高的一对「最近邻」相似度只有 **0.612**（`mnemon-delegated-review-tool-fallback` ↔ `mnemon-review-channel-unavailable-triage`），`>= 0.62` 的条目是 **0 个**——也就是说「自动归并」上线以来一次都没触发过，而且在这套库里永远不可能触发。按分布重新标定后是 **报告 0.45（127 对）、自动归并 0.55（16 对 / 7 个簇 / 21 条，最大簇 8 条）**。不对称是故意的——假合并会静默毁掉一条独立教训，假不合并只是多一个目录条目，所以自动归并的线必须高于报告线；0.55 之下 21 条属于 7 个真重复簇（最大那个 8 条全是「被委派做 mnemon 复核但工具没绑定」的同一件事），0.45–0.55 之间的 111 对留给人工确认。
 
 **写的时候就折，而不是事后补。** `writeSkill` 新建技能前先问 `bestHomeFor`：如果已有技能教的是同一件事，新技能**写进那个已有条目**（步骤/坑/验证合并、sources 追加那个会话），不新增条目。事后归并要靠有人想起来点一次「一键整理」，而写时归并是自动的。`foldInto: false` 可以显式退出。它只会归到**已经存在**的 slug，所以不可能凭空造出或删掉技能。
 
 **合并只归档，不删除。** 技能的移除走 `skill-trash/<slug>-<时间戳>/`，目录里是完整的 SKILL.md。这一点是自动合并能成立的前提：事实台账一直是「取代而非删除」，技能却不是——合并原本会直接 `rm` 掉目录，一次错判就永久毁掉一条教训。现在目录同样变小（目录大小才是每轮付费的东西），但落选的那份还能捞回来，盘上也看得见。只有显式 purge 才会跳过归档。
 
 **合并按簇执行，不按对。** 簇 A≈B≈C 里，按对合并会把 C 的步骤写进 B、随后又把 B 删掉，C 的内容就丢了。现在每簇只写一次，把全簇的 steps / pitfalls / verification / **sources** 都并进存活者——最后这一项有单独的回归断言：`writeSkill` 的去重只认 `sessionId`，不显式传 losers 的 sources 就会丢掉，存活者会看起来「只来自一个会话」，从而在之后的排序与合并里被低估。
+
+### 蒸馏时先看目录：不要再造一个近义词
+
+只靠事后归并治不住重复，因为**提炼那一刻的模型根本不知道目录里已经有什么**：`lib/distill.js` 的 prompt 里只有本次会话，模型每次都在 500 多条已有技能之外重新发明一个名字。于是同一件教训被拆成 `delegated-review-without-tool-bindings`、`mnemon-delegated-review-with-missing-tools`、`delegated-memory-review-without-tool-bindings` 等 10 条。
+
+现在 `catalogueContext()` 会用本次会话文本对全部技能的 description 打分，取最相近的 36 条（≤2,200 字符）作为「已有目录」段插进 prompt，并明说规则：*如果下面某条已经是同一件教训，就**逐字复用**那个名字*。这是把去重从「事后合并」前移到「生成时就不重复」——后者便宜得多，而且不会误伤。
+
+### 目录配额：只有「每轮可见」的才是付费的
+
+技能目录每轮都在付费：本机 526 条技能的「名字 + 描述」合计 **53,778 字符 ≈ 24,445 token／轮**，而其中 **92.8%（480 条）从未被加载过一次**。这 526 个目录还全部发布在 `$DSH_HOME/skills`（每个都带 `<!-- dsh-archived-digest:mirror -->` 标记），把全局技能目录整个占满了。
+
+所以加了一层**配额**：`mirrorQuota` 只在**镜像**里做减法，本地库一行都不动。
+
+- 保留判据：**被加载过**（`skill-usage.json` 里有 `loads > 0`）、**最近 `mirrorRecentDays`（默认 30）天产出的**、或者被显式 pin 住的；其余从 `$DSH_HOME/skills` 撤下。
+- 超出 `mirrorMaxVisible`（默认 120）时按 `loads` 降序 → 最近加载时间 → 产出时间 → slug 排序截断；**pin 住的条目先占位**，不会被 cap 切掉（这一条有回归断言，最初的实现就是纯 `slice(0, max)`，把调用方明确要保护的条目切掉了）。
+- 撤下 = `unmirrorSkill`，只删镜像那份、并在索引里记 `mirror: null` + `unmirroredAt`；**本地库的 `SKILL.md` 原样保留**，所以仍可检索、仍能用 `remirrorSkill` 一键放回。手工技能（不带标记的）永不触碰。
+- 面板技能页多一个「每轮可见 N / M」的读数，条目上撤下的那条显示「已从目录撤下（可恢复）」而不是「发布失败」——这两件事在界面上必须分得开。
+- 执行时机：`compact()` 的第 4 步自动跑（默认 `mirrorQuota: true`），面板「整理目录」按钮走 `/skills/quota`。**默认 dry-run**：`apply` 必须显式传 `true`，所以面板上一个漏传参数的 bug 不会悄悄缩表。
 
 **为什么用并查集聚类而不是逐对合并。** 三个互相相似的技能 A≈B≈C，逐对合并的结果取决于排序：先合 B→A 会让 C 指向一个已经不存在的技能；先合 C→B 会让 A 落单而 B 消失。两种都是错的，而且引入输入顺序依赖。并查集一次成簇，簇内按「细节数 → sources 数 → slug」选存活者，结果与输入顺序无关（有断言钉住）。
 
@@ -185,9 +203,17 @@ $DSH_HOME/archived-digest/
 
 ## Agent 工具
 
-注册了一个 `working_memory` 工具，所以你也可以直接在对话里让它干活：
+注册了**两个**工具：一个只读、一个管理。
 
 ```
+memory_recall
+  query: ...            # 必填
+  limit / kind / deep   # 事实条数 / 只要某一类（decision、pitfall…）/ 是否扫描归档原文
+  mode: transcript      # 读回某个归档会话；sessionId 指定会话，full: true 取整份原文（默认只给命中窗口）
+```
+
+```
+working_memory
 action: status       # 库存与进度
 action: sessions     # 列出归档会话
 action: digest       # 提炼（可带 sessionIds）
@@ -197,7 +223,6 @@ action: skills       # 技能列表
 # 记忆层
 action: topics       # 聚合出的主题
 action: facts        # 事实台账（含失效历史）
-action: recall       # 检索记忆（query=...）
 action: remember     # 手动加一条事实，走同一套合并管线
 action: compact      # 一键整理：重算主题、合并技能、按保留期退休失效事实
 # 进行中会话
@@ -207,11 +232,29 @@ action: live-digest  # 对进行中会话做只读增量提炼
 action: rules        # 规则中心：list / add / approve / withdraw / conflicts / resolve / context
                      # 细节放在嵌套的 rule 对象里：rule: { action, text, type, strength, scope, reason, condition, id, key, resolution, maxChars }
 action: space        # 三维记忆地图数据（类 → 主题 → 提炼内容 → 原始文档）
-action: content      # 原文归档：按会话或关键词取原文片段
 action: organize     # 同 compact（面板「一键整理」走这条路）
 action: archive-idle # 归档久未打开的会话原文（不删任何东西）
 action: archive      # 归档指定会话原文
 ```
+
+**为什么这次拆开就成立了？** 上面「工具签名也要省」那节记过一次失败：拆成两个工具反而更贵，因为工具按注册计费。那次拆失败的原因是拆错了方向——两个工具**都在做管理**，一次调用还是要在 19 个 action 里挑。这次拆的是**调用频率**：读（`memory_recall`，4 个参数，是模型真正会在任务中途自发调用的那个）与管理（`working_memory`，写和维护）。新工具必须同时在 profile 的 `toolTrim.allow` 里登记，否则会被 token-optimizer 直接裁掉——这一步漏了，工具注册成功但模型看不见。
+
+### 自动召回：把记忆推给模型，而不是等它来拿
+
+这是本轮最重要的一条，因为它是被**用数据**逼出来的。全库 524 个会话、74,779 次工具调用里，`working_memory` 只出现 **34 次（0.045%）**，分布在 8 个会话；其中 **19 次是我自己开发期的探针**，真实业务写入只有 9 次，**真实工作里的检索只有 1 次**（2026-11-25 的一次建模复盘）。同期 `mnemon_*` 13 次、`hindsight_*` 4 次——不是这个插件特别不受欢迎，而是**没有任何一个记忆工具会被主动打开**。
+
+根因写在工具描述里：原来的 description 结尾是 *"Use when the user asks about history/archived sessions, wants old conversations remembered or searched…"*——只在「用户主动问历史」时才用。模型严格遵守了这句话，所以任务中途永远不触发。
+
+现在 `agent/pre-step` 钩子每轮做一次检索（`lib/auto-recall.js`），命中了就**追加**一条带自己 `source.kind` 的用户消息：
+
+- 只在 `step === 1`、`decision.kind === 'enter'`、未 abort 时跑，且只取**最后一条真实用户消息**当查询（拼全史会让早已放弃的话题压过当前问题）。
+- 有最小长度门槛、拒绝纯斜杠命令与纯标点；**4 个层都空就不注入**——`recall()` 的 `block` 在无规则时也会返回一个 `## 规则约束` 标题，所以「block 非空」根本不能当作「有东西」。
+- 不传 `excerptLimit`、显式 `deepSweep: false`：每轮都扫一遍全部归档是 2M 字符的账单。
+- 预算 1,400 字符，超出按**行边界**截断并明写「已截断」——静默截在半句上是让模型把半句当结论。
+- 块里明写「这是历史结论，不是本轮对话；与现场冲突时以现场为准」，末尾指路 `memory_recall`。
+- 注入的消息带 `source.kind = plugin:dsh-archived-digest:auto-recall`，所以下一轮的钩子能认出「这是我自己写的」，不会把自己的块当成新问题再查一遍。
+- 系统提示里另加一段 5 行说明（`category` 由 `ctx.inject(['systemPrompt'])` 注入），告诉模型「每轮会推历史结论给你、要更深就去 `memory_recall`」。
+- 全部开关在设置里：`autoRecall` / `autoRecallMinChars` / `autoRecallMaxChars` / `autoRecallTopics` / `autoRecallFacts` / `autoRecallMemories`，默认开。
 
 会话预览已经移除。它原本用于「提炼前先看看这个会话值不值得提炼」，但真机 54 个可提炼会话里有 4 个根本没有可展示的用户/助手文字，预览对它们只能显示一句错误；而它换来的却是一整条后端解码链路、一套分段协议和 9 条断言。需要判断会话价值时，看会话行上的状态徽章与字节数就够了。
 
@@ -308,8 +351,8 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:58902/api/dsh-archived
 
 ```bash
 node scripts/selftest.mjs      # 解码 / 提炼 / 清理 / JSON 修复 / 截断收缩 / 去噪，23 项
-node scripts/hosttest.mjs      # 假 ctx 挂载整个 Host（含治理层、整理开关、技能折入），56 项
-node scripts/clienttest.mjs    # 迷你 React 渲染面板（含 6 个 tab）+ 三视图几何 + 淡出层，124 项
+node scripts/hosttest.mjs      # 假 ctx 挂载整个 Host（含两个工具、自动召回钩子、治理层、整理开关、技能折入、目录配额路由与加载计数），94 项
+node scripts/clienttest.mjs    # 迷你 React 渲染面板（含 6 个 tab）+ 三视图几何 + 淡出层 + 目录配额读数，130 项
 node scripts/memorytest.mjs    # 事实合并 / 时效 / 主题 / 检索 / 单一相关性下限，29 项
 node scripts/tiers-test.mjs    # 四层召回 / 原文扫描 / 一键整理 / 三维场景跨度 / 归档闲置，18 项
 node scripts/livetest.mjs      # 实时会话范围 / 静默窗口 / 清理不变式，21 项
@@ -320,6 +363,12 @@ node scripts/rulestest.mjs     # 权威链 / 受限期条件 / 冲突裁决 / �
 node scripts/skillmatchtest.mjs # 技能近义判定 / 并查集聚类 / 写时折入 / 归档不删除，23 项
 node scripts/skillcompat.mjs  # SKILL.md 对技能中心可解析，23 项
 node scripts/mirrortest.mjs   # 技能发布与不覆盖用户技能，14 项
+node scripts/skillusage.mjs   # 目录配额：保留判据 / cap 排序 / pin / 撤下与恢复 / 不碰手工技能，13 项
+node scripts/distilltest.mjs  # 蒸馏 prompt 里的「已有目录」段落：排序、截断、位置，9 项
+node scripts/autorecall-mutate.mjs # 自动召回的 15 个反向验证（每个变异必须让对应用例变红）
+node scripts/distill-mutate.mjs    # 目录提示的 7 个反向验证
+node scripts/skillusage-mutate.mjs # 目录配额的 11 个反向验证
+node scripts/usagecount-mutate.mjs # 加载计数的 2 个反向验证（工具名带命名空间、面板读用量）
 node scripts/e2e.mjs          # 真实归档会话（63.6 MB / 4063 轮）走完提炼 → 事实 → 主题
 node scripts/livee2e.mjs      # 真实未归档会话（27 MB / 501 轮）同样走完整条路
 node scripts/seqprobe.mjs <session-id>  # 打印该会话的 seq 水位线与 compaction 取证
@@ -422,6 +471,18 @@ node scripts/relevancecalibrate.mjs # 在真实库上重测相关性下限的落
 修完后两处都改成了**可调用的纯函数**：`fitZoomFor(nodes, width, height)` 扫 12 个 yaw × `pitch -1.2..1.21` 的投影包围盒，取最坏那个定缩放（`1.359`，840 个姿态 `0/816` 出界），并 export 给测试直接跑真实算术；渲染器里则用读源码的结构门禁钉住「字号不得再乘 `fitZoom`」「`SPACE_CAMERA` 必须有定义」「不得再用 `room / maxR`」。
 
 **写这类门禁时踩的两个坑，都值得记下来。** 一是正则太宽：`/const size = [^;]*/` 匹配到的其实是时间轴里的 `const size = granularity === 'hour' ? 13 : 10`，必须锚到 `item.size` 才指向地图。二是**绝对阈值抓不住「被压扁一半」**：`sphereDir()` 曾经把 `y` 忘了乘 `radius`，把场景压成 2 单位厚的圆盘（主题的 y 从 `-2.2..1.3` 变成 `-133.6..113.8`）。把 `y` 改回去重跑，`y` 跨度只从 `155` 降到 `86`——`assert(spread('y') > 20)` 依然全绿，等于假门禁。改成「每轴跨度不得低于最宽轴的一半」（`86/177 = 0.49` 转红，健康态 `155/177 = 0.88`）才真的抓住它。**教训**：先量「东西在画布上占多少像素」，再怀疑数据；而门禁本身也要用变异证明它会红，否则它只是安慰。
+
+**一个阈值高于整条分布，就是一段永远不会执行的代码。** `SKILL_AUTO_MERGE_THRESHOLD = 0.62` 看起来很保守，实测全库 526 条技能的**最高**最近邻相似度是 `0.612`——所以「自动合并」从上线起就没触发过，而且在这套库上永远不可能触发。更麻烦的是这种缺陷**完全静默**：没有报错、没有日志、测试也是绿的（因为测试用的是自己造的相似对）。发现它的唯一办法是把整条分布打出来：`>=0.9:0 / >=0.8:0 / >=0.75:0 / >=0.7:0 / >=0.65:0 / >=0.62:0 / >=0.6:3 / >=0.55:21 …`。同样的形状也出现在「记忆没被使用」上：`34 / 74,779` 次调用，其中 19 次还是我自己写的探针——**功能是否被用，是可以量的，不要猜**。
+
+**第一次用探针量这条分布时，量出的结论是反的。** 我传了 `skillSimilarity(bodyA, bodyB)`，得到「全库 0 对相似、517 个独立簇」——和肉眼可见的 10 条同义技能直接矛盾。真签名是 `skillSimilarity(entryA, entryB)`，内部再调 `skillBody(entry)`，而 `skillBody` 对非对象直接 `return ''`，于是 `similarity('','') === 0`。**当测量结果与肉眼观察冲突时，先怀疑探针**：这次的错是「打了个恒为 0 的函数」，它的输出恰好长得像一个结论。
+
+**变异锚点在文件里出现两次，变异就等于没做。** `if (existing !== null && !existing.includes(MIRROR_MARKER)) {` 在 `lib/memory-store.js` 里出现两次（写路径 `mirrorSkill`、撤下路径 `unmirrorSkill`），`String.replace` 只替换第一处：写路径被改了，撤下路径原样，行为完全不变，于是变异报 `MISS`。修法是把锚点加长到含只有撤下路径才有的下一行。**规矩**：做文本变异前先数 `orig.split(from).length - 1`，大于 1 就必须加长锚点。
+
+**给测试的假 ctx 加新钩子，会连带炸掉别的门禁脚本。** `registerHooks` 用了 `ctx.on(...)` 与 `ctx.inject(...)` 之后，`tiers-test` 的 stub 没有这两个方法，`apply()` 直接 `TypeError: ctx.on is not a function`，整套 18 条用例全红——看起来像功能回归，其实是 stub 落后。同一轮还踩到第二个：工具从一个变两个之后，`tools.register` 用「后注册覆盖」的写法只留下最后一个，于是 `tiers-test` 拿去调 `recall` 的是管理工具，报 `unknown action`。两个都改成**按名字**取（`registeredTools.get('memory_recall')`）才稳。
+
+**三条「永远为真」的断言，都是自己写出来的。** ① `typeof skills.json?.visible === 'number'`——任何数字都过，把 `visible` 写成常量 `true` 也咬不住；② 给 GET 路由加 `req.method !== 'GET'` 守卫并写一条「GET 不能撤下技能」的断言——测试 harness 的 GET **不带 body**，`apply` 永远 false，守卫删掉照样绿；③ 给 op 的 `apply = false` 默认值做变异——路由**总是显式传** `apply`，默认值只影响工具直调，和路由断言无关。三条都改成了「断言那个真的决定行为的表达式」。
+
+**绝不要用 PowerShell 的 `Get-Content` / `Set-Content` 改含中文的 UTF-8 源码。** 这条代价最大：为在 `scripts/hosttest.mjs` 里追加一个 import，用了 `(Get-Content .\f -Raw) -replace ... | Set-Content -Encoding utf8 .\f`——PS 5.1 的 `Get-Content -Raw` 按 **ANSI/GBK** 解码 UTF-8，中文全变乱码，`Set-Content` 又把它写回，文件从此 `SyntaxError`，并且被加了 BOM。逆向恢复只到八成：把乱码字符逐字按 GBK 反查回字节能还原大部分（`unknown chars: 0`），但 3 字节 UTF-8 与 2 字节 GBK 的**长度错位**会永久吃掉每个中文字符串结尾前的一两个字，59 行需要逐个重建；用 `git show HEAD:` 的原文按 ASCII 骨架匹配能救回老行，剩下的必须手写。**正确的批量改文件方式**：`edit` 工具，或 node 脚本 `readFileSync(..., 'utf8')` + `writeFileSync`。同一族的坑还有：PowerShell here-string 里含 `)` 的 JS 会被 PS 解析坏（`SyntaxError: missing ) after argument list`），**调试脚本一律先落盘再跑**。
 
 ## 许可
 

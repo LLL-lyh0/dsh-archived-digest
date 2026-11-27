@@ -43,6 +43,10 @@ async function check(name, fn) {
 
 // Scratch store + minimal Cordis ctx stub.
 const storeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ad-tiers-'));
+// Two tools are registered now: `memory_recall` reads and `working_memory`
+// manages. Capture by name — keeping the last registration would silently hand
+// every call below to the read tool.
+const registeredTools = new Map();
 let toolDef = null;
 let routeDef = null;
 const cleanups = [];
@@ -54,8 +58,19 @@ const ctx = {
     cleanups.push({ label, cleanup });
     return cleanup;
   },
-  tools: { register: (def) => { toolDef = def; return def; } },
+  tools: {
+    register: (def) => {
+      registeredTools.set(def.name, def);
+      if (def.name === 'working_memory') toolDef = def;
+      return def;
+    },
+  },
   webServer: { register: (def) => { routeDef = def; return def; } },
+  // The hook surface: `apply` registers an `agent/pre-step` listener and one
+  // system-prompt section. This test does not drive them, it only needs the
+  // registration to succeed.
+  on: () => () => {},
+  inject: () => {},
   slots: {},
 };
 
@@ -71,7 +86,24 @@ for (const { cleanup } of cleanups) { try { cleanup?.(); } catch { /* ignore */ 
 cleanups.length = 0;
 
 assert.ok(toolDef, 'the working_memory tool must be registered');
-const call = (action, args = {}) => toolDef.execute({ action, ...args });
+const readDef = registeredTools.get('memory_recall');
+assert.ok(readDef, 'the memory_recall tool must be registered');
+// Reading and managing are two tools now. The checks below were written against
+// one tool, so route the two read actions to the tool that owns them rather than
+// teaching every call site a new surface.
+const call = (action, args = {}) => {
+  if (action === 'recall') return readDef.execute({ query: String(args.query ?? '') });
+  if (action === 'content') {
+    return readDef.execute({
+      query: String(args.query ?? ''),
+      mode: 'transcript',
+      sessionId: Array.isArray(args.sessionIds) ? args.sessionIds[0] : undefined,
+      full: args.full === true,
+      limit: args.limit,
+    });
+  }
+  return toolDef.execute({ action, ...args });
+};
 
 // Seed: one session with a digest memory and an archived transcript.
 const sessionId = 'session-tiertest-0001';
@@ -174,12 +206,15 @@ await check('a short query reaches a memory whose summary is about it', async ()
   return `${out.memories.length} memor(ies), top = ${String(out.memories[0].title).slice(0, 24)}`;
 });
 
-await check('recall with no query still returns the store overview', async () => {
-  const out = await call('recall', { query: '' });
+await check('the store overview is reachable without a query', async () => {
+  // The read tool refuses an empty query on purpose — an untargeted lookup is
+  // how the old ratio scorer produced confident nonsense. The overview lives on
+  // the management tool instead.
+  const out = await call('status');
   assert.strictEqual(out.ok, true);
-  assert.ok(out.stats.memories >= 1);
-  assert.ok(out.stats.archived >= 1);
-  return `memories=${out.stats.memories}, archived=${out.stats.archived}`;
+  assert.ok(out.counts.memories >= 1);
+  assert.ok(out.counts.archived >= 1);
+  return `memories=${out.counts.memories}, archived=${out.counts.archived}`;
 });
 
 await check('content returns excerpts by default', async () => {
@@ -192,7 +227,7 @@ await check('content returns excerpts by default', async () => {
 });
 
 await check('content returns the full transcript on request', async () => {
-  const out = await call('content', { sessionIds: [sessionId], full: true });
+  const out = await call('content', { sessionIds: [sessionId], query: '重命名', full: true });
   const row = out.results[0];
   assert.strictEqual(row.transcript, transcript, 'full transcript round-trips');
   return `${row.chars} chars`;
@@ -223,7 +258,7 @@ await check('archive round-trips and is idempotent', async () => {
 await check('the content tier is readable without a health endpoint', async () => {
   // `/health` used to carry these numbers as one more place duplicating the
   // snapshot; the archive tier is now read directly from `/content`.
-  const out = await call('content', {});
+  const out = await call('content', { query: '重命名' });
   assert.strictEqual(out.ok, true);
   assert.ok(out.total >= 1, 'content reports archived sessions');
   assert.ok(Array.isArray(out.results) && out.results.length >= 1, 'content returns readings');
