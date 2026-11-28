@@ -115,6 +115,18 @@ check('failures of unrelated kinds do not reorder anything', () => {
   return 'unchanged';
 });
 
+check("a 5xx parks the route for two minutes, not six hours", () => {
+  let now = 1000;
+  const health = createRouteHealth({ now: () => now });
+  health.noteFailure("amd", "SERVER");
+  assert.strictEqual(health.order(chain())[3].provider, "amd", "the broken route must move back");
+  now += 61 * 1000;
+  assert.strictEqual(health.order(chain())[3].provider, "amd", "a 502 is still a 502 a minute later");
+  now += 60 * 1000;
+  assert.strictEqual(health.order(chain())[2].provider, "amd", "two minutes later it is back in place");
+  return "2 min";
+});
+
 const failed = results.filter((entry) => !entry.ok);
 if (failed.length === 0) {
   console.log(`\nall ${results.length} checks passed`);

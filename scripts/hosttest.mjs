@@ -7,7 +7,7 @@
  * (route dispatch, origin fence, settings round-trip, run registry) without a
  * restart.
  */
-import { apply } from '../index.js';
+import { apply, planSchedule, DRAIN_MIN_BACKLOG } from '../index.js';
 import { writeSkill, writeMemory, unmirrorSkill, removeSkill } from '../lib/memory-store.js';
 import { archiveTranscript } from '../lib/content-archive.js';
 import { RECALL_KIND, promptTextOf, shouldRecall, composeRecallBlock, buildRecallMessage } from '../lib/auto-recall.js';
@@ -621,6 +621,44 @@ try {
   check('folding can be opted out of explicitly',
     afterOptOut === afterFold + 1 && unfolde?.foldedFrom === null,
     `${afterFold} → ${afterOptOut}`);
+
+  // Scheduling policy is a pure function, so the queue arithmetic is testable
+  // without waiting half an hour for a timer.
+  const calm = planSchedule({ pending: 3, livePending: 1, autoMaxPerRun: 3, liveMaxPerRun: 2 });
+  check('a short queue keeps the configured batch',
+    calm.drain === false && calm.archive === 3 && calm.live === 2 && calm.again === false,
+    JSON.stringify(calm));
+
+  const backlog = planSchedule({ pending: 100, livePending: 175, autoMaxPerRun: 3, liveMaxPerRun: 2 });
+  check('a long queue widens the batch and keeps pulling',
+    backlog.drain === true && backlog.archive === 8 && backlog.live === 8 && backlog.again === true,
+    JSON.stringify(backlog));
+
+  const almost = planSchedule({ pending: 30, livePending: 0, autoMaxPerRun: 3, liveMaxPerRun: 2 });
+  check('a queue narrow enough to finish tonight stops pulling',
+    almost.archive === 8 && almost.again === false,
+    JSON.stringify(almost));
+
+  const threshold = planSchedule({ pending: DRAIN_MIN_BACKLOG, livePending: 0 });
+  check('the drain threshold is the one the constant promises',
+    threshold.drain === true && planSchedule({ pending: DRAIN_MIN_BACKLOG - 1, livePending: 0 }).drain === false,
+    `${DRAIN_MIN_BACKLOG}`);
+
+  check('the configured batch is never shrunk to drain faster',
+    planSchedule({ pending: 40, livePending: 0, autoMaxPerRun: 20, liveMaxPerRun: 20 }).archive === 20,
+    '20 stays 20');
+
+  // A timer is the one thing this harness cannot fast-forward, so the wiring
+  // between the policy and the interval is pinned in the source instead: the
+  // gate has to look at the backlog before it decides to wait.
+  const hostSource = await readFile(new URL('../index.js', import.meta.url), 'utf8');
+  const gateIndex = hostSource.indexOf('if (!backlogPlan.drain');
+  const gateLine = gateIndex < 0 ? '' : hostSource.slice(gateIndex, gateIndex + 120).split(String.fromCharCode(10))[0];
+  check('the wait is skipped while there is a backlog',
+    gateLine.includes('drain'), gateLine.slice(0, 80));
+
+  check('a finished batch that still has work re-arms the timer immediately',
+    hostSource.includes('if (backlogPlan.again) lastRunAt = 0;'), 'lastRunAt = 0');
 
   const failed = results.filter((entry) => !entry.ok);
   if (failed.length === 0) {

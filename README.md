@@ -123,7 +123,7 @@ $DSH_HOME/archived-digest/
 | --- | --- | --- |
 | 永久 | `NO_LOG` `EMPTY_SOURCE` `PARSE_FAILED` | 不再尝试。重试只会白烧 token（`PARSE_FAILED` 是「模型用散文回答」，不是「回复太长」） |
 | 请求 | `INVALID_REQUEST` | 重试到第 6 次（`REQUEST_MAX_RUNS`）为止——这是内容或参数问题，给几次机会证明它不是偶然 |
-| 瞬时 | `TRANSPORT` `TIMEOUT` `NO_LLM` `NO_ROUTE` `NO_SERVICE` `EMPTY_OUTPUT` `MAX_TOKENS` `TRUNCATED_REPLY` `INTERNAL` `RATE_LIMIT` `BUSY` | **永不放弃**，只按 `retryDelayMs` 退避等待（15 分钟起，翻倍，封顶 6 小时；`RATE_LIMIT` 单独 60 秒起） |
+| 瞬时 | `TRANSPORT` `TIMEOUT` `NO_LLM` `NO_ROUTE` `NO_SERVICE` `EMPTY_OUTPUT` `MAX_TOKENS` `TRUNCATED_REPLY` `SERVER` `INTERNAL` `RATE_LIMIT` `BUSY` | **永不放弃**，只按 `retryDelayMs` 退避等待（15 分钟起，翻倍，封顶 6 小时；`RATE_LIMIT` 单独 60 秒起） |
 | 余额 | `QUOTA` `ACCOUNT_QUOTA` `NO_CREDIT` `BILLING` | 固定 6 小时后退避重试，**永不放弃**——充值就该复活 |
 
 `state.json` 里另记一个 **`runs`**（真跑了几晚），与 `attempts`（今晚试了几条路由）分开。旧记录没有 `runs` 时按 `attempts` 当 run 计，所以升级不会让老会话凭空复活成无限重试。
@@ -162,9 +162,26 @@ $DSH_HOME/archived-digest/
 
 ### 让链自己学：谁刚答过、谁没余额
 
-`lib/route-health.js` 记两件事：最近成功的路由、最近被拒的路由（余额 6 小时，429 一分钟）。`completeWithFallback` 先问它要顺序，再逐条尝试。规则只有三条，都是可解释的：刚答过的排前面；余额被拒的排后面直到暂停过期；429 排后面一分钟。**什么都不丢**——顺序变了，链没变短。
+`lib/route-health.js` 记四件事：最近成功的路由、最近被拒的路由（余额 6 小时）、最近 429 的路由（一分钟）、最近 5xx 的路由（两分钟）。`completeWithFallback` 先问它要顺序，再逐条尝试。规则都是可解释的：刚答过的排前面；余额被拒的排后面直到暂停过期；429 排后面一分钟；**5xx 排后面两分钟**——`DeepSeek Messages request failed (502)` 说明这条路现在坏了，但两分钟后可能就好了，把它按「永久失败」写死六小时是过度反应。**什么都不丢**——顺序变了，链没变短。
 
 代价边界写清楚：`health` 只影响顺序，不影响「试不试」。钱一充回来，下一轮就自己用上了，不需要重启。
+## 排空：队列长的时候，等待没有意义
+
+定时任务的间隔是为了「不要让后台一直跑」。可当队列里躺着 175 个会话、每轮只取 2 个时，这个理由就反了：**按时等，等于永远追不上**。实测数字：`livePending 175`，`liveMaxPerRun 2`，30 分钟一轮 = **44 小时**才轮完，而这 44 小时里新会话还在增加。
+
+所以调度策略被拆成一个纯函数 `planSchedule()`（`index.js`），它只看队列、不看时钟：
+
+| 输入 | 输出 | 含义 |
+| --- | --- | --- |
+| `backlog = pending + livePending` | `drain` | 积压 ≥ `DRAIN_MIN_BACKLOG`（24）时为真 |
+| `pending` | `archive` | 积压够长时至少取 8 个（`max(autoMaxPerRun, 8)`），否则就是设置里的值 |
+| `livePending` | `live` | 同上，至少 8 个 |
+| 剩余量 | `again` | 这一批跑完还剩 ≥24 个 → 立刻跑下一批，不等间隔 |
+
+两个要点。**一是不缩水**：阔批只会变大，不会把用户配的 20 缩成 8——`max()` 只在需要时扩大。**二是间隔闸门的位置**：它被挪到「先数积压」之后——`if (!plan.drain && … < every) return;`。先后顺序就是策略本身：先问「值不值得等」，再决定等不等。真的闲下来（积压 < 24）时，行为与改之前完全一致，仍然是 30 分钟一轮、每轮 3 个。
+
+定时器是这个测试台唯一没法快进的东西，所以这条链路的**接线**用源码门禁钉住（`hosttest` 里读 `index.js` 断言闸门那行提到 `backlogPlan.drain`、批次结束后有 `if (backlogPlan.again) lastRunAt = 0;`），**策略**本身用 `planSchedule` 的 5 条用例钉住，8 个变异全部转红（`scripts/scheduler-mutate.mjs`）。
+
 ## 实时会话：为什么「刚聊完的」原来不在范围内
 
 这是个容易被忽略的边界：**没有归档的会话，本插件看不到。** 归档动作由你触发，所以一段刚结束的对话要等你归档它才可能进记忆——而大多数人从不归档，于是记忆一直是空的。本机实测：某天写了 11 个会话，其中归档数为 **0**；全机 502 个会话里只有 77 个是归档的。
@@ -433,7 +450,7 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:58902/api/dsh-archived
 
 ```bash
 node scripts/selftest.mjs      # 解码 / 提炼 / 清理 / JSON 修复 / 截断收缩 / 去噪，23 项
-node scripts/hosttest.mjs      # 假 ctx 挂载整个 Host（含两个工具、自动召回钩子、治理层、整理开关、技能折入、目录配额路由与加载计数、status 精简与 detail），96 项
+node scripts/hosttest.mjs      # 假 ctx 挂载整个 Host（含两个工具、自动召回钩子、治理层、整理开关、技能折入、目录配额路由与加载计数、status 精简与 detail、排空批次策略），103 项
 node scripts/clienttest.mjs    # 迷你 React 渲染面板（含 6 个 tab）+ 三视图几何 + 淡出层 + 目录配额读数，130 项
 node scripts/memorytest.mjs    # 事实合并 / 时效 / 主题 / 检索 / 单一相关性下限 / 台账缓存，33 项
 node scripts/tiers-test.mjs    # 四层召回 / 原文扫描 / 一键整理 / 三维场景跨度 / 归档闲置 / 注入块预算，20 项
@@ -448,16 +465,17 @@ node scripts/mirrortest.mjs   # 技能发布与不覆盖用户技能，14 项
 node scripts/skillusage.mjs   # 目录配额：保留判据 / cap 排序 / pin / 撤下与恢复 / 不碰手工技能，13 项
 node scripts/distilltest.mjs  # 蒸馏 prompt 的「已有目录」段落 / 路由身份透传 / 链路顺序 / 截断识别，15 项
 node scripts/curatetest.mjs   # 元技能撤下 / 中位数幸存者 / 程序地板 / 先撤后并 / 归档，13 项
-node scripts/retrytest.mjs    # 失败分类 / 退避 / 余额与限流分开 / 截断不退休 / runs 与 attempts 分离，16 项
-node scripts/routehealthtest.mjs # 路由健康：排序 / 余额暂停 / 429 短暂停 / 成功清除 / 不丢路由，9 项
+node scripts/retrytest.mjs    # 失败分类 / 退避 / 余额与限流分开 / 截断不退休 / 5xx 不退休 / runs 与 attempts 分离，17 项
+node scripts/routehealthtest.mjs # 路由健康：排序 / 余额暂停 / 429 短暂停 / 5xx 两分钟 / 成功清除 / 不丢路由，10 项
 node scripts/autorecall-mutate.mjs # 自动召回的 15 个反向验证（每个变异必须让对应用例变红）
 node scripts/distill-mutate.mjs    # 目录提示的 7 个反向验证
 node scripts/skillusage-mutate.mjs # 目录配额的 11 个反向验证
 node scripts/usagecount-mutate.mjs # 加载计数的 2 个反向验证（工具名带命名空间、面板读用量）
 node scripts/curate-mutate.mjs     # 元技能撤下的 9 个反向验证
 node scripts/retry-mutate.mjs      # 重试策略的 12 个反向验证
-node scripts/routing-mutate.mjs     # 路由身份 / 健康记录 / 截断分类的 9 个反向验证
+node scripts/routing-mutate.mjs     # 路由身份 / 健康记录 / 5xx 分类 / 截断分类的 12 个反向验证
 node scripts/turnbudget-mutate.mjs  # 注入块预算与台账缓存的 5 个反向验证
+node scripts/scheduler-mutate.mjs    # 排空策略（阔批 / 免等 / 续跑）的 8 个反向验证
 node scripts/e2e.mjs          # 真实归档会话（63.6 MB / 4063 轮）走完提炼 → 事实 → 主题
 node scripts/livee2e.mjs      # 真实未归档会话（27 MB / 501 轮）同样走完整条路
 node scripts/seqprobe.mjs <session-id>  # 打印该会话的 seq 水位线与 compaction 取证
@@ -487,7 +505,7 @@ node scripts/reopen-truncated.mjs # 把「其实是被截断」的 PARSE_FAILED 
 
 权威加权也验过。`recall` 给 `searchFacts` 传 `authorityWeight: 2`，让「用户确认过的话」压过「模型猜的、但恰好词更像的一条」。这条测试刻意让低权威的那条**更贴题**：于是不加权时它以 `relevance` 领先，加权后必须被反超。把 `lib/facts.js` 里那行 `score += (authorityRank(factAuthority(fact)) / 6) * authorityWeight;` 注释掉，用例立刻报「the user-stated fact should lead once authority is weighted」；恢复后转绿。权重为 0 时必须与旧行为逐字节一致，这一条也一并断言，免得默认调用方被悄悄改排序。
 
-## 三十七个实现上的坑（都已在代码里处理）
+## 四十个实现上的坑（都已在代码里处理）
 
 **zstd 日志是多帧追加的。** `zstdDecompressSync(整个文件)` 和流式解码都**只吐出第一帧**——一个 16703 字节的文件只解出 211 字节，看起来像"日志是空的"。正确做法是按 magic bytes `28 b5 2f fd` 切帧逐段解压（`lib/session-log.js` 的 `decodeZstdFrames`）。
 
@@ -582,6 +600,10 @@ node scripts/reopen-truncated.mjs # 把「其实是被截断」的 PARSE_FAILED 
 **「失败」这个词掩盖了两种相反的处置。** 上游把「账户没余额」和「限流，请 7 秒后重试」都报成错误，但对重试策略来说它们方向相反：前者等一分钟再来还是不行（要充值），后者等一分钟就好了。一开始它们都落在「未知码 → 跑几次就停」，于是两个没余额的路由被当偶发错误反复捶，而真正瞬时的 429 又按 15 分钟的节奏排队。修法是**按处置分类，而不是按是否失败分类**：余额类固定 6 小时且永不放弃（充值就该复活），429 从 60 秒起退避。判据是「人做了什么会让它变好」——充值、等待、还是改代码。
 
 **状态查询被当成导出用。** `working_memory status` 一次返回 48 KB：400+ 个已提炼会话 id，加上 215 条失败详情（每条带 4 段 `attemptLog`），结果直接溢出成临时文件。读的人真正要的是「有没有坏、坏在哪」——计数加按失败码聚合就够。同一个形状还有个更隐蔽的版本：注入块里**永远**有一段空的 `## 规则约束`，因为 `recall()` 在没有任何规则时也会返回这个标题，于是「块非空」被当成了「有东西可注入」，每轮白付两行。两条的修法一样：**默认答案要按「回答问题的成本」设计，细节交给显式参数**（`detail: true`），并且判空要看内容，不要看外壳。
+
+**手上打的字，可能不是你以为的那个字。** 给「批次结束后立刻续跑」写源码门禁时，我手写了一条正则去匹配 `if (backlogPlan.again) lastRunAt = 0;` 这一行，它在明显含有这行的源码上返回 `false`——因为中文输入法把括号打成了**全角** `（）`。全角括号在正则里只是普通字符，于是这条断言永远不匹配、永远为假，看起来却像「代码确实没写这句」。更阴的是同一段里 `indexOf` 找同一个词返回了 `100647`（找到了），两个结果互相矛盾，我才去逐字看 `charCodeAt`：源码里是 ASCII 的 `41`，我正则里那个是 `65289`。**规矩**：门禁里的字面量不要手打，用 `includes` / `indexOf` 做子串判断，或者先核一遍字符码；同一段文字里「找得到」与「匹配不上」并存时，先怀疑输入法，不要怀疑代码。
+
+**把「一对」写成「一组」，多出来的那几行会静默消失。** 批量打补丁的脚本里，每条编辑是 `[from, to]` 二元组，我在其中一条后面顺手多写了两行（想把「注释 + 分支」一起插进去），结果解构只取前两项，剩下的**没有报错、没有警告**，直接从输出里消失：`lib/route-health.js` 里于是只剩一句注释、没有对应的 `SERVER` 分支。它表现为「测试红了，但代码看着是对的」——注释在、名字在、就是没执行。**规矩**：多行插入先用 `join(NL)` 拼成一个字符串再当 `to`；补丁脚本对每条编辑断言锚点命中的次数，改完立刻 `node --check` 并 `grep` 关键行是否真的落盘。
 
 ## 许可
 

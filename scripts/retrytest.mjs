@@ -221,6 +221,18 @@ check("a cut-off reply is retried, not retired", () => {
   return "still queued after 40 runs";
 });
 
+check("a 502 from the provider is retried, not retired", () => {
+  const state = stateWith("s-502", {
+    code: "SERVER",
+    message: "DeepSeek Messages request failed (502)",
+    attempts: 2,
+    runs: 40,
+    at: new Date(now - 7 * 3600000).toISOString(),
+  });
+  assert.equal(needsDigest([session("s-502")], state, { retryFailed: true, now }).length, 1);
+  return "still queued after 40 runs";
+});
+
 const failed = checks.filter((item) => !item.ok);
 if (failed.length > 0) {
   console.log(`\n${failed.length} of ${checks.length} checks FAILED:`);

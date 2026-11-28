@@ -96,6 +96,30 @@ const cases = [
     script: 'retrytest.mjs',
     expect: 'a cut-off reply is retried, not retired',
   },
+  {
+    file: 'health',
+    name: 'a 5xx is not remembered',
+    from: "      else if (key === 'SERVER') ailing.set(provider, clock());",
+    to: "      else if (false) ailing.set(provider, clock());",
+    script: 'routehealthtest.mjs',
+    expect: 'a 5xx parks the route for two minutes, not six hours',
+  },
+  {
+    file: 'health',
+    name: 'a parked 5xx does not reorder the chain',
+    from: '        const ailingNow = pausedAt(ailing, provider, serverPauseMs) !== null ? 1 : 0;',
+    to: '        const ailingNow = 0;',
+    script: 'routehealthtest.mjs',
+    expect: 'a 5xx parks the route for two minutes, not six hours',
+  },
+  {
+    file: 'digester',
+    name: 'a 502 is retired like a permanent failure',
+    from: "  'TRUNCATED_REPLY',\n  'SERVER',",
+    to: "  'TRUNCATED_REPLY',",
+    script: 'retrytest.mjs',
+    expect: 'a 502 from the provider is retried, not retired',
+  },
 ];
 
 let missed = 0;

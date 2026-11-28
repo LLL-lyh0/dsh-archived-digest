@@ -2129,6 +2129,37 @@ function registerTools(ctx, ops) {
   }), `${NS}: working_memory tool`);
 }
 
+/** A queue this long is not leftovers; it is work the interval cannot clear. */
+export const DRAIN_MIN_BACKLOG = 24;
+
+/**
+ * How many sessions one automatic pass may take, and whether the next pass may
+ * start immediately.
+ *
+ * The interval exists so a background job does not run constantly. It stops
+ * making sense when the queue is long: measured on this machine, 175 live
+ * sessions at 2 per pass, one pass per 30 minutes is 44 hours of catch-up for
+ * work that is already overdue. So a long queue both widens the batch and drops
+ * the wait, and a short queue behaves exactly as before.
+ *
+ * Pure on purpose: the scheduler owns the timer, this owns the policy, and the
+ * policy is what gets tested.
+ */
+export function planSchedule({
+  pending = 0,
+  livePending = 0,
+  autoMaxPerRun = 3,
+  liveMaxPerRun = 2,
+  drainMinBacklog = DRAIN_MIN_BACKLOG,
+} = {}) {
+  const backlog = pending + livePending;
+  const drain = backlog >= drainMinBacklog;
+  const archive = pending >= drainMinBacklog ? Math.max(autoMaxPerRun, 8) : autoMaxPerRun;
+  const live = livePending >= drainMinBacklog ? Math.max(liveMaxPerRun, 8) : liveMaxPerRun;
+  const remaining = Math.max(0, backlog - archive - live);
+  return { backlog, drain, archive, live, again: remaining >= drainMinBacklog };
+}
+
 // ── background scheduler ────────────────────────────────────────────────────
 
 /**
@@ -2155,7 +2186,6 @@ function startScheduler(ctx, ops, storeRootRef) {
       // The interval is a setting, so it is compared here rather than baked into
       // setInterval: changing it must not require re-creating the timer.
       const every = Math.max(5, Number(settings.autoIntervalMinutes) || 30) * 60000;
-      if (lastRunAt !== 0 && Date.now() - lastRunAt < every) return;
       lastRunAt = Date.now();
 
       const root = storeRootRef.value;
@@ -2181,16 +2211,26 @@ function startScheduler(ctx, ops, storeRootRef) {
 
       if (pending.length === 0 && livePending.length === 0) return;
 
+      // The interval gate sits after the backlog count, not before it: whether it
+      // is worth waiting is a property of the queue, not of the clock.
+      const backlogPlan = planSchedule({
+        pending: pending.length,
+        livePending: livePending.length,
+        autoMaxPerRun: settings.autoMaxPerRun,
+        liveMaxPerRun: Number(settings.liveMaxPerRun) || 2,
+      });
+      if (!backlogPlan.drain && lastRunAt !== 0 && Date.now() - lastRunAt < every) return;
+      lastRunAt = Date.now();
+
       // A backlog larger than a few sessions is the normal state after a night of
       // transport failures, and it is exactly when the small per-run cap stops
       // being a safety valve and becomes the reason the archive never catches up.
       // Measured on this machine: 491 sessions, 185 of them waiting, 3 per 30
       // minutes = 31 hours of nothing but catch-up.
-      const cap = pending.length >= 24
-        ? Math.max(settings.autoMaxPerRun, 8)
-        : settings.autoMaxPerRun;
+      const plan = backlogPlan;
+      const cap = plan.archive;
       const batch = pending.slice(0, cap);
-      const liveBatch = livePending.slice(0, Math.max(1, Number(settings.liveMaxPerRun) || 2));
+      const liveBatch = livePending.slice(0, Math.max(1, plan.live));
       const all = [...batch, ...liveBatch].map((session) => session.sessionId);
       await ops.digest({ sessionIds: all, live: true });
       // Wait for the digest to settle before touching logs: cleanup must never
@@ -2198,6 +2238,10 @@ function startScheduler(ctx, ops, storeRootRef) {
       for (let i = 0; i < 600 && ops.runs.busy(); i += 1) {
         await new Promise((resolve) => setTimeout(resolve, 500));
       }
+
+      // Still long? Do not sit out the interval: the next tick starts the next
+      // batch, so a backlog drains at batch speed instead of interval speed.
+      if (backlogPlan.again) lastRunAt = 0;
 
       // Self-cleanup: merge/re-cluster facts and topics, retire stale rows, fold
       // duplicate skills and reclaim trash. LLM-free, so it rides the same long
