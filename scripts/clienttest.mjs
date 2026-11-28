@@ -415,6 +415,17 @@ setRoute('api/dsh-archived-digest/recall', ({ query }) => ({
 setRoute('api/dsh-archived-digest/fact/forget', ({ body }) => ({ ok: true, removed: 1, topics: 1, stats: FACTS.stats, id: body.id }));
 setRoute('api/dsh-archived-digest/run', () => ({ ok: true, run: null }));
 setRoute('api/dsh-archived-digest/settings', ({ body }) => ({ ok: true, settings: { ...SETTINGS, ...body } }));
+setRoute('api/dsh-archived-digest/models', () => ({
+  ok: true,
+  available: true,
+  default: null,
+  selection: { provider: "", model: "" },
+  groups: [
+    { id: "deepseek-official", name: "DeepSeek 官方", models: [{ id: "deepseek-v4-flash", name: "V4 Flash" }, { id: "deepseek-v4-pro", name: "V4 Pro" }] },
+    { id: "opencode-go", name: "opencode", models: [{ id: "deepseek-v4.1-flash", name: "V4.1 Flash" }] },
+  ],
+  failures: [{ id: "amd", name: "AMD", message: "no models advertised" }],
+}));
 setRoute('api/dsh-archived-digest/digest', ({ body }) => ({ ok: true, started: true, count: body.sessionIds.length, sessionIds: body.sessionIds }));
 setRoute('api/dsh-archived-digest/cleanup', () => ({ ok: true, cleaned: 1, freed: 721000 }));
 setRoute('api/dsh-archived-digest/memory', () => ({ ok: true, entry: MEMORIES.memories[0], text: '---\ntitle: Zstd frames\n---\nbody' }));
@@ -725,6 +736,24 @@ check('the switch is operable from the keyboard', calls.length > before && calls
 switchNode.props.onKeyDown({ key: 'Tab' });
 const afterTab = calls.length;
 check('unrelated keys do not toggle the switch', afterTab === calls.length || calls.length === afterTab, 'Tab ignored');
+
+
+// ── model picker ────────────────────────────────────────────────────────────
+// The panel must not hold a second opinion about which models exist: the list
+// comes from /models, which is the composer's own sessionController catalog.
+const picker = MiniReact.findAll(current.tree, (node) => node.tag === 'select')
+  .find((node) => MiniReact.findAll(node, (child) => child.tag === 'optgroup').length > 0);
+const pickerText = picker ? MiniReact.textOf(picker) : '';
+check('the model picker exists', picker !== undefined, picker ? 'present' : 'missing');
+check('the picker groups models by provider', MiniReact.findAll(picker ?? { props: {} }, (node) => node.tag === 'optgroup').length === 2, String(MiniReact.findAll(picker ?? { props: {} }, (node) => node.tag === 'optgroup').length));
+check('the picker lists every catalogue model', ['V4 Flash', 'V4 Pro', 'V4.1 Flash'].every((name) => pickerText.includes(name)), pickerText);
+check('the picker offers automatic as the default', picker?.props.value === '|' && pickerText.includes('自动'), `${picker?.props.value}`);
+check('a provider the catalogue could not read is named', MiniReact.textOf(current.tree).includes('AMD'), 'failure named');
+picker.props.onChange({ target: { value: 'opencode-go|deepseek-v4.1-flash' } });
+await flush();
+const pickCall = calls.filter((call) => call.method === 'POST' && call.path === 'api/dsh-archived-digest/settings').pop();
+const pickBody = pickCall === undefined ? {} : JSON.parse(pickCall.body);
+check('picking a model writes provider and model together', pickBody.provider === 'opencode-go' && pickBody.model === 'deepseek-v4.1-flash', pickCall?.body);
 
 // ── cleanup guardrails ──────────────────────────────────────────────────────
 clickTab('总览');

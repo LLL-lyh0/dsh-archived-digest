@@ -46,7 +46,7 @@ import {
 } from './lib/digester.js';
 import { readCursors, getCursor, cursorStats, cursorLabel } from './lib/live-cursor.js';
 import { selfCheck, catalogCost, findRedundantSkills } from './lib/selfcheck.js';
-import { routeCandidates } from './lib/llm.js';
+import { routeCandidates, modelCatalog } from './lib/llm.js';
 import { sharedRouteHealth } from './lib/route-health.js';
 import {
   readFacts,
@@ -412,7 +412,7 @@ function buildOps(ctx, storeRootRef) {
       const llm = await resolveLlm(ctx);
       if (llm === null) llmNote = 'llm service unavailable';
       else {
-        const routes = await routeCandidates(llm, { provider: settings.provider, model: settings.model, limit: 1 });
+        const routes = await routeCandidates(llm, { ctx, provider: settings.provider, model: settings.model, limit: 1 });
         llmReady = routes.length > 0;
         if (!llmReady) llmNote = 'no usable provider/model';
       }
@@ -1725,8 +1725,24 @@ function buildOps(ctx, storeRootRef) {
     }
   }
 
+  /**
+   * The catalogue the chat composer lists, plus what this plugin has pinned.
+   *
+   * Read on demand rather than cached: a provider can be added, signed in or
+   * rate-limited between two panel loads, and a stale list would offer a model
+   * that no longer routes.
+   */
+  async function modelOptions() {
+    const llm = await resolveLlm(ctx);
+    const catalog = await modelCatalog(ctx, llm);
+    const current = await readSettings(storeRoot());
+    return { ...catalog, selection: { provider: current.provider ?? '', model: current.model ?? '' } };
+  }
+
   return {
     runs, snapshot, sessions, memories, memory, skills, skill, mirrorQuota, digest, cleanup, updateSettings, forget,
+    // the chat composer's own model catalogue (Settings picker + route order)
+    modelOptions,
     // memory layer
     recall, remember, listFacts, forgetFactById, topics,
     // governance layer: rules / conflicts / adjudication
@@ -1869,6 +1885,12 @@ function routeHandler(ops) {
         case '/run':
           sendJson(res, 200, { ok: true, run: ops.runs.get() });
           return;
+        case '/models': {
+          // The same catalogue the chat composer lists: the panel offers no
+          // second opinion about which models exist.
+          sendJson(res, 200, { ok: true, ...(await ops.modelOptions()) });
+          return;
+        }
         case '/settings':
           sendJson(res, 200, await ops.updateSettings(body ?? {}));
           return;

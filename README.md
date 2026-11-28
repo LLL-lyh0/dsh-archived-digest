@@ -101,7 +101,7 @@ $DSH_HOME/archived-digest/
 | `selfCheckPurgeTrash` | `false` | 整理时是否清空回收站 |
 | `maxSourceChars` | `14000` | 送给模型的原始转录上限（从尾部往前截，结论在尾部） |
 | `maxTokens` | `2400` | 模型输出上限 |
-| `provider` / `model` | 空 | 自动跑批用哪条路由；留空则按 provider 注册顺序兜底 |
+| `provider` / `model` | 空 | 提炼用哪个模型；面板里是**和对话框同一份清单**的下拉，留空 = 按目录顺序全部依次尝试 |
 
 三处需要强调：
 
@@ -159,6 +159,20 @@ $DSH_HOME/archived-digest/
 | --- | --- | --- | --- |
 | 余额 | `QUOTA` `ACCOUNT_QUOTA` `NO_CREDIT` `BILLING` | 固定 6 小时 | **永不**——充值就该复活 |
 | 限流 | `RATE_LIMIT` | 60 秒起翻倍 | 永不 |
+
+### 提炼模型：问对话框要清单，不要自己另猜一份
+
+面板上的模型下拉不是插件自己的判断，而是 `ctx.get('sessionController').modelCatalog()`——**聊天输入框旁边那个选择器用的就是这一份**。以前插件走的是 `llm.listProviders()`，然后每个 provider 只取**第一个**模型、最多 4 个 provider：这台机器上正好是「两个没余额、一个被限流、一个 400」，而可用的模型就排在第四个 provider 的第二行，谁也没去看它。
+
+两处一起改才成立：
+
+- **清单**：`modelCatalog(ctx, llm)` 优先问 `sessionController`；没有它（无头、测试）才退化成 `llm.listProviders()` + 每个 provider 的**全部** `listModels()`，再不行才 `listConfigurableProviders()` + `discoverModels()`。读不出来的 provider 进 `failures` 显示在面板上，不静默丢掉。
+- **路由**：`routeCandidates()` 去重键是 `provider|model`。旧代码用 `out.some((route) => route.provider === providerId)`，于是同一 provider 的第二个模型被当成重复项扔掉——**「没有可用模型」这个假象是去重写错造成的**，不是上游没模型。
+
+顺序也讲清楚：先 pinned（面板里选定的那条，哪怕目录里查不到也排第一），再按目录顺序铺开全部模型；上限 `DEFAULT_ROUTE_LIMIT = 24` 是防重试风暴的护栏，不是候选短名单。
+
+`scripts/hosttest.mjs` 里 10 条断言 + `scripts/catalog-mutate.mjs` 的 8 个变异钉住这些承诺（「目录来自 composer 而不是二手信息」「单 provider 多模型不被裁成一个」「目录里没有的 pinned 仍先试」「没有 composer 时仍列出全部模型」）。
+
 
 ### 让链自己学：谁刚答过、谁没余额
 
@@ -452,8 +466,8 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:58902/api/dsh-archived
 
 ```bash
 node scripts/selftest.mjs      # 解码 / 提炼 / 清理 / JSON 修复 / 截断收缩 / 去噪，23 项
-node scripts/hosttest.mjs      # 假 ctx 挂载整个 Host（含两个工具、自动召回钩子、治理层、整理开关、技能折入、目录配额路由与加载计数、status 精简与 detail、排空批次策略），103 项
-node scripts/clienttest.mjs    # 迷你 React 渲染面板（含 6 个 tab）+ 三视图几何 + 淡出层 + 目录配额读数，130 项
+node scripts/hosttest.mjs      # 假 ctx 挂载整个 Host（含两个工具、自动召回钩子、治理层、整理开关、技能折入、目录配额路由与加载计数、status 精简与 detail、排空批次策略、模型目录与路由顺序），113 项
+node scripts/clienttest.mjs    # 迷你 React 渲染面板（含 6 个 tab）+ 三视图几何 + 淡出层 + 目录配额读数 + 模型下拉，136 项
 node scripts/memorytest.mjs    # 事实合并 / 时效 / 主题 / 检索 / 单一相关性下限 / 台账缓存，33 项
 node scripts/tiers-test.mjs    # 四层召回 / 原文扫描 / 一键整理 / 三维场景跨度 / 归档闲置 / 注入块预算，20 项
 node scripts/livetest.mjs      # 实时会话范围 / 静默窗口 / 清理不变式，21 项
@@ -478,6 +492,7 @@ node scripts/retry-mutate.mjs      # 重试策略的 12 个反向验证
 node scripts/routing-mutate.mjs     # 路由身份 / 健康记录 / 5xx 分类 / 截断分类的 12 个反向验证
 node scripts/turnbudget-mutate.mjs  # 注入块预算与台账缓存的 5 个反向验证
 node scripts/scheduler-mutate.mjs    # 排空策略（阔批 / 免等 / 续跑）的 8 个反向验证
+node scripts/catalog-mutate.mjs      # 模型目录来源 / 去重键 / pinned 优先 / 退化路径的 8 个反向验证
 node scripts/e2e.mjs          # 真实归档会话（63.6 MB / 4063 轮）走完提炼 → 事实 → 主题
 node scripts/livee2e.mjs      # 真实未归档会话（27 MB / 501 轮）同样走完整条路
 node scripts/seqprobe.mjs <session-id>  # 打印该会话的 seq 水位线与 compaction 取证
@@ -507,7 +522,7 @@ node scripts/reopen-truncated.mjs # 把「其实是被截断」的 PARSE_FAILED 
 
 权威加权也验过。`recall` 给 `searchFacts` 传 `authorityWeight: 2`，让「用户确认过的话」压过「模型猜的、但恰好词更像的一条」。这条测试刻意让低权威的那条**更贴题**：于是不加权时它以 `relevance` 领先，加权后必须被反超。把 `lib/facts.js` 里那行 `score += (authorityRank(factAuthority(fact)) / 6) * authorityWeight;` 注释掉，用例立刻报「the user-stated fact should lead once authority is weighted」；恢复后转绿。权重为 0 时必须与旧行为逐字节一致，这一条也一并断言，免得默认调用方被悄悄改排序。
 
-## 四十个实现上的坑（都已在代码里处理）
+## 四十二个实现上的坑（都已在代码里处理）
 
 **zstd 日志是多帧追加的。** `zstdDecompressSync(整个文件)` 和流式解码都**只吐出第一帧**——一个 16703 字节的文件只解出 211 字节，看起来像"日志是空的"。正确做法是按 magic bytes `28 b5 2f fd` 切帧逐段解压（`lib/session-log.js` 的 `decodeZstdFrames`）。
 
@@ -606,6 +621,10 @@ node scripts/reopen-truncated.mjs # 把「其实是被截断」的 PARSE_FAILED 
 **手上打的字，可能不是你以为的那个字。** 给「批次结束后立刻续跑」写源码门禁时，我手写了一条正则去匹配 `if (backlogPlan.again) lastRunAt = 0;` 这一行，它在明显含有这行的源码上返回 `false`——因为中文输入法把括号打成了**全角** `（）`。全角括号在正则里只是普通字符，于是这条断言永远不匹配、永远为假，看起来却像「代码确实没写这句」。更阴的是同一段里 `indexOf` 找同一个词返回了 `100647`（找到了），两个结果互相矛盾，我才去逐字看 `charCodeAt`：源码里是 ASCII 的 `41`，我正则里那个是 `65289`。**规矩**：门禁里的字面量不要手打，用 `includes` / `indexOf` 做子串判断，或者先核一遍字符码；同一段文字里「找得到」与「匹配不上」并存时，先怀疑输入法，不要怀疑代码。
 
 **把「一对」写成「一组」，多出来的那几行会静默消失。** 批量打补丁的脚本里，每条编辑是 `[from, to]` 二元组，我在其中一条后面顺手多写了两行（想把「注释 + 分支」一起插进去），结果解构只取前两项，剩下的**没有报错、没有警告**，直接从输出里消失：`lib/route-health.js` 里于是只剩一句注释、没有对应的 `SERVER` 分支。它表现为「测试红了，但代码看着是对的」——注释在、名字在、就是没执行。**规矩**：多行插入先用 `join(NL)` 拼成一个字符串再当 `to`；补丁脚本对每条编辑断言锚点命中的次数，改完立刻 `node --check` 并 `grep` 关键行是否真的落盘。
+
+**去重键写错，会让「没有可选模型」变成真的。** 路由候选列表去重时用的是 `out.some((route) => route.provider === providerId)`——按 provider 判重，于是同一 provider 的**第二个**模型被判为重复、直接丢弃。配合「每个 provider 只取第一个模型、最多 4 个 provider」，一台机器上四个 provider 里两个没余额、一个限流、一个 400 的时候，结果就是「没有可用模型」，而能用的模型就排在同一个 provider 的第二行。**判重键必须包含被选择的那个维度**：这里选的是模型，键就得是 `provider|model`；按上层维度判重，等于把下层的所有选项折叠成第一个。
+
+**`routeHandler(ops)` 里没有 `ctx`。** 新增 `/models` 路由时，最自然的写法是直接把 `ops.modelOptions()` 的实体搬进 `case` 里，于是写成 `const llm = await resolveLlm(ctx)`——路由处理函数的参数只有 `ops`，`ctx` 不在作用域里，请求直接 500。而 `node --check` 是过的（这是运行时 `ReferenceError`，不是语法错误），测试报的也只是「/models 没答话」。**规矩**：HTTP 层只能通过 `ops` 做事；需要 `ctx` 的逻辑写进 `buildOps(ctx, …)` 里再挂到返回对象上。同类教训是路由里引用了只在 `try` 块内声明的 `url`——同样是 `ReferenceError` 伪装成 500。
 
 ## 许可
 

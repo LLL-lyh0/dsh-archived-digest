@@ -37,6 +37,18 @@ const fakeCtx = {
     if (name === 'systemPrompt') {
       return { section: (spec) => registered.sections.push(spec) };
     }
+    if (name === 'sessionController') {
+      return {
+        modelCatalog: async () => ({
+          default: { provider: 'opencode-go', model: 'deepseek-v4.1-flash' },
+          groups: [
+            { id: 'deepseek-official', name: 'DeepSeek', models: [{ id: 'deepseek-v4-flash', name: 'V4 Flash' }] },
+            { id: 'opencode-go', name: 'opencode', models: [{ id: 'deepseek-v4.1-flash', name: 'V4.1 Flash' }] },
+          ],
+          failures: [],
+        }),
+      };
+    }
     return undefined;
   },
   inject(names, fn) { fn(fakeCtx); return () => {}; },
@@ -337,6 +349,17 @@ try {
     steps: ['seed it', 'count it'],
   }, { foldInto: false });
   const skills = await call('GET', '/api/dsh-archived-digest/skills');
+  const modelsJson = await call('GET', '/api/dsh-archived-digest/models');
+  // `call()` returns { status, json }: the payload lives under .json.
+  const models = modelsJson.json ?? {};
+  check('/models answers', modelsJson.status === 200 && models.ok === true, `status ${modelsJson.status}`);
+  check('/models offers the same groups the composer lists',
+    (models.groups ?? []).map((group) => group.id).join(',') === 'deepseek-official,opencode-go',
+    (models.groups ?? []).map((group) => group.id).join(','));
+  check('/models reports the pinned selection',
+    models.selection?.provider === '' && models.selection?.model === '',
+    JSON.stringify(models.selection ?? null));
+
   check('/skills responds', skills.status === 200 && Array.isArray(skills.json?.skills), `${skills.json?.skills?.length} entries`);
 
   // A withdrawn skill must stop counting as a per-turn cost but keep being listed:
@@ -659,6 +682,63 @@ try {
 
   check('a finished batch that still has work re-arms the timer immediately',
     hostSource.includes('if (backlogPlan.again) lastRunAt = 0;'), 'lastRunAt = 0');
+
+  // ── the distiller routes like the composer ──────────────────────────────
+  // The dialog lists models from sessionController.modelCatalog(). The distiller
+  // used to walk llm.listProviders() instead and take only each provider's FIRST
+  // model, capped at four providers: on this machine that meant two dead
+  // providers, one rate-limited, and a 400 from the fourth, while usable models
+  // sat one row below in a list nobody consulted.
+  const { modelCatalog, routeCandidates } = await import('../lib/llm.js');
+  const composerCatalog = {
+    default: { provider: 'opencode-go', model: 'deepseek-v4.1-flash' },
+    groups: [
+      { id: 'deepseek-official', name: 'DeepSeek', models: [
+        { id: 'deepseek-v4-flash', name: 'V4 Flash' },
+        { id: 'deepseek-v4-pro', name: 'V4 Pro', reasoning: { efforts: [{ id: 'high' }] } },
+      ] },
+      { id: 'opencode-go', name: 'opencode', models: [{ id: 'deepseek-v4.1-flash', name: 'V4.1 Flash' }] },
+    ],
+    failures: [{ id: 'amd', name: 'AMD', message: 'no models advertised' }],
+  };
+  const composerCtx = { get: (name) => (name === 'sessionController' ? { modelCatalog: async () => composerCatalog } : null) };
+  const streamLlm = { async *stream() { yield { type: 'finish', reason: 'stop' }; } };
+
+  const readCatalog = await modelCatalog(composerCtx, streamLlm);
+  check('the catalogue is the composer’s, not a second opinion',
+    readCatalog.available === true && readCatalog.groups.length === 2
+      && readCatalog.groups[1].models[0].id === 'deepseek-v4.1-flash',
+    JSON.stringify(readCatalog.groups.map((group) => group.id)));
+  check('a provider the host could not read is reported, not silently dropped',
+    readCatalog.failures.length === 1 && readCatalog.failures[0].id === 'amd',
+    JSON.stringify(readCatalog.failures));
+
+  const allRoutes = await routeCandidates(streamLlm, { ctx: composerCtx });
+  const routeKeys = allRoutes.map((route) => `${route.provider}|${route.model}`);
+  check('every catalogue model becomes a route, in catalogue order',
+    routeKeys.join(',') === 'deepseek-official|deepseek-v4-flash,deepseek-official|deepseek-v4-pro,opencode-go|deepseek-v4.1-flash',
+    routeKeys.join(','));
+  check('a provider with several models is not reduced to its first',
+    allRoutes.filter((route) => route.provider === 'deepseek-official').length === 2,
+    String(allRoutes.filter((route) => route.provider === 'deepseek-official').length));
+
+  const pinned = await routeCandidates(streamLlm, { ctx: composerCtx, provider: 'opencode-go', model: 'deepseek-v4.1-flash' });
+  check('a pinned model leads the chain', pinned[0]?.provider === 'opencode-go', JSON.stringify(pinned[0]));
+  const forgot = await routeCandidates(streamLlm, { ctx: composerCtx, provider: 'elsewhere', model: 'mystery-1' });
+  check('a pinned model the catalogue never heard of is still tried first',
+    forgot[0]?.provider === 'elsewhere' && forgot[0]?.model === 'mystery-1', JSON.stringify(forgot[0]));
+
+  const plainLlm = {
+    listProviders: () => [{ id: 'a' }, { id: 'b' }],
+    listModels: async (id) => (id === 'a'
+      ? [{ id: 'a-1' }, { id: 'a-2' }]
+      : [{ id: 'b-1' }]),
+    async *stream() { yield { type: 'finish', reason: 'stop' }; },
+  };
+  const fallbackRoutes = await routeCandidates(plainLlm, { ctx: { get: () => null } });
+  check('without a composer the llm service still yields every model',
+    fallbackRoutes.map((route) => `${route.provider}|${route.model}`).join(',') === 'a|a-1,a|a-2,b|b-1',
+    fallbackRoutes.map((route) => `${route.provider}|${route.model}`).join(','));
 
   const failed = results.filter((entry) => !entry.ok);
   if (failed.length === 0) {

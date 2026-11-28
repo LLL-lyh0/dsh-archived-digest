@@ -37,6 +37,7 @@ window.__ModuleLoader__.load({
       quota: 'api/dsh-archived-digest/skills/quota',
       run: 'api/dsh-archived-digest/run',
       settings: 'api/dsh-archived-digest/settings',
+      models: 'api/dsh-archived-digest/models',
       digest: 'api/dsh-archived-digest/digest',
       cleanup: 'api/dsh-archived-digest/cleanup',
       forget: 'api/dsh-archived-digest/forget',
@@ -199,8 +200,10 @@ window.__ModuleLoader__.load({
         setExtractSkills: '同时提炼技能',
         setCleanupMode: '提炼成功后',
         setMinAge: '清理最小年龄（天）',
-        setProvider: 'provider（留空自动）',
-        setModel: 'model（留空自动）',
+        setModel: '提炼模型',
+        modelAuto: '自动（目录里全部依次尝试）',
+        modelUnavailable: '读不到模型目录，暂时只能自动挑选。',
+        modelFailed: '这些 provider 没读出来：',
         setMaxChars: '送入模型的字符上限',
         setMaxTokens: '单次输出 token 上限',
         saved: '已保存',
@@ -436,8 +439,10 @@ window.__ModuleLoader__.load({
         setExtractSkills: 'Extract skills too',
         setCleanupMode: 'After a digest',
         setMinAge: 'Cleanup minimum age (days)',
-        setProvider: 'provider (blank = auto)',
-        setModel: 'model (blank = auto)',
+        setModel: 'Distill model',
+        modelAuto: 'Auto (try the whole catalogue in order)',
+        modelUnavailable: 'Model catalogue unreadable; only automatic picking is available.',
+        modelFailed: 'These providers could not be read:',
         setMaxChars: 'Transcript chars to model',
         setMaxTokens: 'Output token ceiling',
         saved: 'Saved',
@@ -1713,6 +1718,8 @@ window.__ModuleLoader__.load({
       const [skillList, setSkillList] = React.useState([]);
       const [quotaBusy, setQuotaBusy] = React.useState(false);
       const [quotaNote, setQuotaNote] = React.useState('');
+      // The composer's own model catalogue; null until /models answers.
+      const [modelCatalog, setModelCatalog] = React.useState(null);
       const [run, setRun] = React.useState(null);
       const [error, setError] = React.useState('');
       const [notice, setNotice] = React.useState('');
@@ -1764,6 +1771,14 @@ window.__ModuleLoader__.load({
           })
           .catch((caught) => setError(String(caught?.message ?? caught)))
           .finally(() => setLoading(false));
+      }, []);
+
+      // Read the chat composer's catalogue once: the Settings picker and the
+      // distiller fallback chain must agree with the dialog, not invent a list.
+      const loadModels = React.useCallback(() => {
+        return fetchView(API.models)
+          .then((data) => setModelCatalog(data ?? null))
+          .catch(() => setModelCatalog({ available: false, groups: [], failures: [] }));
       }, []);
 
       const loadSessions = React.useCallback(() => {
@@ -1845,7 +1860,8 @@ window.__ModuleLoader__.load({
         loadSkills();
         loadMemoryLayer();
         loadLive();
-      }, [loadStatus, loadSessions, loadMemories, loadSkills, loadMemoryLayer, loadLive]);
+        loadModels();
+      }, [loadStatus, loadSessions, loadMemories, loadSkills, loadMemoryLayer, loadLive, loadModels]);
 
       const loadSpace = React.useCallback(() => {
         setSpaceLoading(true);
@@ -2664,24 +2680,32 @@ window.__ModuleLoader__.load({
           }),
         ),
         h('div', { className: 'ad-row' },
-          h('span', { className: 'ad-hint', style: { flex: '0 0 auto' } }, t.setProvider),
-          h('input', {
-            className: 'ad-input',
-            type: 'text',
-            value: settings.provider ?? '',
-            placeholder: 'deepseek-official',
-            onChange: (event) => setDraft({ ...settings, provider: event.target.value }),
-            onBlur: (event) => saveSettings({ provider: event.target.value }),
-          }),
           h('span', { className: 'ad-hint', style: { flex: '0 0 auto' } }, t.setModel),
-          h('input', {
+          h('select', {
             className: 'ad-input',
-            type: 'text',
-            value: settings.model ?? '',
-            placeholder: 'deepseek-v4-flash',
-            onChange: (event) => setDraft({ ...settings, model: event.target.value }),
-            onBlur: (event) => saveSettings({ model: event.target.value }),
-          }),
+            value: `${settings.provider ?? ''}|${settings.model ?? ''}`,
+            disabled: !modelCatalog || !modelCatalog.available,
+            onChange: (event) => {
+              const [provider, model] = String(event.target.value).split('|');
+              saveSettings({ provider: provider ?? '', model: model ?? '' });
+            },
+          },
+            h('option', { value: '|' }, t.modelAuto),
+            ...((modelCatalog?.groups ?? []).map((group) => h('optgroup', { label: group.name },
+              ...group.models.map((model) => h('option', {
+                key: `${group.id}|${model.id}`,
+                value: `${group.id}|${model.id}`,
+              }, model.name)),
+            ))),
+          ),
+        ),
+        h('div', { className: 'ad-row' },
+          h('span', { className: 'ad-hint' },
+            !modelCatalog || !modelCatalog.available
+              ? t.modelUnavailable
+              : (modelCatalog.failures ?? []).length > 0
+                ? `${t.modelFailed} ${modelCatalog.failures.map((row) => row.name || row.id).join('、')}`
+                : ''),
         ),
         h('div', { className: 'ad-row' },
           h('span', { className: 'ad-hint', style: { flex: '0 0 auto' } }, t.setMaxChars),
