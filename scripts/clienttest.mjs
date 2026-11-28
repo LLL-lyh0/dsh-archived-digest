@@ -426,6 +426,13 @@ setRoute('api/dsh-archived-digest/models', () => ({
   ],
   failures: [{ id: "amd", name: "AMD", message: "no models advertised" }],
 }));
+setRoute('api/dsh-archived-digest/autocommit', ({ body }) => (body === undefined
+  ? {
+    ok: true, enabled: false, dryRun: false, messageLlm: true, tickSeconds: 30,
+    projects: [{ name: 'First', repoRoot: 'E:\UnityHub\First', enabled: true, state: { lastReason: 'waiting', lastMessage: 'feat: 更新 Scripts（+7/−1）' } }],
+    history: [],
+  }
+  : { ok: true, applied: true, results: [{ project: 'First', action: 'commit', reason: 'due' }], projects: ['First'] }));
 setRoute('api/dsh-archived-digest/digest', ({ body }) => ({ ok: true, started: true, count: body.sessionIds.length, sessionIds: body.sessionIds }));
 setRoute('api/dsh-archived-digest/cleanup', () => ({ ok: true, cleaned: 1, freed: 721000 }));
 setRoute('api/dsh-archived-digest/memory', () => ({ ok: true, entry: MEMORIES.memories[0], text: '---\ntitle: Zstd frames\n---\nbody' }));
@@ -753,6 +760,27 @@ picker.props.onChange({ target: { value: 'opencode-go|deepseek-v4.1-flash' } });
 await flush();
 const pickCall = calls.filter((call) => call.method === 'POST' && call.path === 'api/dsh-archived-digest/settings').pop();
 const pickBody = pickCall === undefined ? {} : JSON.parse(pickCall.body);
+
+// ── autocommit panel ────────────────────────────────────────────────────────
+// The panel reads the scheduler's own record: a manual check and the timer
+// must not be able to tell two different stories about the same repository.
+check('the autocommit fold exists', MiniReact.textOf(current.tree).includes('自动提交'), 'present');
+check('a registered repository is listed', MiniReact.textOf(current.tree).includes('E:\UnityHub\First'), 'listed');
+check('the last decision is shown', MiniReact.textOf(current.tree).includes('上次判定: waiting'), 'shown');
+const checkNow = MiniReact.findAll(current.tree, (node) => node.tag === 'button' && MiniReact.textOf(node).includes('立即检查'))[0];
+checkNow?.props.onClick();
+await flush();
+const tickCall = calls.filter((call) => call.method === 'POST' && call.path === 'api/dsh-archived-digest/autocommit').pop();
+check('checking now asks the server for a tick',
+  tickCall !== undefined && JSON.parse(tickCall.body).action === 'tick',
+  tickCall?.body);
+const commitNow = MiniReact.findAll(current.tree, (node) => node.tag === 'button' && MiniReact.textOf(node).includes('立即提交'))[0];
+commitNow?.props.onClick();
+await flush();
+const commitCall = calls.filter((call) => call.method === 'POST' && call.path === 'api/dsh-archived-digest/autocommit').pop();
+check('committing now asks the server to commit',
+  commitCall !== undefined && JSON.parse(commitCall.body).action === 'commit',
+  commitCall?.body);
 check('picking a model writes provider and model together', pickBody.provider === 'opencode-go' && pickBody.model === 'deepseek-v4.1-flash', pickCall?.body);
 
 // ── cleanup guardrails ──────────────────────────────────────────────────────
@@ -808,7 +836,11 @@ if (liveOne.length > 0) {
 clickTab('设置');
 await flush();
 const folds = MiniReact.findAll(current.tree, (node) => node.tag === 'details');
-check('the settings page folds maintenance and rules', folds.length === 2, `${folds.length} folds`);
+check('the settings page folds maintenance, rules and autocommit',
+  folds.length === 3
+    && MiniReact.textOf(current.tree).includes('整理')
+    && MiniReact.textOf(current.tree).includes('自动提交'),
+  `${folds.length} folds`);
 const foldText = MiniReact.textOf(current.tree);
 check('the maintenance fold reports what a tidy changed', /→/.test(foldText) || foldText.includes('整理完成'), 'report or title');
 

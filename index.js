@@ -33,6 +33,10 @@ import {
 } from './lib/memory-store.js';
 import { readUsage, recordLoad, decideMirrorQuota } from './lib/skill-usage.js';
 import { applyCuration, planCuration, CURATION_MERGE_THRESHOLD } from './lib/skill-curate.js';
+import {
+  readAutocommit, writeAutocommit, appendHistory, normalizeProject, runAutocommitTick,
+} from './lib/autocommit.js';
+import { createGit } from './lib/git.js';
 import { listArchivedSessions, listLiveSessions, totalLogBytes, findSessionDir } from './lib/inventory.js';
 import { readState, writeState, pushRun } from './lib/state.js';
 import {
@@ -46,7 +50,7 @@ import {
 } from './lib/digester.js';
 import { readCursors, getCursor, cursorStats, cursorLabel } from './lib/live-cursor.js';
 import { selfCheck, catalogCost, findRedundantSkills } from './lib/selfcheck.js';
-import { routeCandidates, modelCatalog } from './lib/llm.js';
+import { routeCandidates, modelCatalog, completeWithFallback, parseJsonReply } from './lib/llm.js';
 import { sharedRouteHealth } from './lib/route-health.js';
 import {
   readFacts,
@@ -202,6 +206,20 @@ const DEFAULT_SETTINGS = {
   autoRecallTopics: 3,
   autoRecallFacts: 6,
   autoRecallMemories: 3,
+  /**
+   * Commit local repositories on a timer, the way `E:GitAutoManager` used to.
+   *
+   * Off by default: this writes commits into the user's own repositories, and a
+   * background job that invents history without being asked is not something to
+   * switch on for somebody else. Every guard still applies when it is on.
+   */
+  autocommitEnabled: false,
+  /** Report what would be committed without touching the repository. */
+  autocommitDryRun: false,
+  /** Let the model rewrite the drafted subject, over the same routes as digest. */
+  autocommitMessageLlm: true,
+  /** How often the tick looks. The interval policy decides when it commits. */
+  autocommitTickSeconds: 30,
   /**
    * Keep the *visible* catalogue small, whatever the store holds.
    *
@@ -1732,6 +1750,146 @@ function buildOps(ctx, storeRootRef) {
    * rate-limited between two panel loads, and a stale list would offer a model
    * that no longer routes.
    */
+  // ── automatic git snapshots ───────────────────────────────────────────
+  async function autocommitRecord() {
+    return readAutocommit(storeRoot());
+  }
+
+  async function autocommitStatus() {
+    const settings = await readSettings(storeRoot());
+    const data = await autocommitRecord();
+    return {
+      ok: true,
+      enabled: settings.autocommitEnabled === true,
+      dryRun: settings.autocommitDryRun === true,
+      messageLlm: settings.autocommitMessageLlm !== false,
+      tickSeconds: Number(settings.autocommitTickSeconds) || 30,
+      migratedFrom: data.migratedFrom,
+      projects: data.projects.map((project) => ({
+        ...project,
+        state: data.state?.[project.repoRoot] ?? {},
+        recent: data.history.filter((row) => row.repoRoot === project.repoRoot).slice(0, 5),
+      })),
+      history: data.history.slice(0, 20),
+    };
+  }
+
+  /**
+   * Ask the model to rewrite the drafted subject.
+   *
+   * The draft is already a real message, so this is allowed to fail: a missing
+   * route or an unparsable reply costs the rewrite, never the commit.
+   */
+  async function refineCommitMessage({ changes, summary, branch }) {
+    const llm = await resolveLlm(ctx);
+    if (llm === null) return null;
+    const routes = await routeCandidates(llm, { ctx, limit: 3 });
+    if (routes.length === 0) return null;
+    const system = [
+      'You name git snapshots of a local repository. Reply with JSON only:',
+      '{"subject": "...", "bullets": ["...", "..."]}',
+      'subject: at most 60 characters, imperative, no date, no "autosave", in the language the diff is written in.',
+      'bullets: at most 3, one fact each, from the diff only. Never invent a feature the diff does not show.',
+    ].join(String.fromCharCode(10));
+    const user = [
+      `branch: ${branch || '(detached)'}` ,
+      `files: ${changes.files?.length ?? 0}, lines: +${changes.inserted ?? 0}/-${changes.deleted ?? 0}`,
+      'diff --stat:',
+      summary.stat || '(none)',
+      'hunks:',
+      ...(summary.hunks ?? []).slice(0, 40),
+    ].join(String.fromCharCode(10));
+    const result = await completeWithFallback(llm, routes, {
+      system,
+      user,
+      maxTokens: 400,
+      purpose: 'autocommit-message',
+    });
+    if (!result?.ok) return null;
+    const parsed = parseJsonReply(result.text ?? '');
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  }
+
+  /**
+   * One look at every watched repository.
+   *
+   * `force` skips the interval gate but none of the safety gates: a merge in
+   * progress still pauses the repository, and a user with staged files still
+   * wins. Dry runs never persist, so a preview cannot push the due time out.
+   */
+  async function autocommitTick({ project = '', dryRun = null, force = false } = {}) {
+    const settings = await readSettings(storeRoot());
+    const enabled = force === true ? true : settings.autocommitEnabled === true;
+    const mode = dryRun === true || settings.autocommitDryRun === true;
+    const data = await autocommitRecord();
+    const wanted = String(project ?? '').trim();
+    const rows = data.projects.filter((row) => row.enabled !== false
+      && (wanted === '' || row.name === wanted || row.repoRoot === wanted));
+    if (rows.length === 0) {
+      return {
+        ok: false,
+        code: 'error.input.project',
+        message: wanted === '' ? 'no project is configured' : `no project matches ${wanted}` ,
+        projects: data.projects.map((row) => row.name),
+      };
+    }
+    const next = { ...data, state: { ...data.state }, history: [...data.history] };
+    const results = [];
+    for (const row of rows) {
+      let outcome;
+      try {
+        outcome = await runAutocommitTick({
+          data: next,
+          project: row,
+          git: createGit(row.repoRoot),
+          dryRun: mode,
+          enabled,
+          messageLlm: settings.autocommitMessageLlm !== false,
+          refine: refineCommitMessage,
+        });
+      } catch (error) {
+        results.push({ project: row.name, repoRoot: row.repoRoot, action: 'error', reason: String(error?.message ?? error) });
+        continue;
+      }
+      next.state[row.repoRoot] = outcome.state;
+      if (outcome.historyEntry) next.history = appendHistory(next.history, outcome.historyEntry);
+      results.push({
+        project: row.name,
+        repoRoot: row.repoRoot,
+        action: outcome.action,
+        reason: outcome.reason,
+        subject: outcome.subject ?? '',
+        sha: outcome.sha ?? null,
+        branch: outcome.branch ?? '',
+        dueAt: outcome.dueAt ?? 0,
+        intervalMinutes: Math.round((outcome.intervalMinutes ?? 0) * 10) / 10,
+        changes: outcome.changes
+          ? {
+            files: outcome.changes.files?.length ?? 0,
+            inserted: outcome.changes.inserted ?? 0,
+            deleted: outcome.changes.deleted ?? 0,
+          }
+          : null,
+        rewritten: outcome.rewritten ?? null,
+      });
+    }
+    if (!mode) await writeAutocommit(storeRoot(), next);
+    return { ok: true, applied: !mode, results, projects: next.projects.map((row) => row.name) };
+  }
+
+  async function autocommitSaveProjects({ projects = [] } = {}) {
+    const data = await autocommitRecord();
+    const rows = (Array.isArray(projects) ? projects : [])
+      .map((row) => normalizeProject(row))
+      .filter((row) => row.repoRoot !== '');
+    const state = {};
+    for (const row of rows) {
+      if (data.state?.[row.repoRoot]) state[row.repoRoot] = data.state[row.repoRoot];
+    }
+    await writeAutocommit(storeRoot(), { ...data, projects: rows, state });
+    return autocommitStatus();
+  }
+
   async function modelOptions() {
     const llm = await resolveLlm(ctx);
     const catalog = await modelCatalog(ctx, llm);
@@ -1741,6 +1899,8 @@ function buildOps(ctx, storeRootRef) {
 
   return {
     runs, snapshot, sessions, memories, memory, skills, skill, mirrorQuota, digest, cleanup, updateSettings, forget,
+    // automatic git snapshots of local repositories
+    autocommitStatus, autocommitTick, autocommitSaveProjects,
     // the chat composer's own model catalogue (Settings picker + route order)
     modelOptions,
     // memory layer
@@ -1859,6 +2019,28 @@ function routeHandler(ops) {
           // export fits comfortably in one tool result.
           sendJson(res, 200, await ops.snapshot({ detail: wantDetail }));
           return;
+        case '/autocommit':
+          if (req.method === 'GET') {
+            sendJson(res, 200, await ops.autocommitStatus());
+            return;
+          }
+          {
+            const action = String(body?.action ?? '');
+            if (action === 'save') {
+              sendJson(res, 200, await ops.autocommitSaveProjects({ projects: body?.projects }));
+              return;
+            }
+            if (action === 'tick' || action === 'commit') {
+              sendJson(res, 200, await ops.autocommitTick({
+                project: body?.project,
+                dryRun: body?.dryRun === true,
+                force: action === 'commit' || body?.force === true,
+              }));
+              return;
+            }
+            sendJson(res, 400, { ok: false, code: 'error.input.action', message: 'action must be save, tick or commit' });
+            return;
+          }
         case '/sessions':
           sendJson(res, 200, await ops.sessions());
           return;
@@ -2035,8 +2217,8 @@ function registerTools(ctx, ops) {
       properties: {
         action: {
           type: 'string',
-          enum: ['status', 'sessions', 'digest', 'cleanup', 'memories', 'skills', 'topics', 'facts', 'remember', 'rules', 'compact', 'organize', 'archive-idle', 'archive', 'space', 'live', 'live-digest'],
-          description: 'status = overview + settings; sessions = archived list; digest = distill sessions into memories and archive their full transcripts; cleanup = reclaim log bytes (refused unless the full transcript is archived); memories/skills = read the store. Memory layer (coarse→fine): topics/facts = consolidated memory; remember = add one fact through the merge pipeline; compact = one-click tidy (re-cluster topics, merge duplicates, retire stale facts); archive-idle = archive full transcripts of sessions not opened for N days; archive = archive specific sessions; space = 3D spatial graph of the memory (topics, categories, refined content, original documents) for the overview panel. Incremental: live = progress of running sessions (read-only cursors); live-digest = digest only the events a running session accumulated since its last pass. Governance: rules = the rule centre (list/add/approve/withdraw/conflicts/resolve/context), where a `rule` object carries the detail. Searching the store is memory_recall, not this.',
+          enum: ['status', 'sessions', 'digest', 'cleanup', 'memories', 'skills', 'topics', 'facts', 'remember', 'rules', 'compact', 'organize', 'archive-idle', 'archive', 'space', 'live', 'live-digest', 'autocommit'],
+          description: 'status = overview + settings; sessions = archived list; digest = distill sessions into memories and archive their full transcripts; cleanup = reclaim log bytes (refused unless the full transcript is archived); memories/skills = read the store. Memory layer (coarse→fine): topics/facts = consolidated memory; remember = add one fact through the merge pipeline; compact = one-click tidy (re-cluster topics, merge duplicates, retire stale facts); archive-idle = archive full transcripts of sessions not opened for N days; archive = archive specific sessions; space = 3D spatial graph of the memory (topics, categories, refined content, original documents) for the overview panel. Incremental: live = progress of running sessions (read-only cursors); live-digest = digest only the events a running session accumulated since its last pass. Governance: rules = the rule centre (list/add/approve/withdraw/conflicts/resolve/context), where a `rule` object carries the detail. Autocommit = snapshot local git repositories on their own timer (off by default; the panel holds the switches). Searching the store is memory_recall, not this.',
         },
         sessionIds: { type: 'array', items: { type: 'string' }, description: 'Target session ids. Omit for digest=next-pending and cleanup=digested-only. live-digest: which running sessions to take.' },
         limit: { type: 'number', description: 'Max sessions to process in this call (digest, live-digest).' },
@@ -2054,6 +2236,7 @@ function registerTools(ctx, ops) {
         confirmation: { type: 'string', description: 'remember: confirmation state (stated/suggested/ambiguous).' },
         topic: { type: 'string', description: 'remember: optional topic label to file the fact under.' },
         facts: { type: 'array', items: { type: 'object' }, description: 'remember: batch form, each {text, kind?, topic?}.' },
+        project: { type: 'string', description: 'autocommit: which project (name or repository path). Omit for all of them.' },
         rule: {
           type: 'object',
           description: 'rules: the payload. { action: list|add|approve|withdraw|conflicts|resolve|context, text?, type?, strength?, scope?, reason?, condition?, id?, key?, resolution?, maxChars? }. text is the rule body (not the operation); condition is a restricted tree over ontology fields, e.g. {op:"eq",path:"kind",value:"decision"}. resolution is prefer_a|prefer_b|keep_both|disable_both. Adjudicating never deletes a rule.',
@@ -2123,6 +2306,10 @@ function registerTools(ctx, ops) {
             purgeTrash: args?.purgeTrash === true,
             retentionDays: Number(args?.retentionDays) > 0 ? Number(args.retentionDays) : 0,
           });
+        case 'autocommit':
+          // `apply` doubles as "ignore the timer": the safety gates still apply,
+          // because a half-finished merge must pause a forced commit too.
+          return ops.autocommitTick({ project: args?.project, force: args?.apply === true });
         case 'space':
           return ops.space({
             maxRefined: Number(args?.maxRefined) > 0 ? Number(args.maxRefined) : undefined,
@@ -2472,6 +2659,38 @@ function registerHooks(ctx, ops, storeRootRef) {
   });
 }
 
+/**
+ * Look at the watched repositories on the configured cadence.
+ *
+ * The timer only looks; whether anything is committed is the interval policy's
+ * decision. Nothing is armed unless `autocommitEnabled` is on, and an empty
+ * project list makes the whole tick a no-op.
+ */
+function startAutocommit(ctx, ops, storeRootRef) {
+  const tick = async () => {
+    try {
+      await ops.autocommitTick({});
+    } catch (error) {
+      console.warn(`${NS}: autocommit tick failed: ${String(error?.message ?? error)}`);
+    }
+  };
+  ctx.effect(() => {
+    let cancelled = false;
+    let handle = null;
+    readSettings(storeRootRef.value)
+      .then((settings) => {
+        if (cancelled) return;
+        const seconds = Math.max(10, Number(settings.autocommitTickSeconds) || 30);
+        handle = setInterval(() => { tick().catch(() => {}); }, seconds * 1000);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      if (handle) clearInterval(handle);
+    };
+  }, `${NS}: autocommit timer`);
+}
+
 export function apply(ctx, config) {
   const storeRootRef = { value: '', settings: null };
 
@@ -2509,6 +2728,7 @@ export function apply(ctx, config) {
   registerTools(ctx, ops);
   registerHooks(ctx, ops, storeRootRef);
   startScheduler(ctx, ops, storeRootRef);
+  startAutocommit(ctx, ops, storeRootRef);
 
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',

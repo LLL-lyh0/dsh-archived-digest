@@ -102,6 +102,10 @@ $DSH_HOME/archived-digest/
 | `maxSourceChars` | `14000` | 送给模型的原始转录上限（从尾部往前截，结论在尾部） |
 | `maxTokens` | `2400` | 模型输出上限 |
 | `provider` / `model` | 空 | 提炼用哪个模型；面板里是**和对话框同一份清单**的下拉，留空 = 按目录顺序全部依次尝试 |
+| `autocommitEnabled` | `false` | 是否按计时器往登记过的仓库写提交。**默认关闭**：这是在别人的仓库里造提交，必须显式打开 |
+| `autocommitDryRun` | `false` | 只演算、给消息、写记录，但不在仓库里留提交 |
+| `autocommitMessageLlm` | `true` | 是否让模型润色提交标题（失败一律回落到确定性草稿） |
+| `autocommitTickSeconds` | `30` | 自动提交的检查间隔（秒），最小 10 |
 
 三处需要强调：
 
@@ -314,6 +318,48 @@ $DSH_HOME/archived-digest/
 
 **整理本身也会算完整代价。** 一次整理仍然要比较 153 万个事实对（本机实测 `pairsCompared: 1539135`）——所以它是按钮，不是每秒轮询的东西。
 
+## 自动提交：把「保存进度」这件小事从手里拿走
+
+它来自 `E:GitAutoManager`（Go，8151 行）的一个判断：**人不会每十分钟手动提交一次，所以改动总是以几百行的形式一次性出现在历史里**。搬进这里之后逻辑没变，但记录方式按你的要求改了两处。
+
+### 提交信息不再以时间开头
+
+旧格式的标题就是时间：`2026-10-21 21:30 [autosave]`。现在标题一律是**这条改了什么**：
+
+```
+feat: 更新 Scripts、docs（+7/−1）
+
+- Scripts: 2 个文件，+5/−1
+- 主要文件: `Assets/Scripts/Ship.cs` +3/−1、`Assets/Scripts/Enemy.cs` +2/−0
+分支 master · 项目 First · 变更 +7/−1 行 · 3 个文件 · 其中新增 2
+autosave: dsh-archived-digest · 2026-11-28T14:02:30.520Z
+```
+
+时间没有消失，它退到了**最后一行 trailer**。这个位置是有讲究的：`[autosave]` 标记也一起搬到这里，于是「这条提交是不是我们自己写的」只能靠 `git log -1 --pretty=%B` 读整条信息判断——`isOurCommit()` 就是因此改成读全文，`/^\d{4}[-/年.]/` 那条日期前缀反而成了拒绝理由（`composeMessage` 收到日期开头的标题时直接回落到草稿）。
+
+标题怎么来的：先按**改动路径**分类（test / build / docs / asset / config / code）定前缀，再用改动最集中的 1–3 个目录当主题，正文给每个区域的 ±行数与最大的几个文件。这是确定性的——不调用模型也能出标题。模型只是可选的第二步：把 `git diff --stat` 与前 60 条 hunk 头给它，让它改写**标题**（正文与 trailer 原样保留），失败就保留草稿，并在记录里写清回落原因。
+
+### 节奏由改动量自己决定，不是写死的间隔
+
+`nextIntervalMinutes(ema)` 把「最近一段时间的平均改动行数」映射成间隔：少于 50 行按 60 分钟，多于 300 行按 10 分钟，中间走 `t = clamp01(log(ema/50)/log(300/50))`、再 `t = t²`、`minute = 60 × (10/60)^t`。`t²` 是关键：曲线在中段被压平，只有真的忙起来才迅速缩短间隔。EMA 的 α 是 0.8——一次大改不会立刻把节奏打进 10 分钟。
+
+### 宁可什么都不做，也不要动错的提交
+
+`decideCommit` 的判定顺序是安全优先的，任何一条命中都只是「等下一轮」：没有开 / 仓库还没有提交（unborn branch）/ 正在 merge、rebase、cherry-pick、revert / 分支不在白名单 / **工作区已经有你暂存的内容** / 没有改动 / 写入后还没静默（`settleSeconds` 与 `writeQuietSeconds` 取较大者）/ 还没到点。
+
+合并（squash）的判定同样是拒绝优先：`lastAutoSha` 为空、HEAD 已经不是我们上次写的那个（说明你提交过，链路断开）、HEAD 的信息里没有被标记成我们的（`not-our-commit`）、链太老（`maxChainAgeMinutes`）、闲置太久（`maxIdleBeforeSquashMinutes`）、条数或行数超限——七条里任意一条都直接新建一条提交。
+
+一个实测抓到的真 bug：squash 分支最初只 `git amend` 不暂存，于是它**只改了消息，把消息描述的那次改动留在工作区**。现在两条分支都先 `git addAll()` 再写；回归断言除了「合并后只剩两条提交」，还检查 `git status --porcelain` 为空、且被合并的文件真的在 HEAD 里。
+
+### 记录
+
+`autocommit.json` 记三件事：项目列表（首次运行会从 `E:GitAutoManagerconfig.json` 迁移一次，并把 Go 的 `"1h30m0s"` 换算成分钟/秒）、每个仓库的判定状态（`lastReason`、`lastAutoSha`、链长、下个到期时间）、以及最近 200 次动作（`{ repoRoot, at, sha, subject, files, inserted, deleted, reason, dryRun, llm }`）。面板的「自动提交」折叠里能直接看到「上次判定」和「上次提交」。
+
+### 为什么默认关闭
+
+它会往你的仓库里写提交。这件事没有「先试试看」的余地——误提交会进历史、会被推上去、会和别人的 rebase 打架。所以 `autocommitEnabled` 默认 `false`，要你在面板里显式打开；`autocommitDryRun` 则可以先看它会写什么。
+
+---
 ## Agent 工具
 
 注册了**两个**工具：一个只读、一个管理。
@@ -348,6 +394,9 @@ action: space        # 三维记忆地图数据（类 → 主题 → 提炼内�
 action: organize     # 同 compact（面板「一键整理」走这条路）
 action: archive-idle # 归档久未打开的会话原文（不删任何东西）
 action: archive      # 归档指定会话原文
+# 本地仓库
+action: autocommit   # 让自动提交跑一轮；project 指定仓库，apply: true 忽略计时器立即提交
+                     # 安全门不受 apply 影响：用户已暂存内容、正在 merge/rebase、非白名单分支一律让位
 ```
 
 **为什么这次拆开就成立了？** 上面「工具签名也要省」那节记过一次失败：拆成两个工具反而更贵，因为工具按注册计费。那次拆失败的原因是拆错了方向——两个工具**都在做管理**，一次调用还是要在 19 个 action 里挑。这次拆的是**调用频率**：读（`memory_recall`，4 个参数，是模型真正会在任务中途自发调用的那个）与管理（`working_memory`，写和维护）。新工具必须同时在 profile 的 `toolTrim.allow` 里登记，否则会被 token-optimizer 直接裁掉——这一步漏了，工具注册成功但模型看不见。
@@ -466,8 +515,9 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:58902/api/dsh-archived
 
 ```bash
 node scripts/selftest.mjs      # 解码 / 提炼 / 清理 / JSON 修复 / 截断收缩 / 去噪，23 项
-node scripts/hosttest.mjs      # 假 ctx 挂载整个 Host（含两个工具、自动召回钩子、治理层、整理开关、技能折入、目录配额路由与加载计数、status 精简与 detail、排空批次策略、模型目录与路由顺序），113 项
-node scripts/clienttest.mjs    # 迷你 React 渲染面板（含 6 个 tab）+ 三视图几何 + 淡出层 + 目录配额读数 + 模型下拉，136 项
+node scripts/autocommit-test.mjs # 自动提交：间隔曲线 / 安全门 / 语义化消息 / 真仓库提交与合并 / 迁移，31 项
+node scripts/hosttest.mjs      # 假 ctx 挂载整个 Host（含两个工具、自动召回钩子、治理层、整理开关、技能折入、目录配额路由与加载计数、status 精简与 detail、排空批次策略、模型目录与路由顺序、自动提交路由与工具入口），117 项
+node scripts/clienttest.mjs    # 迷你 React 渲染面板（含 6 个 tab）+ 三视图几何 + 淡出层 + 目录配额读数 + 模型下拉 + 自动提交面板，141 项
 node scripts/memorytest.mjs    # 事实合并 / 时效 / 主题 / 检索 / 单一相关性下限 / 台账缓存，33 项
 node scripts/tiers-test.mjs    # 四层召回 / 原文扫描 / 一键整理 / 三维场景跨度 / 归档闲置 / 注入块预算，20 项
 node scripts/livetest.mjs      # 实时会话范围 / 静默窗口 / 清理不变式，21 项
@@ -493,6 +543,7 @@ node scripts/routing-mutate.mjs     # 路由身份 / 健康记录 / 5xx 分类 /
 node scripts/turnbudget-mutate.mjs  # 注入块预算与台账缓存的 5 个反向验证
 node scripts/scheduler-mutate.mjs    # 排空策略（阔批 / 免等 / 续跑）的 8 个反向验证
 node scripts/catalog-mutate.mjs      # 模型目录来源 / 去重键 / pinned 优先 / 退化路径的 8 个反向验证
+node scripts/autocommit-mutate.mjs   # 自动提交：消息来源 / 日期拒绝 / 链路守卫 / 暂存顺序 / 演习不提交的 10 个反向验证
 node scripts/e2e.mjs          # 真实归档会话（63.6 MB / 4063 轮）走完提炼 → 事实 → 主题
 node scripts/livee2e.mjs      # 真实未归档会话（27 MB / 501 轮）同样走完整条路
 node scripts/seqprobe.mjs <session-id>  # 打印该会话的 seq 水位线与 compaction 取证
@@ -522,7 +573,7 @@ node scripts/reopen-truncated.mjs # 把「其实是被截断」的 PARSE_FAILED 
 
 权威加权也验过。`recall` 给 `searchFacts` 传 `authorityWeight: 2`，让「用户确认过的话」压过「模型猜的、但恰好词更像的一条」。这条测试刻意让低权威的那条**更贴题**：于是不加权时它以 `relevance` 领先，加权后必须被反超。把 `lib/facts.js` 里那行 `score += (authorityRank(factAuthority(fact)) / 6) * authorityWeight;` 注释掉，用例立刻报「the user-stated fact should lead once authority is weighted」；恢复后转绿。权重为 0 时必须与旧行为逐字节一致，这一条也一并断言，免得默认调用方被悄悄改排序。
 
-## 四十二个实现上的坑（都已在代码里处理）
+## 四十五个实现上的坑（都已在代码里处理）
 
 **zstd 日志是多帧追加的。** `zstdDecompressSync(整个文件)` 和流式解码都**只吐出第一帧**——一个 16703 字节的文件只解出 211 字节，看起来像"日志是空的"。正确做法是按 magic bytes `28 b5 2f fd` 切帧逐段解压（`lib/session-log.js` 的 `decodeZstdFrames`）。
 
@@ -625,6 +676,12 @@ node scripts/reopen-truncated.mjs # 把「其实是被截断」的 PARSE_FAILED 
 **去重键写错，会让「没有可选模型」变成真的。** 路由候选列表去重时用的是 `out.some((route) => route.provider === providerId)`——按 provider 判重，于是同一 provider 的**第二个**模型被判为重复、直接丢弃。配合「每个 provider 只取第一个模型、最多 4 个 provider」，一台机器上四个 provider 里两个没余额、一个限流、一个 400 的时候，结果就是「没有可用模型」，而能用的模型就排在同一个 provider 的第二行。**判重键必须包含被选择的那个维度**：这里选的是模型，键就得是 `provider|model`；按上层维度判重，等于把下层的所有选项折叠成第一个。
 
 **`routeHandler(ops)` 里没有 `ctx`。** 新增 `/models` 路由时，最自然的写法是直接把 `ops.modelOptions()` 的实体搬进 `case` 里，于是写成 `const llm = await resolveLlm(ctx)`——路由处理函数的参数只有 `ops`，`ctx` 不在作用域里，请求直接 500。而 `node --check` 是过的（这是运行时 `ReferenceError`，不是语法错误），测试报的也只是「/models 没答话」。**规矩**：HTTP 层只能通过 `ops` 做事；需要 `ctx` 的逻辑写进 `buildOps(ctx, …)` 里再挂到返回对象上。同类教训是路由里引用了只在 `try` 块内声明的 `url`——同样是 `ReferenceError` 伪装成 500。
+
+**`git commit --amend` 不暂存，就只改消息。** 合并（squash）分支的最初实现是先算好合并后的消息再 `amend`，于是它把**消息描述的那次改动留在了工作区**：历史里多了一条说得很好听的提交，实际改动还躺着没进去。这个 bug 只在真仓库上跑才暴露——单元测试里消息函数是对的、判定函数也是对的。**规矩**：任何「改写上一次提交」的路径都要先 `addAll()`；回归断言除了数提交，还要查 `git status --porcelain` 为空、且被描述的文件真的在 `HEAD` 里。
+
+**夹具用了和被测量同一组默认值，等于没测。** 迁移检查要证明「Go 的 `"1h30m0s"` 被换算成 90 分钟」，而夹具里写的正好是 `1h30m0s`、`12h0m0s`、`2m0s`、`1m30s`——与默认值分毫不差。于是把解析函数改成「直接返回默认值」，31 项检查**全绿**：解析与回落给出同一个答案，检查无从分辨。**规矩**：夹具里凡是「要证明被解析过」的值，都必须与默认值不同（这里改成 `2h15m0s`/`18h0m0s`/`3m0s`/`2m0s`），否则你测的是常量表。
+
+**单次 heredoc 超过约 4 KB 会被截断，而报错在最后一行。** 用 `cat > lib/git.js <<'ZEOF'` 一次写 250 行时，bash 只报 `here-document at line 1 delimited by end-of-file (wanted 'ZEOF')`，文件停在 `/** Line `——前 4 KB 是好的，后面全没了，`node --check` 报的是「文件末尾的 `/**` 不完整」，看起来像语法错误。**规矩**：长文件分块 `>>` 追加（每块 < 4 KB），每次追加后立刻 `node --check`；写完 `grep` 一下文件的最后一行确认是预期的结尾。
 
 ## 许可
 

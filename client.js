@@ -38,6 +38,7 @@ window.__ModuleLoader__.load({
       run: 'api/dsh-archived-digest/run',
       settings: 'api/dsh-archived-digest/settings',
       models: 'api/dsh-archived-digest/models',
+      autocommit: 'api/dsh-archived-digest/autocommit',
       digest: 'api/dsh-archived-digest/digest',
       cleanup: 'api/dsh-archived-digest/cleanup',
       forget: 'api/dsh-archived-digest/forget',
@@ -204,6 +205,21 @@ window.__ModuleLoader__.load({
         modelAuto: '自动（目录里全部依次尝试）',
         modelUnavailable: '读不到模型目录，暂时只能自动挑选。',
         modelFailed: '这些 provider 没读出来：',
+        acTitle: '自动提交',
+        acEnable: '自动提交到这些仓库',
+        acEnableHint: '默认关闭。开启后按每个仓库自己的节奏写提交；已经暂存的文件一律让位给你。',
+        acDryRun: '只演示，不提交',
+        acDryRunHint: '走完全部判定并给出消息与记录，但不在仓库里留下提交。',
+        acLlm: '让模型润色提交信息',
+        acLlmHint: '先用改动路径生成一条确定性的信息；模型可用时只改写标题，失败就保留原样。',
+        acTick: '检查间隔（秒）',
+        acCheck: '立即检查',
+        acCommit: '立即提交',
+        acWorking: '处理中…',
+        acEmpty: '还没有登记仓库。',
+        acReason: '上次判定',
+        acLast: '上次提交',
+        acChecked: '检查完成：',
         setMaxChars: '送入模型的字符上限',
         setMaxTokens: '单次输出 token 上限',
         saved: '已保存',
@@ -443,6 +459,21 @@ window.__ModuleLoader__.load({
         modelAuto: 'Auto (try the whole catalogue in order)',
         modelUnavailable: 'Model catalogue unreadable; only automatic picking is available.',
         modelFailed: 'These providers could not be read:',
+        acTitle: 'Auto-commit',
+        acEnable: 'Commit to these repositories on a timer',
+        acEnableHint: 'Off by default. When on, each repository gets commits on its own cadence; anything you have staged is left alone.',
+        acDryRun: 'Rehearse, do not commit',
+        acDryRunHint: 'Runs every gate and shows the message and the record, but leaves no commit behind.',
+        acLlm: 'Let a model polish the message',
+        acLlmHint: 'A deterministic message comes first; a model may only rewrite the subject, and a failure keeps the original.',
+        acTick: 'Check every (seconds)',
+        acCheck: 'Check now',
+        acCommit: 'Commit now',
+        acWorking: 'Working…',
+        acEmpty: 'No repository registered yet.',
+        acReason: 'Last decision',
+        acLast: 'Last commit',
+        acChecked: 'Check finished:',
         setMaxChars: 'Transcript chars to model',
         setMaxTokens: 'Output token ceiling',
         saved: 'Saved',
@@ -1720,6 +1751,9 @@ window.__ModuleLoader__.load({
       const [quotaNote, setQuotaNote] = React.useState('');
       // The composer's own model catalogue; null until /models answers.
       const [modelCatalog, setModelCatalog] = React.useState(null);
+      const [autocommit, setAutocommit] = React.useState(null);
+      const [autocommitBusy, setAutocommitBusy] = React.useState(false);
+      const [autocommitNote, setAutocommitNote] = React.useState('');
       const [run, setRun] = React.useState(null);
       const [error, setError] = React.useState('');
       const [notice, setNotice] = React.useState('');
@@ -1779,6 +1813,14 @@ window.__ModuleLoader__.load({
         return fetchView(API.models)
           .then((data) => setModelCatalog(data ?? null))
           .catch(() => setModelCatalog({ available: false, groups: [], failures: [] }));
+      }, []);
+
+      // The panel reads the same record the scheduler writes, so a manual
+      // "check now" and the timer can never disagree about what happened.
+      const loadAutocommit = React.useCallback(() => {
+        return fetchView(API.autocommit)
+          .then((data) => setAutocommit(data ?? null))
+          .catch(() => setAutocommit(null));
       }, []);
 
       const loadSessions = React.useCallback(() => {
@@ -1861,7 +1903,8 @@ window.__ModuleLoader__.load({
         loadMemoryLayer();
         loadLive();
         loadModels();
-      }, [loadStatus, loadSessions, loadMemories, loadSkills, loadMemoryLayer, loadLive, loadModels]);
+        loadAutocommit();
+      }, [loadStatus, loadSessions, loadMemories, loadSkills, loadMemoryLayer, loadLive, loadModels, loadAutocommit]);
 
       const loadSpace = React.useCallback(() => {
         setSpaceLoading(true);
@@ -2030,6 +2073,21 @@ window.__ModuleLoader__.load({
         }
       };
 
+      const runAutocommit = async (action) => {
+        setAutocommitBusy(true);
+        setAutocommitNote('');
+        try {
+          const result = await postJson(API.autocommit, { action });
+          const rows = Array.isArray(result?.results) ? result.results : [];
+          const written = rows.filter((row) => row.action === 'commit' || row.action === 'squash').length;
+          setAutocommitNote(`${t.acChecked} ${rows.length} · ${written}`);
+          await loadAutocommit();
+        } catch (caught) {
+          setError(String(caught?.message ?? caught));
+        } finally {
+          setAutocommitBusy(false);
+        }
+      };
       const saveSettings = async (patch) => {
         setError('');
         setNotice('');
@@ -2726,6 +2784,66 @@ window.__ModuleLoader__.load({
           }),
         ),
         h('div', { className: 'ad-hint' }, t.llmHint),
+        h('details', { className: 'ad-fold' },
+          h('summary', { className: 'ad-fold-head' }, t.acTitle),
+          h('div', { className: 'ad-fold-body' },
+            h(Switch, {
+              checked: settings.autocommitEnabled === true,
+              label: t.acEnable,
+              hint: t.acEnableHint,
+              onChange: (next) => { saveSettings({ autocommitEnabled: next }).then(loadAutocommit); },
+            }),
+            h(Switch, {
+              checked: settings.autocommitDryRun === true,
+              label: t.acDryRun,
+              hint: t.acDryRunHint,
+              onChange: (next) => { saveSettings({ autocommitDryRun: next }); },
+            }),
+            h(Switch, {
+              checked: settings.autocommitMessageLlm !== false,
+              label: t.acLlm,
+              hint: t.acLlmHint,
+              onChange: (next) => { saveSettings({ autocommitMessageLlm: next }); },
+            }),
+            h('div', { className: 'ad-row' },
+              h('span', { className: 'ad-hint', style: { flex: '0 0 auto' } }, t.acTick),
+              h('input', {
+                className: 'ad-input ad-input-num',
+                type: 'number', min: 10, max: 3600,
+                value: settings.autocommitTickSeconds ?? 30,
+                onChange: (event) => setDraft({ ...settings, autocommitTickSeconds: Number(event.target.value) || 30 }),
+                onBlur: (event) => saveSettings({ autocommitTickSeconds: Number(event.target.value) || 30 }),
+              }),
+            ),
+            ...((autocommit?.projects ?? []).length === 0
+              ? [h('div', { className: 'ad-hint' }, t.acEmpty)]
+              : (autocommit?.projects ?? []).map((row) => h('div', { key: row.repoRoot, className: 'ad-subcard' },
+                  h('div', { className: 'ad-subcard-title' }, row.name || row.repoRoot),
+                  h('div', { className: 'ad-hint' }, row.repoRoot),
+                  row.state?.lastReason
+                    ? h('div', { className: 'ad-hint' }, `${t.acReason}: ${row.state.lastReason}`)
+                    : null,
+                  row.state?.lastMessage
+                    ? h('div', { className: 'ad-hint' }, `${t.acLast}: ${String(row.state.lastMessage).split(String.fromCharCode(10))[0]}`)
+                    : null,
+                ))),
+            h('div', { className: 'ad-row' },
+              h('button', {
+                type: 'button',
+                className: 'ad-btn',
+                disabled: autocommitBusy,
+                onClick: () => runAutocommit('tick'),
+              }, autocommitBusy ? t.acWorking : t.acCheck),
+              h('button', {
+                type: 'button',
+                className: 'ad-btn ad-btn-ghost',
+                disabled: autocommitBusy,
+                onClick: () => runAutocommit('commit'),
+              }, t.acCommit),
+            ),
+            autocommitNote ? h('div', { className: 'ad-hint' }, autocommitNote) : null,
+          ),
+        ),
         // Maintenance lives here rather than in tabs of its own. Both the one-click
         // tidy and the rule centre are things you touch rarely; folding them into
         // collapsed sections keeps the tab bar short without losing the machinery.
