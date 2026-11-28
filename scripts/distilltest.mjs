@@ -191,6 +191,34 @@ await check("the chain starts with the route that last answered", async () => {
 });
 
 const { distillSession } = await load("lib/distill.js");
+const { looksTruncated } = await load("lib/distill.js");
+
+await check("a reply cut off inside a string is recognised as truncated", async () => {
+  assert.strictEqual(looksTruncated('{"title":"x", "summary":"the model ran out'), true);
+  assert.strictEqual(looksTruncated('{"title":"x"}'), false, "a complete object is not truncated");
+  assert.strictEqual(looksTruncated('{"note":"}{"}'), false, "braces inside strings do not count");
+  assert.strictEqual(looksTruncated("Sure, here is the summary:"), false, "prose is not a truncation");
+  return "structural";
+});
+
+await check("a truncated reply is retryable and a prose reply is not", async () => {
+  const routes = [{ provider: "opencode-go", model: "m" }];
+  const cut = { listProviders: () => [], listModels: async () => [], async *stream() {
+    yield { type: "text-delta", index: 0, text: '{"title":"x","summary":"half' };
+    yield { type: "finish", reason: "stop" };
+  } };
+  const prose = { listProviders: () => [], listModels: async () => [], async *stream() {
+    yield { type: "text-delta", index: 0, text: "I could not summarise this session." };
+    yield { type: "finish", reason: "stop" };
+  } };
+  const source = { sessionId: "s-cut", transcript: "User: hi", turns: [{ role: "user", text: "hi" }] };
+  const a = await distillSession(cut, routes, source, { maxTokens: 256 });
+  const b = await distillSession(prose, routes, source, { maxTokens: 256 });
+  assert.strictEqual(a.code, "TRUNCATED_REPLY", a.code);
+  assert.strictEqual(b.code, "PARSE_FAILED", b.code);
+  return `${a.code} / ${b.code}`;
+});
+
 
 await check("distilling passes the source session id through", async () => {
   const captured = [];

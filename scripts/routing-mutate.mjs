@@ -14,11 +14,13 @@ const files = {
   llm: join(here, 'lib', 'llm.js'),
   distill: join(here, 'lib', 'distill.js'),
   health: join(here, 'lib', 'route-health.js'),
+  digester: join(here, 'lib', 'digester.js'),
 };
 const original = {
   llm: readFileSync(files.llm, 'utf8'),
   distill: readFileSync(files.distill, 'utf8'),
   health: readFileSync(files.health, 'utf8'),
+  digester: readFileSync(files.digester, 'utf8'),
 };
 
 const cases = [
@@ -77,6 +79,22 @@ const cases = [
     to: '      void provider;',
     script: 'routehealthtest.mjs',
     expect: 'a success clears a previous rejection',
+  },
+  {
+    file: 'distill',
+    name: 'a cut-off reply is filed as unparseable prose',
+    from: "      code: truncated ? 'TRUNCATED_REPLY' : 'PARSE_FAILED',",
+    to: "      code: 'PARSE_FAILED',",
+    script: 'distilltest.mjs',
+    expect: 'a truncated reply is retryable and a prose reply is not',
+  },
+  {
+    file: 'digester',
+    name: 'a cut-off reply is never retried',
+    from: "  'TRUNCATED_REPLY'," + String.fromCharCode(10),
+    to: '',
+    script: 'retrytest.mjs',
+    expect: 'a cut-off reply is retried, not retired',
   },
 ];
 

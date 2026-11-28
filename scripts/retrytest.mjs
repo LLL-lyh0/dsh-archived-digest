@@ -209,6 +209,18 @@ check("the credit codes are the ones the providers actually send", () => {
   return [...CREDIT_CODES].join(",");
 });
 
+check("a cut-off reply is retried, not retired", () => {
+  const state = stateWith("s-cut", {
+    code: "TRUNCATED_REPLY",
+    message: "model reply was cut off",
+    attempts: 4,
+    runs: 40,
+    at: new Date(now - 7 * 3600000).toISOString(),
+  });
+  assert.equal(needsDigest([session("s-cut")], state, { retryFailed: true, now }).length, 1);
+  return "still queued after 40 runs";
+});
+
 const failed = checks.filter((item) => !item.ok);
 if (failed.length > 0) {
   console.log(`\n${failed.length} of ${checks.length} checks FAILED:`);

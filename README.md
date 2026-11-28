@@ -121,9 +121,9 @@ $DSH_HOME/archived-digest/
 
 | 类别 | 失败码 | 行为 |
 | --- | --- | --- |
-| 永久 | `NO_LOG` `EMPTY_SOURCE` `PARSE_FAILED` | 不再尝试。重试只会白烧 token |
+| 永久 | `NO_LOG` `EMPTY_SOURCE` `PARSE_FAILED` | 不再尝试。重试只会白烧 token（`PARSE_FAILED` 是「模型用散文回答」，不是「回复太长」） |
 | 请求 | `INVALID_REQUEST` | 重试到第 6 次（`REQUEST_MAX_RUNS`）为止——这是内容或参数问题，给几次机会证明它不是偶然 |
-| 瞬时 | `TRANSPORT` `TIMEOUT` `NO_LLM` `NO_ROUTE` `NO_SERVICE` `EMPTY_OUTPUT` `MAX_TOKENS` `INTERNAL` `RATE_LIMIT` `BUSY` | **永不放弃**，只按 `retryDelayMs` 退避等待（15 分钟起，翻倍，封顶 6 小时；`RATE_LIMIT` 单独 60 秒起） |
+| 瞬时 | `TRANSPORT` `TIMEOUT` `NO_LLM` `NO_ROUTE` `NO_SERVICE` `EMPTY_OUTPUT` `MAX_TOKENS` `TRUNCATED_REPLY` `INTERNAL` `RATE_LIMIT` `BUSY` | **永不放弃**，只按 `retryDelayMs` 退避等待（15 分钟起，翻倍，封顶 6 小时；`RATE_LIMIT` 单独 60 秒起） |
 | 余额 | `QUOTA` `ACCOUNT_QUOTA` `NO_CREDIT` `BILLING` | 固定 6 小时后退避重试，**永不放弃**——充值就该复活 |
 
 `state.json` 里另记一个 **`runs`**（真跑了几晚），与 `attempts`（今晚试了几条路由）分开。旧记录没有 `runs` 时按 `attempts` 当 run 计，所以升级不会让老会话凭空复活成无限重试。
@@ -142,6 +142,14 @@ $DSH_HOME/archived-digest/
 | `opencode-go` | `INVALID_REQUEST: 400 MissingSessionID` | **带 `x-opencode-session` 请求头** |
 
 最后一行是代码能修的：`@earendil-works/pi-ai` 的 opencode provider 会把 `options.sessionId` 变成这个头，而 `dsh-llm-pi-ai` 确实在透传它。插件从来没有传过——注释里写的理由是「归档会话没有 live session，拿不到路由」，可 `extractDigestSource` 的返回值里本来就有 `sessionId`。补上这一行之后，**当次运行 4 个成功、1 个失败，记忆从 396 涨到 404**。
+
+### 「不是 JSON」有两种，处置相反
+
+`PARSE_FAILED` 现在是「模型用散文回答」，永久不再尝试——这是对的。但真机上 10 个 `PARSE_FAILED` 里有 6 个是**回复被截断**：面板里的原文停在 `{"title":"修复 dsh-archived-digest ...` 这种字符串中间。它不是模型不听话，是预算不够。
+
+所以解析失败先做一次结构判定（`looksTruncated`：走一遍文本，跟踪括号深度和字符串状态，末尾还有未闭合的就判为截断；字符串里的 `}` 不算数，所以这不是括号计数）。截断的回 `TRUNCATED_REPLY`，进瞬时类：**把转录减半再试一次**，仍不行就等下一轮；真散文仍然 `PARSE_FAILED`，一次都不再试。
+
+历史记录只能部分补救：`state.json` 里的样本被我们自己截到 4,000 字符，于是「很长的合法回复」和「真的被截断」长得一样。`scripts/reopen-truncated.mjs` 因此默认只放回**样本没被截到上限**的记录（这种才是可证的），另一批要显式加 `--include-capped`。本机实测：可证 0 个，不可判 6 个——我把 6 个都放回了，代价是每个最多一次调用，失败会按新分类重新归档。
 
 ### 两个意思相反的失败码
 
@@ -438,9 +446,9 @@ node scripts/skillmatchtest.mjs # 技能近义判定 / 并查集聚类 / 写时�
 node scripts/skillcompat.mjs  # SKILL.md 对技能中心可解析，23 项
 node scripts/mirrortest.mjs   # 技能发布与不覆盖用户技能，14 项
 node scripts/skillusage.mjs   # 目录配额：保留判据 / cap 排序 / pin / 撤下与恢复 / 不碰手工技能，13 项
-node scripts/distilltest.mjs  # 蒸馏 prompt 的「已有目录」段落 / 路由身份透传 / 链路顺序，13 项
+node scripts/distilltest.mjs  # 蒸馏 prompt 的「已有目录」段落 / 路由身份透传 / 链路顺序 / 截断识别，15 项
 node scripts/curatetest.mjs   # 元技能撤下 / 中位数幸存者 / 程序地板 / 先撤后并 / 归档，13 项
-node scripts/retrytest.mjs    # 失败分类 / 退避 / 余额与限流分开 / runs 与 attempts 分离，15 项
+node scripts/retrytest.mjs    # 失败分类 / 退避 / 余额与限流分开 / 截断不退休 / runs 与 attempts 分离，16 项
 node scripts/routehealthtest.mjs # 路由健康：排序 / 余额暂停 / 429 短暂停 / 成功清除 / 不丢路由，9 项
 node scripts/autorecall-mutate.mjs # 自动召回的 15 个反向验证（每个变异必须让对应用例变红）
 node scripts/distill-mutate.mjs    # 目录提示的 7 个反向验证
@@ -448,7 +456,7 @@ node scripts/skillusage-mutate.mjs # 目录配额的 11 个反向验证
 node scripts/usagecount-mutate.mjs # 加载计数的 2 个反向验证（工具名带命名空间、面板读用量）
 node scripts/curate-mutate.mjs     # 元技能撤下的 9 个反向验证
 node scripts/retry-mutate.mjs      # 重试策略的 12 个反向验证
-node scripts/routing-mutate.mjs     # 路由身份与健康记录的 7 个反向验证
+node scripts/routing-mutate.mjs     # 路由身份 / 健康记录 / 截断分类的 9 个反向验证
 node scripts/turnbudget-mutate.mjs  # 注入块预算与台账缓存的 5 个反向验证
 node scripts/e2e.mjs          # 真实归档会话（63.6 MB / 4063 轮）走完提炼 → 事实 → 主题
 node scripts/livee2e.mjs      # 真实未归档会话（27 MB / 501 轮）同样走完整条路
@@ -458,6 +466,7 @@ node scripts/dupecalibrate.mjs # 在真实 facts.json 上标定重复阈值（�
 node scripts/clustermetric.mjs # 在真实 facts.json 上打出聚类分布（不是测试，是判据）
 node scripts/relevancecalibrate.mjs # 在真实库上重测相关性下限的落点（不是测试，是判据）
 node scripts/backfill-usage.mjs # 从历史会话日志回填技能加载次数（--apply 才写；不是测试，是修复）
+node scripts/reopen-truncated.mjs # 把「其实是被截断」的 PARSE_FAILED 会话放回队列（--apply 才写；不是测试，是修复）
 ```
 
 全部离线跑，不发网络请求，不碰真实 store。测试里临时改了 `DSH_HOME` 或 `DSH_ARCHIVED_DIGEST_SKILLS`，所以不会往你真实的 `~/.dsh/skills` 里丢假技能。
