@@ -123,12 +123,40 @@ $DSH_HOME/archived-digest/
 | --- | --- | --- |
 | 永久 | `NO_LOG` `EMPTY_SOURCE` `PARSE_FAILED` | 不再尝试。重试只会白烧 token |
 | 请求 | `INVALID_REQUEST` | 重试到第 6 次（`REQUEST_MAX_RUNS`）为止——这是内容或参数问题，给几次机会证明它不是偶然 |
-| 瞬时 | `TRANSPORT` `TIMEOUT` `NO_LLM` `NO_ROUTE` `NO_SERVICE` `EMPTY_OUTPUT` `MAX_TOKENS` `INTERNAL` `RATE_LIMIT` `BUSY` | **永不放弃**，只按 `retryDelayMs` 退避等待（15 分钟起，翻倍，封顶 6 小时） |
+| 瞬时 | `TRANSPORT` `TIMEOUT` `NO_LLM` `NO_ROUTE` `NO_SERVICE` `EMPTY_OUTPUT` `MAX_TOKENS` `INTERNAL` `RATE_LIMIT` `BUSY` | **永不放弃**，只按 `retryDelayMs` 退避等待（15 分钟起，翻倍，封顶 6 小时；`RATE_LIMIT` 单独 60 秒起） |
+| 余额 | `QUOTA` `ACCOUNT_QUOTA` `NO_CREDIT` `BILLING` | 固定 6 小时后退避重试，**永不放弃**——充值就该复活 |
 
 `state.json` 里另记一个 **`runs`**（真跑了几晚），与 `attempts`（今晚试了几条路由）分开。旧记录没有 `runs` 时按 `attempts` 当 run 计，所以升级不会让老会话凭空复活成无限重试。
 
-**效果**：修复后在真库上重新计算队列，可提炼会话从「0」变成 **192 个**（`TRANSPORT 143` / `INVALID_REQUEST 37` / `TIMEOUT 11` / 从未跑过 1）。这一条有 `scripts/retrytest.mjs`（10 项）与 `scripts/retry-mutate.mjs`（9 个变异）双侧钉住——包括「旧形状的失败记录仍会被拾起」和「退避有上限，`runs: 40` 也不会等成无限长」。
+**效果**：修复后在真库上重新计算队列，可提炼会话从「0」变成 **192 个**（`TRANSPORT 143` / `INVALID_REQUEST 37` / `TIMEOUT 11` / 从未跑过 1）。这一条有 `scripts/retrytest.mjs`（15 项）与 `scripts/retry-mutate.mjs`（12 个变异）双侧钉住——包括「旧形状的失败记录仍会被拾起」「退避有上限，`runs: 40` 也不会等成无限长」「余额不足跑 99 次也不出队」。
 
+### 队列修好之后，提炼仍然是 0 成功：缺的是一个请求头
+
+把 192 个会话放回队列之后，实测结果还是「一个都没提炼成功」。抓当次运行的 `attemptLog` 才看清：**四条路由同时不可用，而且失败原因各不相同**。
+
+| 路由 | 返回 | 这条路由需要什么 |
+| --- | --- | --- |
+| `deepseek-official` | `QUOTA: Insufficient Balance` | 充值 |
+| `deepseek-account` | `ACCOUNT_QUOTA: Insufficient Balance` | 充值 |
+| `amd` | `RATE_LIMIT: 429 Model is at capacity` | 等几秒 |
+| `opencode-go` | `INVALID_REQUEST: 400 MissingSessionID` | **带 `x-opencode-session` 请求头** |
+
+最后一行是代码能修的：`@earendil-works/pi-ai` 的 opencode provider 会把 `options.sessionId` 变成这个头，而 `dsh-llm-pi-ai` 确实在透传它。插件从来没有传过——注释里写的理由是「归档会话没有 live session，拿不到路由」，可 `extractDigestSource` 的返回值里本来就有 `sessionId`。补上这一行之后，**当次运行 4 个成功、1 个失败，记忆从 396 涨到 404**。
+
+### 两个意思相反的失败码
+
+`QUOTA` / `ACCOUNT_QUOTA` 与 `RATE_LIMIT` 都被上游叫作「失败」，但对重试策略的含义正好相反：前者等一分钟再来还是没用（要充值），后者等一分钟就好了（上游原话就是「请 7 秒后重试」）。所以：
+
+| 类别 | 失败码 | 退避 | 会不会被放弃 |
+| --- | --- | --- | --- |
+| 余额 | `QUOTA` `ACCOUNT_QUOTA` `NO_CREDIT` `BILLING` | 固定 6 小时 | **永不**——充值就该复活 |
+| 限流 | `RATE_LIMIT` | 60 秒起翻倍 | 永不 |
+
+### 让链自己学：谁刚答过、谁没余额
+
+`lib/route-health.js` 记两件事：最近成功的路由、最近被拒的路由（余额 6 小时，429 一分钟）。`completeWithFallback` 先问它要顺序，再逐条尝试。规则只有三条，都是可解释的：刚答过的排前面；余额被拒的排后面直到暂停过期；429 排后面一分钟。**什么都不丢**——顺序变了，链没变短。
+
+代价边界写清楚：`health` 只影响顺序，不影响「试不试」。钱一充回来，下一轮就自己用上了，不需要重启。
 ## 实时会话：为什么「刚聊完的」原来不在范围内
 
 这是个容易被忽略的边界：**没有归档的会话，本插件看不到。** 归档动作由你触发，所以一段刚结束的对话要等你归档它才可能进记忆——而大多数人从不归档，于是记忆一直是空的。本机实测：某天写了 11 个会话，其中归档数为 **0**；全机 502 个会话里只有 77 个是归档的。
@@ -258,7 +286,7 @@ memory_recall
 
 ```
 working_memory
-action: status       # 库存与进度
+action: status       # 库存与进度（默认精简；detail: true 才给全部已提炼 id 与失败详情）
 action: sessions     # 列出归档会话
 action: digest       # 提炼（可带 sessionIds）
 action: cleanup      # 清理已提炼的会话
@@ -295,6 +323,8 @@ action: archive      # 归档指定会话原文
 - 有最小长度门槛、拒绝纯斜杠命令与纯标点；**4 个层都空就不注入**——`recall()` 的 `block` 在无规则时也会返回一个 `## 规则约束` 标题，所以「block 非空」根本不能当作「有东西」。
 - 不传 `excerptLimit`、显式 `deepSweep: false`：每轮都扫一遍全部归档是 2M 字符的账单。
 - 预算 1,400 字符，超出按**行边界**截断并明写「已截断」——静默截在半句上是让模型把半句当结论。
+- 块里的条目是**单行**的：主题正文截到 240 字符、会话摘要 220、原文摘录 600，截断用 `…` 标出来。实测一条会话摘要有 600–900 字符，两条就能吃光整个预算，而每一条都只讲一件事。
+- 没有规则时不输出 `## 规则约束` 这个空标题。`recall()` 在无规则时也会返回它，所以「块非空」从来不是「有东西可注入」的证据。
 - 块里明写「这是历史结论，不是本轮对话；与现场冲突时以现场为准」，末尾指路 `memory_recall`。
 - 注入的消息带 `source.kind = plugin:dsh-archived-digest:auto-recall`，所以下一轮的钩子能认出「这是我自己写的」，不会把自己的块当成新问题再查一遍。
 - 系统提示里另加一段 5 行说明（`category` 由 `ctx.inject(['systemPrompt'])` 注入），告诉模型「每轮会推历史结论给你、要更深就去 `memory_recall`」。
@@ -395,10 +425,10 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:58902/api/dsh-archived
 
 ```bash
 node scripts/selftest.mjs      # 解码 / 提炼 / 清理 / JSON 修复 / 截断收缩 / 去噪，23 项
-node scripts/hosttest.mjs      # 假 ctx 挂载整个 Host（含两个工具、自动召回钩子、治理层、整理开关、技能折入、目录配额路由与加载计数），94 项
+node scripts/hosttest.mjs      # 假 ctx 挂载整个 Host（含两个工具、自动召回钩子、治理层、整理开关、技能折入、目录配额路由与加载计数、status 精简与 detail），96 项
 node scripts/clienttest.mjs    # 迷你 React 渲染面板（含 6 个 tab）+ 三视图几何 + 淡出层 + 目录配额读数，130 项
-node scripts/memorytest.mjs    # 事实合并 / 时效 / 主题 / 检索 / 单一相关性下限，29 项
-node scripts/tiers-test.mjs    # 四层召回 / 原文扫描 / 一键整理 / 三维场景跨度 / 归档闲置，18 项
+node scripts/memorytest.mjs    # 事实合并 / 时效 / 主题 / 检索 / 单一相关性下限 / 台账缓存，33 项
+node scripts/tiers-test.mjs    # 四层召回 / 原文扫描 / 一键整理 / 三维场景跨度 / 归档闲置 / 注入块预算，20 项
 node scripts/livetest.mjs      # 实时会话范围 / 静默窗口 / 清理不变式，21 项
 node scripts/incrementaltest.mjs # 水位线 / 增量取数 / 回退 / 部分提炼门禁 / 阈值，28 项
 node scripts/assemblertest.mjs # 流式分片归类 / 降级 shim / 预算升级，27 项
@@ -408,15 +438,18 @@ node scripts/skillmatchtest.mjs # 技能近义判定 / 并查集聚类 / 写时�
 node scripts/skillcompat.mjs  # SKILL.md 对技能中心可解析，23 项
 node scripts/mirrortest.mjs   # 技能发布与不覆盖用户技能，14 项
 node scripts/skillusage.mjs   # 目录配额：保留判据 / cap 排序 / pin / 撤下与恢复 / 不碰手工技能，13 项
-node scripts/distilltest.mjs  # 蒸馏 prompt 里的「已有目录」段落：排序、截断、位置，9 项
+node scripts/distilltest.mjs  # 蒸馏 prompt 的「已有目录」段落 / 路由身份透传 / 链路顺序，13 项
 node scripts/curatetest.mjs   # 元技能撤下 / 中位数幸存者 / 程序地板 / 先撤后并 / 归档，13 项
-node scripts/retrytest.mjs    # 失败分类 / 退避 / 永不放弃瞬时失败 / runs 与 attempts 分离，10 项
+node scripts/retrytest.mjs    # 失败分类 / 退避 / 余额与限流分开 / runs 与 attempts 分离，15 项
+node scripts/routehealthtest.mjs # 路由健康：排序 / 余额暂停 / 429 短暂停 / 成功清除 / 不丢路由，9 项
 node scripts/autorecall-mutate.mjs # 自动召回的 15 个反向验证（每个变异必须让对应用例变红）
 node scripts/distill-mutate.mjs    # 目录提示的 7 个反向验证
 node scripts/skillusage-mutate.mjs # 目录配额的 11 个反向验证
 node scripts/usagecount-mutate.mjs # 加载计数的 2 个反向验证（工具名带命名空间、面板读用量）
 node scripts/curate-mutate.mjs     # 元技能撤下的 9 个反向验证
-node scripts/retry-mutate.mjs      # 重试策略的 9 个反向验证
+node scripts/retry-mutate.mjs      # 重试策略的 12 个反向验证
+node scripts/routing-mutate.mjs     # 路由身份与健康记录的 7 个反向验证
+node scripts/turnbudget-mutate.mjs  # 注入块预算与台账缓存的 5 个反向验证
 node scripts/e2e.mjs          # 真实归档会话（63.6 MB / 4063 轮）走完提炼 → 事实 → 主题
 node scripts/livee2e.mjs      # 真实未归档会话（27 MB / 501 轮）同样走完整条路
 node scripts/seqprobe.mjs <session-id>  # 打印该会话的 seq 水位线与 compaction 取证
@@ -445,7 +478,7 @@ node scripts/backfill-usage.mjs # 从历史会话日志回填技能加载次数�
 
 权威加权也验过。`recall` 给 `searchFacts` 传 `authorityWeight: 2`，让「用户确认过的话」压过「模型猜的、但恰好词更像的一条」。这条测试刻意让低权威的那条**更贴题**：于是不加权时它以 `relevance` 领先，加权后必须被反超。把 `lib/facts.js` 里那行 `score += (authorityRank(factAuthority(fact)) / 6) * authorityWeight;` 注释掉，用例立刻报「the user-stated fact should lead once authority is weighted」；恢复后转绿。权重为 0 时必须与旧行为逐字节一致，这一条也一并断言，免得默认调用方被悄悄改排序。
 
-## 三十五个实现上的坑（都已在代码里处理）
+## 三十七个实现上的坑（都已在代码里处理）
 
 **zstd 日志是多帧追加的。** `zstdDecompressSync(整个文件)` 和流式解码都**只吐出第一帧**——一个 16703 字节的文件只解出 211 字节，看起来像"日志是空的"。正确做法是按 magic bytes `28 b5 2f fd` 切帧逐段解压（`lib/session-log.js` 的 `decodeZstdFrames`）。
 
@@ -536,6 +569,10 @@ node scripts/backfill-usage.mjs # 从历史会话日志回填技能加载次数�
 **「用词相近」不是「同一件事」，而且这个差距可以量出来。** 相似度 ≥ 0.40 的技能对有 124 对，但其中「`stepCoverage ≥ 0.5` 或 `score ≥ 0.55`」的只有 **1 对**——也就是说这个区间几乎全是**词汇巧合**（共享 git remote 术语的两件毫不相干的事）。直接按 0.4 合并会把 A 的教训埋进 B 的名字里，比不合并更糟。修法是加两层收紧：幸存者取**中位数**（medoid，而不是「细节最多」，那只是词多的那个）、成员必须与 medoid 直接相似（complete linkage，切断 A≈B≈C 的链式搭桥），再加一条按 p10 标定的程序地板。**判据必须在真实分布上标定**：全库 `stepCoverage` 的上限只有 0.507，谁把地板设成 0.5，谁就又造了一条永不触发的线。
 
 **绝不要用 PowerShell 的 `Get-Content` / `Set-Content` 改含中文的 UTF-8 源码。** 这条代价最大：为在 `scripts/hosttest.mjs` 里追加一个 import，用了 `(Get-Content .\f -Raw) -replace ... | Set-Content -Encoding utf8 .\f`——PS 5.1 的 `Get-Content -Raw` 按 **ANSI/GBK** 解码 UTF-8，中文全变乱码，`Set-Content` 又把它写回，文件从此 `SyntaxError`，并且被加了 BOM。逆向恢复只到八成：把乱码字符逐字按 GBK 反查回字节能还原大部分（`unknown chars: 0`），但 3 字节 UTF-8 与 2 字节 GBK 的**长度错位**会永久吃掉每个中文字符串结尾前的一两个字，59 行需要逐个重建；用 `git show HEAD:` 的原文按 ASCII 骨架匹配能救回老行，剩下的必须手写。**正确的批量改文件方式**：`edit` 工具，或 node 脚本 `readFileSync(..., 'utf8')` + `writeFileSync`。同一族的坑还有：PowerShell here-string 里含 `)` 的 JS 会被 PS 解析坏（`SyntaxError: missing ) after argument list`），**调试脚本一律先落盘再跑**。
+
+**「失败」这个词掩盖了两种相反的处置。** 上游把「账户没余额」和「限流，请 7 秒后重试」都报成错误，但对重试策略来说它们方向相反：前者等一分钟再来还是不行（要充值），后者等一分钟就好了。一开始它们都落在「未知码 → 跑几次就停」，于是两个没余额的路由被当偶发错误反复捶，而真正瞬时的 429 又按 15 分钟的节奏排队。修法是**按处置分类，而不是按是否失败分类**：余额类固定 6 小时且永不放弃（充值就该复活），429 从 60 秒起退避。判据是「人做了什么会让它变好」——充值、等待、还是改代码。
+
+**状态查询被当成导出用。** `working_memory status` 一次返回 48 KB：400+ 个已提炼会话 id，加上 215 条失败详情（每条带 4 段 `attemptLog`），结果直接溢出成临时文件。读的人真正要的是「有没有坏、坏在哪」——计数加按失败码聚合就够。同一个形状还有个更隐蔽的版本：注入块里**永远**有一段空的 `## 规则约束`，因为 `recall()` 在没有任何规则时也会返回这个标题，于是「块非空」被当成了「有东西可注入」，每轮白付两行。两条的修法一样：**默认答案要按「回答问题的成本」设计，细节交给显式参数**（`detail: true`），并且判空要看内容，不要看外壳。
 
 ## 许可
 

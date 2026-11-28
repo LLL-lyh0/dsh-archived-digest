@@ -376,6 +376,36 @@ await check('archive-idle never deletes and is idempotent', async () => {
   return `candidates=${out.candidates}, archived=${out.archived}`;
 });
 
-console.log(`\n${results.filter((r) => r.ok).length}/${results.length} checks passed`);
-fs.rmSync(storeRoot, { recursive: true, force: true });
+// ── the injected block is paid for every turn ─────────────────────────────
+// Two measured defects: every block carried an empty rules heading (the recall
+// block has a rules section even when no rule exists), and one session summary
+// is 600-900 characters, so two of them consumed the whole per-turn budget.
+await check("an empty rule set adds no heading to the block", async () => {
+  const out = await call("recall", { query: "工作记忆 原文归档" });
+  const sections = ["## Topics", "## Facts", "## Session memories", "## Original transcript excerpts"];
+  assert.ok(sections.some((heading) => out.block.includes(heading)), "the block must still carry a section");
+  assert.strictEqual(out.rules.active, 0, "the fixture must have no rules, or this check proves nothing");
+  assert.ok(!out.block.includes("## 规则约束"), "an empty rules heading is pure noise");
+  return `${out.block.length} chars, no empty heading`;
+});
+
+await check("a long session summary is clipped in the block", async () => {
+  const longSummary = "这一段是用来把预算撑爆的摘要。".repeat(60);
+  await writeMemory(storeRoot, {
+    sessionId: "session-tiertest-long",
+    title: "长摘要夹具",
+    summary: longSummary,
+    decisions: [], facts: [], openIssues: [], tags: ["夹具"],
+    createdAt: new Date().toISOString(),
+    digestedAt: new Date().toISOString(),
+    turns: 1, bytes: longSummary.length, skillRefs: [],
+  });
+  const out = await call("recall", { query: "长摘要夹具" });
+  const line = out.block.split('\n').find((row) => row.includes("session-tiertest-long"));
+  assert.ok(line, "the memory should appear in the block");
+  assert.ok(longSummary.length > 800, "the fixture must be long enough to need clipping");
+  assert.ok(line.length <= 300, `a summary line must stay under the budget, got ${line.length}`);
+  assert.ok(line.endsWith("…"), "the cut must be visible, not silent");
+  return `${line.length} chars`;
+});
 process.exit(results.every((r) => r.ok) ? 0 : 1);

@@ -55,7 +55,13 @@ const mutations = [
   {
     name: 'empty results are still injected',
     file: 'index.js',
-    pairs: [['      if (topical === 0) return decision;\n', '']],
+    // Both guards have to go: with the empty rules heading gone from the block,
+    // an empty result now also trips the block check, so removing one of them
+    // returned the same behaviour and the mutation proved nothing.
+    pairs: [
+      ['      if (topical === 0) return decision;\n', ''],
+      ["      if (block === '') return decision;\n", ''],
+    ],
     expect: 'a transcript-only match is not swept automatically',
   },
   {

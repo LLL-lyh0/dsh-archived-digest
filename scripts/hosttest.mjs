@@ -410,8 +410,21 @@ try {
     (afterStatus.json?.counts?.memories ?? -1) === memoriesBefore,
     `memories ${memoriesBefore} -> ${afterStatus.json?.counts?.memories}`);
   check('the failure is recorded for the panel to show',
-    (afterStatus.json?.failures ?? []).some((entry) => entry.code === 'NO_LLM'),
-    (afterStatus.json?.failures ?? []).map((entry) => entry.code).join(','));
+    (afterStatus.json?.failures?.recent ?? []).some((entry) => entry.code === 'NO_LLM')
+      || Number(afterStatus.json?.failures?.byCode?.NO_LLM) > 0,
+    JSON.stringify(afterStatus.json?.failures?.byCode ?? afterStatus.json?.failures ?? null).slice(0, 120));
+  // A status call used to ship every digested session id and every attempt log:
+  // 48 KB on the live store, enough for the harness to spill it to a file.
+  check('status answers with counts, not an export',
+    afterStatus.json?.store?.digestedSessions === undefined
+      && typeof afterStatus.json?.failures?.total === 'number'
+      && typeof afterStatus.json?.failures?.byCode === 'object'
+      && (afterStatus.json?.runs?.length ?? 0) <= 5,
+    `digestedSessions ${afterStatus.json?.store?.digestedSessions === undefined ? 'omitted' : 'present'}, runs ${afterStatus.json?.runs?.length}`);
+  const detailed = await call('GET', '/api/dsh-archived-digest/status?detail=1');
+  check('detail=1 still returns the export when it is asked for',
+    Array.isArray(detailed.json?.store?.digestedSessions),
+    `digestedSessions ${Array.isArray(detailed.json?.store?.digestedSessions) ? 'present' : 'missing'}`);
 
   // ── the agent tool ───────────────────────────────────────────────────────
   // Reading lives in its own tool since 2026-11-27: the 19-action management tool
@@ -503,7 +516,12 @@ try {
   check('governance travels as one nested object',
     workingProps.includes('rule') && !workingProps.some((key) => ['rulesAction', 'strength', 'condition', 'resolution', 'key'].includes(key)),
     workingProps.join(','));
-  check('the tool signature stays small', workingProps.length <= 20, workingProps.length + ' properties');
+  // Registered tools are billed every turn, so the ceiling is on the serialized
+  // signature, not just on the property count: adding a field with a paragraph of
+  // description costs far more than adding a boolean.
+  const signatureChars = JSON.stringify(tool.parameters ?? {}).length;
+  check('the tool signature stays small', workingProps.length <= 21 && signatureChars <= 4900,
+    `${workingProps.length} properties, ${signatureChars} chars`);
   check('the tool lists the same rules the route added',
     toolRules?.ok === true && (toolRules?.rules ?? []).some((rule) => rule.id === addedId),
     `${toolRules?.rules?.length} rules via tool`);

@@ -47,6 +47,7 @@ import {
 import { readCursors, getCursor, cursorStats, cursorLabel } from './lib/live-cursor.js';
 import { selfCheck, catalogCost, findRedundantSkills } from './lib/selfcheck.js';
 import { routeCandidates } from './lib/llm.js';
+import { sharedRouteHealth } from './lib/route-health.js';
 import {
   readFacts,
   writeFacts,
@@ -378,13 +379,13 @@ function buildOps(ctx, storeRootRef) {
   const runs = createRunRegistry();
   const storeRoot = () => storeRootRef.value;
 
-  async function snapshot() {
+  async function snapshot({ detail = false } = {}) {
     const root = storeRoot();
     const settings = await readSettings(root);
     const state = await readState(root);
     const memoryIndex = await readMemoryIndex(root);
     const skillIndex = await readSkillIndex(root);
-    const stats = await storeStats(root);
+    const stats = await storeStats(root, { detail });
     const inventory = listArchivedSessions({
       digested: Object.fromEntries(Object.entries(state.digested).map(([id, entry]) => [id, entry])),
       cleaned: state.cleaned,
@@ -424,11 +425,34 @@ function buildOps(ctx, storeRootRef) {
     } catch {
       /* a missing cursor file just means nothing has been captured incrementally */
     }
+    const failureRows = Object.entries(state.failed)
+      .map(([sessionId, entry]) => ({ sessionId, ...entry }))
+      .sort((a, b) => String(b.at).localeCompare(String(a.at)));
+    // A status call is a question about the store, not an export of it. The compact
+    // shape answers "is anything failing, and why" without shipping 215 attempt
+    // logs; `detail: true` still returns everything for a debugging session.
+    const failureSummary = (() => {
+      const byCode = {};
+      for (const row of failureRows) {
+        const code = String(row.code ?? 'UNKNOWN');
+        byCode[code] = (byCode[code] ?? 0) + 1;
+      }
+      return {
+        total: failureRows.length,
+        byCode,
+        recent: failureRows.slice(0, 5).map((row) => ({
+          sessionId: row.sessionId,
+          code: row.code,
+          at: row.at,
+          message: String(row.message ?? '').slice(0, 160),
+        })),
+      };
+    })();
     return {
       ok: true,
       build: BUILD,
       settings,
-      llm: { ready: llmReady, note: llmNote },
+      llm: { ready: llmReady, note: llmNote, health: sharedRouteHealth.snapshot() },
       store: { ...stats, root },
       memory,
       live: cursors,
@@ -456,11 +480,8 @@ function buildOps(ctx, storeRootRef) {
         store: stats.memoryBytes + stats.skillBytes,
       },
       run: runs.get(),
-      runs: state.runs,
-      failures: Object.entries(state.failed)
-        .map(([sessionId, detail]) => ({ sessionId, ...detail }))
-        .sort((a, b) => String(b.at).localeCompare(String(a.at)))
-        .slice(0, 40),
+      runs: detail === true ? state.runs : state.runs.slice(0, 5),
+      failures: detail === true ? { total: failureRows.length, rows: failureRows.slice(0, 40) } : failureSummary,
     };
   }
 
@@ -759,7 +780,8 @@ function buildOps(ctx, storeRootRef) {
 
   async function consolidate() {
     const root = storeRoot();
-    const ledger = await readFacts(root);
+    // Mutates the ledger before writing it back: bypass the shared cache.
+    const ledger = await readFacts(root, { fresh: true });
     const subjectOf = await memorySubjectOf(root);
     // Backfill subjects onto facts written before this existed, and persist them,
     // so the ledger stops fragmenting instead of needing a re-digest.
@@ -927,22 +949,37 @@ function buildOps(ctx, storeRootRef) {
       excerpts.push(...await excerptsFrom(swept));
     }
 
+    // The injected block is paid for on every turn, so its unit is the line, not
+    // the document. Two measurements forced this shape: every block used to carry
+    // an empty rules heading (recall() returns a rules section even when no rule
+    // exists, so "block is non-empty" was never evidence that a rule was present),
+    // and one session summary is 600-900 characters: two of them ate the whole
+    // 1,400-character budget while saying one thing each.
+    const clipLine = (value, max) => {
+      const text = String(value ?? '').replace(/\s+/g, ' ').trim();
+      return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+    };
+    const clipBlock = (value, max) => {
+      const text = String(value ?? '').trim();
+      return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+    };
+    // Hard constraints (must / must_not) are carried ahead of prose; if the hard
+    // block alone blows the budget, say so instead of dropping a constraint.
+    // A heading with no bullet under it is not a constraint, it is noise.
+    const rulesSection = rulesCtx.ok
+      ? (String(rulesCtx.text ?? '').split('\n').some((line) => line.trim().startsWith('- ')) ? rulesCtx.text : '')
+      : `## 规则约束\n（硬约束超出预算，未注入：${rulesCtx.error}）`;
     const block = [
       topics.length > 0
-        ? `## Topics\n${topics.map((topic) => `- **${topic.label}**: ${topic.body}`).join('\n')}`
+        ? `## Topics\n${topics.map((topic) => `- **${topic.label}**: ${clipLine(topic.body, 240)}`).join('\n')}`
         : '',
       facts.length > 0 ? renderFacts(facts, { heading: 'Facts' }) : '',
-      // Hard constraints (must / must_not) are carried ahead of prose. If the
-      // hard block alone blows the budget, say so instead of dropping a
-      // constraint — the same refusal @fuxing/dsh-brain makes.
-      rulesCtx.ok
-        ? rulesCtx.text
-        : `## 规则约束\n（硬约束超出预算，未注入：${rulesCtx.error}）`,
+      rulesSection,
       memories.length > 0
-        ? `## Session memories\n${memories.map((entry) => `- **${entry.title ?? entry.sessionId}** (${entry.sessionId}): ${entry.summary ?? ''}`).join('\n')}`
+        ? `## Session memories\n${memories.map((entry) => `- **${entry.title ?? entry.sessionId}** (${entry.sessionId}): ${clipLine(entry.summary, 220)}`).join('\n')}`
         : '',
       excerpts.length > 0
-        ? `## Original transcript excerpts\n${excerpts.map((entry) => `- **${entry.title ?? entry.sessionId}** (${entry.sessionId}):\n\n${entry.text}`).join('\n\n')}`
+        ? `## Original transcript excerpts\n${excerpts.map((entry) => `- **${entry.title ?? entry.sessionId}** (${entry.sessionId}):\n\n${clipBlock(entry.text, 600)}`).join('\n\n')}`
         : '',
     ].filter(Boolean).join('\n\n');
 
@@ -990,7 +1027,7 @@ function buildOps(ctx, storeRootRef) {
   /** Add one fact by hand (agent or panel), through the same merge pipeline. */
   async function remember(payload) {
     const root = storeRoot();
-    const ledger = await readFacts(root);
+    const ledger = await readFacts(root, { fresh: true });
     const before = ledger.facts.filter((fact) => !fact.validUntil).length;
     const items = Array.isArray(payload?.facts) ? payload.facts : [payload];
     const applied = [];
@@ -1116,7 +1153,7 @@ function buildOps(ctx, storeRootRef) {
     const root = storeRoot();
     let before = await memoryHealth();
     const beforeContent = await contentStats(root);
-    let ledger = await readFacts(root);
+    let ledger = await readFacts(root, { fresh: true });
 
     // 1. Re-cluster and merge.
     const subjectOf = await memorySubjectOf(root);
@@ -1365,7 +1402,7 @@ function buildOps(ctx, storeRootRef) {
 
   async function forgetFactById({ id, text: needle }) {
     const root = storeRoot();
-    const ledger = await readFacts(root);
+    const ledger = await readFacts(root, { fresh: true });
     const result = forgetFact(ledger, { id, text: needle });
     const topicsNext = buildTopics(ledger, { subjectOf: await memorySubjectOf(root) });
     ledger.topics = topicsNext;
@@ -1771,10 +1808,12 @@ function routeHandler(ops) {
     }
     let pathname = '/';
     let search = '';
+    let wantDetail = false;
     try {
       const url = new URL(req.url, 'http://localhost');
       pathname = url.pathname.replace(/\/+$/, '') || '/';
       search = url.searchParams.get('q') ?? url.searchParams.get('sessionId') ?? url.searchParams.get('name') ?? '';
+      wantDetail = url.searchParams.get('detail') === '1';
       if (pathname.startsWith(ROUTE_BASE)) pathname = pathname.slice(ROUTE_BASE.length) || '/';
     } catch {
       sendJson(res, 400, { ok: false, code: 'error.proto.url', error: 'bad url' });
@@ -1800,7 +1839,9 @@ function routeHandler(ops) {
     try {
       switch (pathname) {
         case '/status':
-          sendJson(res, 200, await ops.snapshot());
+          // Compact by default: the store has grown past the point where a full
+          // export fits comfortably in one tool result.
+          sendJson(res, 200, await ops.snapshot({ detail: wantDetail }));
           return;
         case '/sessions':
           sendJson(res, 200, await ops.sessions());
@@ -1979,6 +2020,7 @@ function registerTools(ctx, ops) {
         limit: { type: 'number', description: 'Max sessions to process in this call (digest, live-digest).' },
         mode: { type: 'string', enum: ['logs', 'dir', 'trash'], description: 'cleanup mode: logs deletes .zstd payloads only; dir removes the session directory; trash moves it to the store\'s trash.' },
         force: { type: 'boolean', description: 'digest: include already-cleaned sessions. cleanup: allow cleaning sessions with no stored memory (destructive).' },
+        detail: { type: 'boolean', description: 'status: also return every digested session id and the full failure rows with attempt logs. Default false — the compact answer is counts plus failures grouped by code, which is what "is anything wrong" needs.' },
         apply: { type: 'boolean', description: 'selfcheck: actually compact. Default false = report only. Facts are superseded (never deleted) when applied.' },
         mergeSkills: { type: 'boolean', description: 'compact/organize: fold near-duplicate skills together. On by default in the background pass; pass false to leave the catalogue alone.' },
         curate: { type: 'boolean', description: 'compact: retire skills that only describe the delegation protocol itself, then fold near-duplicates. Skills that were ever loaded are never retired; removals are archived to skill-trash/.' },
@@ -2005,7 +2047,7 @@ function registerTools(ctx, ops) {
     async execute(args) {
       switch (args?.action) {
         case 'status':
-          return ops.snapshot();
+          return ops.snapshot({ detail: args?.detail === true });
         case 'sessions':
           return ops.sessions();
         case 'digest':
@@ -2302,11 +2344,11 @@ function registerHooks(ctx, ops, storeRootRef) {
         deepSweep: false,
       });
       const block = composeRecallBlock(found?.block ?? '', { maxChars: settings.autoRecallMaxChars });
-      // `recall`'s block always carries the rules section, so an empty result is
-      // still a non-empty string — and injecting it would spend tokens on a
-      // header that answers nothing, once per turn. Only push when a topical
-      // tier actually matched. Global rules belong in the system prompt, which
-      // is paid for once rather than repeated per turn.
+      // Only push when a topical tier actually matched. The block is composed from
+      // four sections and used to carry an empty rules heading even when nothing
+      // was found, so "non-empty string" was never evidence of an answer. Global
+      // rules belong in the system prompt, which is paid for once rather than
+      // repeated per turn.
       const topical = (found?.topics?.length ?? 0) + (found?.facts?.length ?? 0)
         + (found?.memories?.length ?? 0) + (found?.excerpts?.length ?? 0);
       if (topical === 0) return decision;

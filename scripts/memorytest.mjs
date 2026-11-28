@@ -541,6 +541,56 @@ await check('every retrieval layer reads its floor from one place', async () => 
   return `${others.length} layers share one floor, no private variants remain`;
 });
 
+// ── the ledger is read on every turn, so it is parsed once per change ──────
+// Measured on this machine: facts.json is 3.4 MB and readFacts took 15 ms,
+// almost all of it JSON.parse, on the automatic-recall path of every turn.
+await check("an unchanged ledger is served from the cache", async () => {
+  const cacheRoot = fs.mkdtempSync(path.join(sandbox, "cache-"));
+  await facts.writeFacts(cacheRoot, { version: 1, updatedAt: null, seq: 1, facts: [], topics: [] });
+  const first = await facts.readFacts(cacheRoot);
+  const second = await facts.readFacts(cacheRoot);
+  assert.strictEqual(second, first, "a second read must not re-parse an unchanged file");
+  return "same object";
+});
+
+await check("writing the ledger drops the cache", async () => {
+  const cacheRoot = fs.mkdtempSync(path.join(sandbox, "cache-w-"));
+  await facts.writeFacts(cacheRoot, { version: 1, updatedAt: null, seq: 1, facts: [], topics: [] });
+  const before = await facts.readFacts(cacheRoot);
+  await facts.writeFacts(cacheRoot, { version: 1, updatedAt: null, seq: 2, facts: [], topics: [] });
+  const after = await facts.readFacts(cacheRoot);
+  assert.notStrictEqual(after, before, "the cache must not outlive its writer");
+  assert.strictEqual(after.seq, 2, "the reader must see the new content");
+  return "seq 1 -> 2";
+});
+
+// The mtime+size guard is the primary defence, but two writes can land in the
+// same timestamp tick with the same byte length (seq 1 -> seq 2 is one byte).
+// Nothing in a test can force that on NTFS, so the invalidation is pinned where it
+// lives: directly after the rename that published the file.
+await check("the write path drops the cache explicitly", async () => {
+  const source = fs.readFileSync(path.join(here, "..", "lib", "facts.js"), "utf8");
+  const marker = "await fs.rename(tmp, file);";
+  const at = source.indexOf(marker);
+  assert.ok(at > 0, "the write path no longer publishes through a rename");
+  const after = source.slice(at, at + 400);
+  assert.ok(after.includes("ledgerCache = null;"), "the cache must be dropped when the file is replaced");
+  return "invalidation follows the rename";
+});
+
+await check("a mutating caller can ask for a private copy", async () => {
+  const cacheRoot = fs.mkdtempSync(path.join(sandbox, "cache-f-"));
+  await facts.writeFacts(cacheRoot, { version: 1, updatedAt: null, seq: 1, facts: [], topics: [] });
+  const shared = await facts.readFacts(cacheRoot);
+  const spare = await facts.readFacts(cacheRoot, { fresh: true });
+  assert.notStrictEqual(spare, shared, "fresh must bypass the cache");
+  spare.facts.push({ text: "only in the private copy" });
+  const reread = await facts.readFacts(cacheRoot);
+  assert.strictEqual(reread, shared, "the cached object is untouched");
+  assert.strictEqual(reread.facts.length, 0, "a rejected mutation must not leak into the cache");
+  return "isolated";
+});
+
 const failed = results.filter((entry) => !entry.ok);
 console.log('');
 if (failed.length > 0) {

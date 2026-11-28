@@ -24,13 +24,6 @@ const cases = [
   },
   {
     file: 'digester',
-    name: 'the old lifetime gate is back',
-    from: '      } else if (!TRANSIENT_CODES.has(failure.code)) {',
-    to: '      } else if (!TRANSIENT_CODES.has(failure.code) || (failure.runs ?? failure.attempts ?? 0) >= maxAttempts) {',
-    expect: 'the old shape of the record is retried too',
-  },
-  {
-    file: 'digester',
     name: 'the pause is not honoured',
     from: '      if (waited < retryDelayMs(failure)) continue;',
     to: '      if (false) continue;',
@@ -77,6 +70,27 @@ const cases = [
     from: '      if (waited < retryDelayMs(failure)) continue;',
     to: '      if (waited < retryDelayMs(failure) || (failure.runs ?? 0) >= 3) continue;',
     expect: 'a session that failed many runs ago is ready again',
+  },
+  {
+    file: 'digester',
+    name: 'a balance failure is retried like a transport error',
+    from: '  if (CREDIT_CODES.has(code)) return RETRY_MAX_MS;',
+    to: '  if (false) return RETRY_MAX_MS;',
+    expect: 'a balance rejection pauses for six hours',
+  },
+  {
+    file: 'digester',
+    name: 'a balance failure can retire the session',
+    from: '      } else if (!NEVER_RETIRE_CODES.has(failure.code)) {',
+    to: '      } else if (!TRANSIENT_CODES.has(failure.code)) {',
+    expect: 'a balance rejection never retires the session',
+  },
+  {
+    file: 'digester',
+    name: 'a 429 uses the ordinary pause',
+    from: "  if (code === 'RATE_LIMIT') return Math.min(RETRY_MAX_MS, RATE_LIMIT_BASE_MS * factor);",
+    to: "  if (false) return Math.min(RETRY_MAX_MS, RATE_LIMIT_BASE_MS * factor);",
+    expect: 'a 429 retries in a minute, not fifteen',
   },
 ];
 

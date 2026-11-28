@@ -123,6 +123,93 @@ await check('the rules tell the model to reuse an existing name', async () => {
   assert.ok(/Two names for one lesson is a bug/.test(source), 'the rationale is missing');
 });
 
+// ── routing identity ─────────────────────────────────────────────────────
+// The opencode gateway answers 400 MissingSessionID without `x-opencode-session`,
+// and `dsh-llm-pi-ai` builds that header from `options.sessionId`. The digester
+// never sent one, so every opencode route failed while two other providers were
+// out of balance and a third was rate-limited: four refusals, zero digests.
+const { completeWithFallback, complete } = await load("lib/llm.js");
+
+function fakeLlm(captured) {
+  return {
+    listProviders: () => [{ id: "opencode-go" }],
+    listModels: async () => [{ id: "deepseek-v4.1-flash" }],
+    async *stream(options) {
+      captured.push(options);
+      yield { type: "text-delta", index: 0, text: "{\"title\":\"t\"}" };
+      yield { type: "finish", reason: "stop" };
+    },
+  };
+}
+
+await check("the call carries the archived session id as routing identity", async () => {
+  const captured = [];
+  const llm = fakeLlm(captured);
+  const out = await completeWithFallback(llm, [{ provider: "opencode-go", model: "deepseek-v4.1-flash" }], {
+    system: "s", user: "u", sessionId: "session-abc-123", maxTokens: 64,
+  });
+  assert.ok(out.ok, JSON.stringify(out).slice(0, 160));
+  assert.strictEqual(captured[0]?.sessionId, "session-abc-123", "the stream never saw the session id");
+  return captured[0]?.sessionId;
+});
+
+await check("no session id means no empty header", async () => {
+  const captured = [];
+  const llm = fakeLlm(captured);
+  const out = await complete(llm, { provider: "opencode-go", model: "m" }, { system: "s", user: "u", maxTokens: 64 });
+  assert.ok(out.ok, JSON.stringify(out).slice(0, 160));
+  assert.ok(!("sessionId" in (captured[0] ?? {})), "an empty id must not be sent: the header would be blank");
+  return "omitted";
+});
+
+const { createRouteHealth } = await load("lib/route-health.js");
+
+await check("the chain starts with the route that last answered", async () => {
+  const health = createRouteHealth({ now: () => 1000 });
+  health.noteFailure("deepseek-official", "QUOTA");
+  const tried = [];
+  const llm = {
+    listProviders: () => [],
+    listModels: async () => [],
+    async *stream(options) {
+      tried.push(options.provider);
+      if (options.provider === "deepseek-official") {
+        yield { type: "finish", reason: "error", failure: { code: "QUOTA", message: "Insufficient Balance" } };
+        return;
+      }
+      yield { type: "text-delta", index: 0, text: "{\"title\":\"t\"}" };
+      yield { type: "finish", reason: "stop" };
+    },
+  };
+  const out = await completeWithFallback(llm, [
+    { provider: "deepseek-official", model: "deepseek-flash" },
+    { provider: "opencode-go", model: "deepseek-v4.1-flash" },
+  ], { system: "s", user: "u", maxTokens: 64, health });
+  assert.ok(out.ok, JSON.stringify(out).slice(0, 200));
+  assert.deepStrictEqual(tried, ["opencode-go"], "a route out of balance must not be tried first");
+  return tried.join(",");
+});
+
+const { distillSession } = await load("lib/distill.js");
+
+await check("distilling passes the source session id through", async () => {
+  const captured = [];
+  const llm = fakeLlm(captured);
+  const reply = JSON.stringify({ title: "t", summary: "s", decisions: [], facts: [], openIssues: [], tags: [], skills: [] });
+  // Swap the stream for one that returns a parseable digest.
+  llm.stream = async function* (options) {
+    captured.push(options);
+    yield { type: "text-delta", index: 0, text: reply };
+    yield { type: "finish", reason: "stop" };
+  };
+  const out = await distillSession(llm, [{ provider: "opencode-go", model: "m" }], {
+    sessionId: "session-from-source", transcript: "User: hi. Assistant: hello", turns: [{ role: "user", text: "hi" }],
+  }, { maxTokens: 256 });
+  assert.ok(out.ok, JSON.stringify(out).slice(0, 200));
+  assert.strictEqual(captured[0]?.sessionId, "session-from-source", "the digest forgot the routing identity");
+  return captured[0]?.sessionId;
+});
+
 const failed = results.filter((entry) => !entry.ok);
 if (failed.length === 0) {
   console.log(`\nall ${results.length} checks passed`);

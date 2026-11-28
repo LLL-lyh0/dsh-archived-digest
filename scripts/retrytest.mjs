@@ -8,7 +8,7 @@
 //
 // Every check below is paired with a mutation in scripts/retry-mutate.mjs.
 import assert from 'node:assert/strict';
-import { needsDigest, retryDelayMs, RETRY_BASE_MS, RETRY_MAX_MS } from '../lib/digester.js';
+import { needsDigest, retryDelayMs, RETRY_BASE_MS, RETRY_MAX_MS, RATE_LIMIT_BASE_MS, CREDIT_CODES } from '../lib/digester.js';
 import { recordFailure } from '../lib/state.js';
 
 const checks = [];
@@ -151,6 +151,62 @@ check('a session that failed many runs ago is ready again', () => {
   });
   assert.equal(needsDigest([session('s-old')], state, { retryFailed: true, now }).length, 1);
   return 'seven days later the pause has certainly expired';
+});
+
+// ── "no credit" is not "try again in a minute" ───────────────────────────
+// Measured on this machine: two providers answered QUOTA / ACCOUNT_QUOTA for
+// weeks while the digest hammered them on every pass. Retrying soon is useless,
+// retiring is wrong (a recharge fixes it), so the pause is long and final.
+check("a balance rejection pauses for six hours", () => {
+  assert.equal(retryDelayMs({ code: "QUOTA", runs: 1 }), RETRY_MAX_MS);
+  assert.equal(retryDelayMs({ code: "ACCOUNT_QUOTA", runs: 4 }), RETRY_MAX_MS);
+  return "6 h";
+});
+
+check("a balance rejection never retires the session", () => {
+  const state = stateWith("s-broke", {
+    code: "QUOTA",
+    message: "Insufficient Balance",
+    attempts: 4,
+    runs: 99,
+    at: new Date(now - RETRY_MAX_MS - 1000).toISOString(),
+  });
+  const ready = needsDigest([session("s-broke")], state, { retryFailed: true, now });
+  assert.equal(ready.length, 1, "a recharge must put the session back in the queue");
+  return "still queued after 99 runs";
+});
+
+check("a balance rejection waits out the pause", () => {
+  const state = stateWith("s-broke2", {
+    code: "ACCOUNT_QUOTA",
+    message: "Insufficient Balance",
+    attempts: 4,
+    runs: 1,
+    at: new Date(now - 60 * 1000).toISOString(),
+  });
+  assert.equal(needsDigest([session("s-broke2")], state, { retryFailed: true, now }).length, 0);
+  return "not retried a minute later";
+});
+
+check("a 429 retries in a minute, not fifteen", () => {
+  assert.equal(retryDelayMs({ code: "RATE_LIMIT", runs: 1 }), RATE_LIMIT_BASE_MS);
+  assert.ok(RATE_LIMIT_BASE_MS < RETRY_BASE_MS, "a 429 must back off faster than a transport error");
+  const state = stateWith("s-limited", {
+    code: "RATE_LIMIT",
+    message: "429 model at capacity",
+    attempts: 4,
+    runs: 1,
+    at: new Date(now - 61 * 1000).toISOString(),
+  });
+  assert.equal(needsDigest([session("s-limited")], state, { retryFailed: true, now }).length, 1);
+  return `${RATE_LIMIT_BASE_MS / 1000} s`;
+});
+
+check("the credit codes are the ones the providers actually send", () => {
+  for (const code of ["QUOTA", "ACCOUNT_QUOTA"]) {
+    assert.ok(CREDIT_CODES.has(code), `${code} is not treated as a balance failure`);
+  }
+  return [...CREDIT_CODES].join(",");
 });
 
 const failed = checks.filter((item) => !item.ok);
