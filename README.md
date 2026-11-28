@@ -269,6 +269,8 @@ $DSH_HOME/archived-digest/
 - **幸存者取中位数（medoid）**，不是「细节最多」也不是字母序。并查集的传递聚类会链式搭桥：A≈B、B≈C 就得到 {A,B,C}，而 A 与 C 可能毫无关系。对簇内其余成员相似度之和最大的那个才是簇的中心。
 - **成员必须与 medoid 直接相似 ≥ 阈值，且（`stepCoverage ≥ PROCEDURE_FLOOR` 或 `score ≥ STRONG_SCORE`）**——complete linkage，切断链式搭桥。地板 `0.35` 是 p10 标定的：全库 `stepCoverage` 的上限只有 **0.507**，124 对的分位是 `0.507 / 0.358 / 0.269 / 0.197 / 0.159 / 0.127`，所以设 0.5 等于又造一条永不触发的线（和上一节 0.62 同一个错）。
 
+**撤下要趁早：根本不写，比写完再撤便宜。** 上述规则是「整理时撤下」，可实测发现光这样不够——把 25 个委派审查类会话放回队列之后，提炼又照着它们造出了 `mnemon-delegated-review-with-unbound-tools`、`delegated-review-missing-tool-binding-fail-closed` 这类同义技能，等下一次整理才被撤掉，中间它们既占镜像目录又进每轮提示词。所以在**写入时**就过一道 `shouldPublish()`：名字命中协议族的技能不落盘。判据看**名字**不看标题与描述——「插件点击 404，但 mnemon 桥是好的」是一条真实工程教训，它的标题里藏着 `mnemon`，按标题过滤会误杀。这也是「先在真库上跑一遍再确定口径」的又一次验证。
+
 **真库效果**：516 → **488** 条，撤下 19 条协议复述、折并 9 条（8 个簇，最大簇 3 条），镜像目录同步降到 119 条。`scripts/curatetest.mjs`（13 项）+ `scripts/curate-mutate.mjs`（9 个变异）钉住全部判据，包括「仅共享词汇、无程序重叠 → 不合并」与「折叠必须把被并方的独特 pitfall 带过来」。
 
 ### 蒸馏时先看目录：不要再造一个近义词
@@ -464,14 +466,14 @@ node scripts/skillcompat.mjs  # SKILL.md 对技能中心可解析，23 项
 node scripts/mirrortest.mjs   # 技能发布与不覆盖用户技能，14 项
 node scripts/skillusage.mjs   # 目录配额：保留判据 / cap 排序 / pin / 撤下与恢复 / 不碰手工技能，13 项
 node scripts/distilltest.mjs  # 蒸馏 prompt 的「已有目录」段落 / 路由身份透传 / 链路顺序 / 截断识别，15 项
-node scripts/curatetest.mjs   # 元技能撤下 / 中位数幸存者 / 程序地板 / 先撤后并 / 归档，13 项
+node scripts/curatetest.mjs   # 元技能撤下 / 中位数幸存者 / 程序地板 / 先撤后并 / 归档 / 发布过滤，15 项
 node scripts/retrytest.mjs    # 失败分类 / 退避 / 余额与限流分开 / 截断不退休 / 5xx 不退休 / runs 与 attempts 分离，17 项
 node scripts/routehealthtest.mjs # 路由健康：排序 / 余额暂停 / 429 短暂停 / 5xx 两分钟 / 成功清除 / 不丢路由，10 项
 node scripts/autorecall-mutate.mjs # 自动召回的 15 个反向验证（每个变异必须让对应用例变红）
 node scripts/distill-mutate.mjs    # 目录提示的 7 个反向验证
 node scripts/skillusage-mutate.mjs # 目录配额的 11 个反向验证
 node scripts/usagecount-mutate.mjs # 加载计数的 2 个反向验证（工具名带命名空间、面板读用量）
-node scripts/curate-mutate.mjs     # 元技能撤下的 9 个反向验证
+node scripts/curate-mutate.mjs     # 元技能撤下与发布过滤的 11 个反向验证
 node scripts/retry-mutate.mjs      # 重试策略的 12 个反向验证
 node scripts/routing-mutate.mjs     # 路由身份 / 健康记录 / 5xx 分类 / 截断分类的 12 个反向验证
 node scripts/turnbudget-mutate.mjs  # 注入块预算与台账缓存的 5 个反向验证

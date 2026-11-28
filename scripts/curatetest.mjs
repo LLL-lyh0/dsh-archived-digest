@@ -21,7 +21,7 @@ const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'ad-curate-'));
 // nothing here can write to the real `$DSH_HOME/skills`.
 process.env.DSH_ARCHIVED_DIGEST_SKILLS = path.join(scratch, 'skills');
 
-const { planCuration, applyCuration, isDelegationMeta, PROCEDURE_FLOOR, STRONG_SCORE } = await load('lib/skill-curate.js');
+const { planCuration, applyCuration, isDelegationMeta, shouldPublish, PROCEDURE_FLOOR, STRONG_SCORE } = await load('lib/skill-curate.js');
 const { skillSimilarity } = await load('lib/skill-match.js');
 const { writeSkill, readSkillIndex } = await load('lib/memory-store.js');
 
@@ -264,6 +264,23 @@ await check('the fold carries the merged lesson, not just the name', async () =>
   const carried = JSON.stringify(entry.pitfalls ?? []);
   assert.ok(carried.includes('cache the scene name'), carried);
   assert.ok(carried.includes('persist scene-local object references'), carried);
+});
+
+// A distilled skill that only restates the delegation protocol should never reach
+// the catalogue: writing it and retiring it on the next compact costs a mirror
+// slot and a prompt line in between, and digesting those sessions produces one
+// every time.
+await check('a delegation retelling is not published at all', () => {
+  assert.equal(shouldPublish({ name: 'mnemon-delegated-review-with-unbound-tools', title: 'Mnemon 委派审查：工具未绑定' }), false);
+  assert.equal(shouldPublish({ name: 'delegated-memory-review-tool-availability-gate' }), false);
+});
+
+await check('a real engineering lesson is published even when it mentions the bridge', () => {
+  assert.equal(shouldPublish({
+    name: 'dsh-plugin-click-404-debug',
+    title: '插件点击 404，但 mnemon 桥是好的',
+    description: 'Triage a click that 404s in the DSH plugin panel while the mnemon bridge is healthy.',
+  }), true);
 });
 
 const failed = results.filter((row) => !row.ok);

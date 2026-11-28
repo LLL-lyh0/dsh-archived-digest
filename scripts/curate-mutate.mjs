@@ -80,6 +80,20 @@ const cases = [
     to: '      pitfalls: [...(keepEntry.pitfalls ?? [])],',
     expect: 'the fold carries the merged lesson, not just the name',
   },
+  {
+    name: 'a delegation retelling is published anyway',
+    file: curate,
+    from: '  return !DELEGATION_META.test(name);',
+    to: '  return true;',
+    expect: 'a delegation retelling is not published at all',
+  },
+  {
+    name: 'the publish filter reads the title and over-reaches',
+    file: curate,
+    from: "  const name = String(skill?.name ?? skill?.slug ?? '')",
+    to: "  const name = String(skill?.name ?? '') + String(skill?.title ?? '')",
+    expect: 'a real engineering lesson is published even when it mentions the bridge',
+  },
 ];
 
 const untouched = new Map();
