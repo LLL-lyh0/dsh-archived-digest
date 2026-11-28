@@ -2186,7 +2186,6 @@ function startScheduler(ctx, ops, storeRootRef) {
       // The interval is a setting, so it is compared here rather than baked into
       // setInterval: changing it must not require re-creating the timer.
       const every = Math.max(5, Number(settings.autoIntervalMinutes) || 30) * 60000;
-      lastRunAt = Date.now();
 
       const root = storeRootRef.value;
       const state = await readState(root);
