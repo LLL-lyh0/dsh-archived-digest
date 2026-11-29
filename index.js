@@ -193,8 +193,16 @@ const DEFAULT_SETTINGS = {
   retentionPackDays: DEFAULT_RETENTION.packAfterArchiveDays,
   /** Never judge a session whose log changed this recently. */
   retentionQuietMinutes: DEFAULT_RETENTION.quietMinutes,
-  /** Minutes between automatic ladder passes. */
-  retentionIntervalMinutes: 360,
+  /**
+   * Minutes between automatic ladder passes.
+   *
+   * Six hours sounded gentle, but the first real plan found 473 sessions to
+   * archive and one pass moves 40 — that is three days of the sidebar staying
+   * unusable, which is the exact complaint this feature answers. Two hours with
+   * the same 40-per-pass ceiling converges in about a day and still never moves
+   * more than 40 sessions at once.
+   */
+  retentionIntervalMinutes: 120,
   /** Most sessions archived by one pass (the first pass finds hundreds). */
   retentionMaxPerRun: 40,
   /**
