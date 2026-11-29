@@ -244,6 +244,21 @@ setRoute('api/dsh-archived-digest/space', () => ({ ok: true, nodes: [], edges: [
 setRoute('api/dsh-archived-digest/organize', () => ({ ok: true, retiredFacts: 3, before: {}, after: {}, content: {} }));
 setRoute('api/dsh-archived-digest/archive/idle', ({ body }) => ({ ok: true, archived: 2, skipped: 0, days: body.days ?? 30 }));
 setRoute('api/dsh-archived-digest/archive', ({ body }) => ({ ok: true, archived: (body.sessionIds ?? []).length, skipped: 0 }));
+setRoute('api/dsh-archived-digest/retention', ({ body }) => (body?.apply === true
+  ? {
+      ok: true,
+      applied: true,
+      counts: { scheduled: 12, cold: 3, archive: 6, digest: 2, pack: 1, skipped: 0 },
+      reclaimableBytes: 6291456,
+      results: { cold: 3, archive: { ok: true, added: ['session-a', 'session-b'] }, digest: { ok: true, count: 2 }, pack: [{ ok: true }], restored: [] },
+    }
+  : {
+      ok: true,
+      applied: false,
+      counts: { scheduled: 12, cold: 3, archive: 6, digest: 2, pack: 1, skipped: 0 },
+      reclaimableBytes: 6291456,
+      results: { cold: 0, archive: null, digest: null, pack: [], restored: [] },
+    }));
 setRoute('api/dsh-archived-digest/rules', ({ query, body }) => {
   if (body?.action && body.action !== 'list') return { ok: true, action: body.action, key: body.key, resolution: body.resolution };
   if (String(query ?? '').includes('action=list')) {
@@ -367,6 +382,31 @@ check('the sessions tab lists archived sessions', sessionText.includes('session-
 check('the sessions tab offers manual picking', sessionText.includes('提炼所选') && sessionText.includes('全选待提炼'), 'actions present');
 const checkboxes = MiniReact.findAll(current.tree, (node) => node.tag === 'input' && node.props.type === 'checkbox');
 check('the sessions tab renders one checkbox per session', checkboxes.length === 3, `${checkboxes.length} boxes`);
+
+// The ladder lives next to the list it empties. Preview and apply are separate
+// buttons on purpose: the first plan on the real store moved 472 sessions.
+const buttonByText = (needle) => MiniReact.findAll(current.tree, (node) => node.tag === 'button')
+  .find((node) => MiniReact.textOf(node).includes(needle));
+const ladderText = MiniReact.textOf(current.tree);
+check('the sessions tab previews the ladder',
+  ladderText.includes('分级回收') && ladderText.includes('可回收') && ladderText.includes('待归档'),
+  'card present');
+// An apply is followed by refreshes, so the last call belongs to the reload.
+// Match the retention POST itself, and parse the recorded body — the harness
+// records the raw JSON string, not the object.
+const retentionPosts = () => calls
+  .filter((call) => call.path === 'api/dsh-archived-digest/retention' && call.method === 'POST')
+  .map((call) => { try { return JSON.parse(call.body ?? '{}'); } catch { return {}; } });
+buttonByText('预览分级')?.props.onClick();
+await flush();
+check('previewing the ladder asks for a plan',
+  retentionPosts().some((body) => body.apply === false),
+  JSON.stringify(retentionPosts()));
+buttonByText('执行分级')?.props.onClick();
+await flush();
+check('applying the ladder asks for the change',
+  retentionPosts().some((body) => body.apply === true),
+  JSON.stringify(retentionPosts()));
 // A digested session stays pickable on purpose: re-distilling is how you refresh a
 // memory after the prompt improves, and writing the same slug is idempotent.
 check('a digested session can be deliberately re-picked', checkboxes.find((box) => box.props['aria-label'] === DONE)?.props.disabled === false, 'digested enabled');

@@ -51,6 +51,7 @@ window.__ModuleLoader__.load({
       rules: 'api/dsh-archived-digest/rules',
       organize: 'api/dsh-archived-digest/organize',
       archiveIdle: 'api/dsh-archived-digest/archive/idle',
+      retention: 'api/dsh-archived-digest/retention',
       archive: 'api/dsh-archived-digest/archive',
     };
     /** Mutating fetches must carry this (server-side CSRF fence). */
@@ -243,6 +244,18 @@ window.__ModuleLoader__.load({
         confirmOrganize: '确定执行整理？会重建主题、合并技能，并按保留期清理已失效事实。',
         archiveIdle: '归档久未打开',
         archiveIdleDays: '未打开天数',
+        retentionTitle: '分级回收',
+        retentionHint: '闲置 3 天打冷标识，7 天归档；归档 3 天后提炼，7 天后打包压缩。打包只是收起来，随时能恢复。',
+        retentionCold: '冷会话',
+        retentionArchive: '待归档',
+        retentionDigest: '待提炼',
+        retentionPack: '待打包',
+        retentionReclaim: '可回收',
+        retentionPreview: '预览分级',
+        retentionApply: '执行分级',
+        retentionBusy: '处理中…',
+        retentionDone: '已按分级执行',
+        retentionRestored: '已恢复',
         archiveSelected: '归档所选原文',
         archiving: '归档中…',
         archiveDone: '已归档原文',
@@ -310,6 +323,18 @@ window.__ModuleLoader__.load({
         confirmOrganize: 'Tidy now? It rebuilds topics, merges skills and clears stale facts by retention.',
         archiveIdle: 'Archive idle',
         archiveIdleDays: 'Days idle',
+        retentionTitle: 'Graded retention',
+        retentionHint: 'Idle three days marks a session cold, seven days archives it; three days later it is digested, seven days later packed. Packing only puts it away — it can be restored.',
+        retentionCold: 'Cold',
+        retentionArchive: 'To archive',
+        retentionDigest: 'To digest',
+        retentionPack: 'To pack',
+        retentionReclaim: 'Reclaimable',
+        retentionPreview: 'Preview ladder',
+        retentionApply: 'Apply ladder',
+        retentionBusy: 'Working…',
+        retentionDone: 'Applied the ladder',
+        retentionRestored: 'Restored',
         archiveSelected: 'Archive selected',
         archiving: 'Archiving…',
         archiveDone: 'Archived',
@@ -939,6 +964,10 @@ window.__ModuleLoader__.load({
       const [organizing, setOrganizing] = React.useState(false);
       const [archiving, setArchiving] = React.useState(false);
       const [archiveDays, setArchiveDays] = React.useState(30);
+      // graded retention: preview is the default, applying rewrites the archived list
+      const [retentionPlan, setRetentionPlan] = React.useState(null);
+      const [retentionBusy, setRetentionBusy] = React.useState('');
+      const [retentionNote, setRetentionNote] = React.useState('');
       // governance layer: rules / conflicts / adjudication
       const [ruleList, setRuleList] = React.useState([]);
       const [ruleConflicts, setRuleConflicts] = React.useState([]);
@@ -1038,6 +1067,13 @@ window.__ModuleLoader__.load({
 
 
 
+      const loadRetention = React.useCallback(() => {
+        return fetchView(API.retention)
+          .then((data) => setRetentionPlan(data ?? null))
+          .catch(() => setRetentionPlan(null));
+      }, []);
+
+
       React.useEffect(() => {
         loadStatus();
         loadSessions();
@@ -1046,7 +1082,8 @@ window.__ModuleLoader__.load({
         loadMemoryLayer();
         loadLive();
         loadModels();
-      }, [loadStatus, loadSessions, loadMemories, loadSkills, loadMemoryLayer, loadLive, loadModels]);
+        loadRetention();
+      }, [loadStatus, loadSessions, loadMemories, loadSkills, loadMemoryLayer, loadLive, loadModels, loadRetention]);
 
 
       /**
@@ -1172,6 +1209,30 @@ window.__ModuleLoader__.load({
           setOrganizing(false);
         }
       };
+
+      const runRetention = async (apply) => {
+        if (apply && !window.confirm(t.confirmArchive)) return;
+        setRetentionBusy(apply ? 'apply' : 'preview');
+        setError('');
+        try {
+          const result = await postJson(API.retention, { apply });
+          setRetentionPlan(result ?? null);
+          if (apply) {
+            const moved = (result?.results?.archive?.added?.length ?? 0)
+              + (result?.results?.digest?.count ?? 0)
+              + (result?.results?.pack ?? []).filter((row) => row.ok === true).length;
+            setRetentionNote(`${t.retentionDone}: ${moved}`);
+            await Promise.all([loadSessions(), loadStatus()]);
+          } else {
+            setRetentionNote('');
+          }
+        } catch (caught) {
+          setError(String(caught?.message ?? caught));
+        } finally {
+          setRetentionBusy('');
+        }
+      };
+
 
       const runArchiveIdle = async () => {
         setArchiving(true);
@@ -1396,7 +1457,40 @@ window.__ModuleLoader__.load({
         ),
       );
 
+      const retentionCard = h('div', { className: 'ad-card' },
+        h('div', { className: 'ad-row' },
+          h('div', { className: 'ad-card-title', style: { flex: '1 1 auto' } }, t.retentionTitle),
+          retentionPlan
+            ? h('span', { className: 'ad-hint' }, `${t.retentionReclaim}: ${formatBytes(retentionPlan.reclaimableBytes ?? 0)}`)
+            : null,
+        ),
+        h('div', { className: 'ad-hint' }, t.retentionHint),
+        h('div', { className: 'ad-stats' },
+          h(Stat, { label: t.retentionCold, value: formatCount(retentionPlan?.counts?.cold) }),
+          h(Stat, { label: t.retentionArchive, value: formatCount(retentionPlan?.counts?.archive) }),
+          h(Stat, { label: t.retentionDigest, value: formatCount(retentionPlan?.counts?.digest) }),
+          h(Stat, { label: t.retentionPack, value: formatCount(retentionPlan?.counts?.pack) }),
+        ),
+        h('div', { className: 'ad-row' },
+          h('button', {
+            type: 'button',
+            className: 'ad-btn ad-btn-ghost',
+            disabled: retentionBusy !== '',
+            onClick: () => runRetention(false),
+          }, retentionBusy ? t.retentionBusy : t.retentionPreview),
+          h('button', {
+            type: 'button',
+            className: 'ad-btn ad-btn-primary',
+            disabled: retentionBusy !== '' || (retentionPlan?.counts?.scheduled ?? 0) === 0,
+            onClick: () => runRetention(true),
+          }, t.retentionApply),
+        ),
+        retentionNote ? h('div', { className: 'ad-hint' }, retentionNote) : null,
+      );
+
+
       const sessionsTab = h('div', { className: 'ad-card' },
+        retentionCard,
         h('div', { className: 'ad-row' },
           h('div', { className: 'ad-card-title', style: { flex: '1 1 auto' } }, `${t.tabSessions} (${sessionList.length})`),
           h('span', { className: 'ad-hint' }, `${t.selected}: ${selected.size}`),

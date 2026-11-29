@@ -90,6 +90,14 @@ $DSH_HOME/archived-digest/
 | `autoRecall` | `true` | 每轮按当前提问自动检索并注入历史结论（见「自动召回」一节） |
 | `autoRecallMinChars` | `6` | 提问短于这个长度就不自动检索（「继续」「好」这类不需要翻历史） |
 | `autoRecallMaxChars` | `1400` | 注入块的字符预算，超出按行边界截断 |
+| `retentionEnabled` | `true` | 分级回收总开关（见「分级回收」一节）。**默认开启**：它只改列表和本地文件，不花模型额度 |
+| `retentionColdDays` | `3` | 闲置这么多天先打「冷会话」标记（只做记录，不动任何东西） |
+| `retentionArchiveDays` | `7` | 闲置这么多天自动归档（从侧边栏的活跃列表里退到归档） |
+| `retentionDigestDays` | `3` | 归档这么多天后自动提炼它的记忆 |
+| `retentionPackDays` | `7` | 提炼完再等这么多天仍没恢复，就打包压缩（可随时恢复） |
+| `retentionQuietMinutes` | `10` | 最近这么多分钟内还在写的会话不参与判定（正在用的不能算闲置） |
+| `retentionIntervalMinutes` | `360` | 分级回收自己多久检查一次（与提炼的跑批完全独立） |
+| `retentionMaxPerRun` | `40` | 一次最多挪动多少个会话（真库首跑算出 472 个，没有上限会把侧边栏一次改写掉） |
 | `selfCheckPurgeTrash` | `false` | 整理时是否清空回收站 |
 | `maxSourceChars` | `14000` | 送给模型的原始转录上限（从尾部往前截，结论在尾部） |
 | `maxTokens` | `2400` | 模型输出上限 |
@@ -187,6 +195,35 @@ $DSH_HOME/archived-digest/
 两个要点。**一是不缩水**：阔批只会变大，不会把用户配的 20 缩成 8——`max()` 只在需要时扩大。**二是间隔闸门的位置**：它被挪到「先数积压」之后——`if (!plan.drain && … < every) return;`。先后顺序就是策略本身：先问「值不值得等」，再决定等不等。真的闲下来（积压 < 24）时，行为与改之前完全一致，仍然是 30 分钟一轮、每轮 3 个。
 
 定时器是这个测试台唯一没法快进的东西，所以这条链路的**接线**用源码门禁钉住（`hosttest` 里读 `index.js` 断言闸门那行提到 `backlogPlan.drain`、批次结束后有 `if (backlogPlan.again) lastRunAt = 0;`），**策略**本身用 `planSchedule` 的 5 条用例钉住，8 个变异全部转红（`scripts/scheduler-mutate.mjs`）。
+
+## 分级回收：让没打开过的会话自己往后退
+
+排空解决的是「已经排上队的怎么快点跑完」，这一节解决另一半：**队列为什么会有 500 个**。真库里 524 个实时会话里，绝大多数几个月没被打开过——它们既没人看，又占着侧边栏和磁盘，而且每次提炼都要重新判断一遍。
+
+所以设计成四档，每档只做一件可逆的事：
+
+| 档 | 触发 | 做什么 | 可逆 |
+| --- | --- | --- | --- |
+| 冷标识 | 闲置 ≥ `retentionColdDays`（3 天） | 只在 `retention.json` 里记一笔 | 打开会话就回到活跃 |
+| 归档 | 闲置 ≥ `retentionArchiveDays`（7 天） | 写进 `workspace.json` 的 `global.archivedSessionIds` | 取消归档即可 |
+| 提炼 | 归档 ≥ `retentionDigestDays`（3 天） | 跑一次记忆提炼（复用既有管线） | 记忆本就是追加的 |
+| 打包 | **已提炼**且归档 ≥ `retentionPackDays`（7 天） | `tar.gz` 收进 `<store>/packed/<id>.tar.gz`，删源目录 | `restore` 解包回原位 |
+
+四个关键判断：
+
+**「最后使用时间」取四个时钟里的最大值**，而不是文件 mtime：`mtimeMs`、`session_projcache.json` 里的 `lastPromptAt` 与 `createdAt`、以及台账里的 `lastPromptAt`。原因很实际——一个被打开过但没说话的会话，mtime 不会变，可它明明刚被你翻过；反过来，日志被别的东西 touch 过也不该算你用过。
+
+**正在写的、钉住的、已清理的都不动**：`retentionQuietMinutes`（10 分钟）内的改动算「正在使用」；`pinnedSessionIds` 里的会话永远跳过——规则是用来丢弃没人读的东西，不是用来推翻读者。
+
+**打包前必须能读回来**。`packDir()` 用 ustar + gzip 自己写（不依赖系统 `tar`，Windows 上本来也没有），写完先 `countEntries()` 数一遍条目，与写入时记录的条目数不一致就报 `ARCHIVE_UNVERIFIED` 并**不删源目录**；没提炼过的一律 `NOT_READY`。恢复时 `unpackFile()` 会拒绝绝对路径、盘符和 `..` 段，遇到就一个字节都不写（`UNSAFE_ENTRY`）。
+
+**一次只挪 40 个**。真库首跑算出来的计划是 `cold 13 / archive 472 / digest 8 / pack 0`——472 是一次性把侧边栏改写的量。所以 `retentionMaxPerRun` 默认 40，剩下的下一轮继续；预览（默认）永远不改任何东西，只有 `apply` 才动，而且写 `workspace.json` 之前先落一份 `workspace.json.bak-retention-<ts>`。
+
+**打包 ≠ 丢失**。归档清单里有些 id 的目录早就不在了（真库 121 条里 107 条如此），面板原本会把它们显示成「会话丢失」。所以 `listArchivedSessions()` 对已打包的会话单独给 `packed: true, recoverable: true`，与「找不到」区分开——不然用户永远分不清哪个是真的没了。
+
+**打包省不了多少磁盘，别把它当清理工具**。真库第一个被打包的会话：目录 1,332,882 字节 → `tar.gz` 1,295,071 字节，**只省 2.8%**。原因是会话日志本身就是 zstd 帧，gzip 在已压缩数据上几乎无效。所以 `netFreedBytes` 会把自己写进去的归档也扣掉，只报净值（这一例是 38 KB），而不是拿 `freedBytes` 报个「释放了 1.3 MB」。打包真正的作用是**把会话移出工作集**（列表、每次提炼的判断、侧边栏）；要真把字节拿回来，用「清理」（`cleanupMode`）那一条——它是删掉日志只留记忆，而打包是留着日志等恢复。这两件事不该混为一谈，面板也不该把它们显示成同一句话。
+
+分级回收有**自己的定时器**（默认 360 分钟），不复用提炼的跑批间隔：提炼受模型额度和队列长度约束，需要短间隔；而这一档只改列表和文件，两者共用一个时钟会让「让队列变小」被「队列正忙」拖住。首跑在启动 45 秒后，之后按间隔。
 
 ## 实时会话：为什么「刚聊完的」原来不在范围内
 
@@ -340,6 +377,7 @@ action: rules        # 规则中心：list / add / approve / withdraw / conflict
 action: organize     # 同 compact（面板「一键整理」走这条路）
 action: archive-idle # 归档久未打开的会话原文（不删任何东西）
 action: archive      # 归档指定会话原文
+action: retention    # 分级回收：默认只返回计划（apply: true 才挪动；sessionIds 非空则改为恢复已打包的会话）
 # 本地仓库
                      # 安全门不受 apply 影响：用户已暂存内容、正在 merge/rebase、非白名单分支一律让位
 ```
@@ -460,8 +498,8 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:58902/api/dsh-archived
 
 ```bash
 node scripts/selftest.mjs      # 解码 / 提炼 / 清理 / JSON 修复 / 截断收缩 / 去噪，23 项
-node scripts/hosttest.mjs      # 假 ctx 挂载整个 Host（含两个工具、自动召回钩子、治理层、整理开关、技能折入、目录配额路由与加载计数、status 精简与 detail、排空批次策略、模型目录与路由顺序），113 项
-node scripts/clienttest.mjs    # 迷你 React 渲染面板（含 6 个 tab）+ 主题卡片墙的折叠 + 目录配额读数 + 模型下拉，116 项
+node scripts/hosttest.mjs      # 假 ctx 挂载整个 Host（含两个工具、自动召回钩子、治理层、整理开关、技能折入、目录配额路由与加载计数、status 精简与 detail、排空批次策略、模型目录与路由顺序、分级回收预览与净释放口径），118 项
+node scripts/clienttest.mjs    # 迷你 React 渲染面板（含 6 个 tab）+ 主题卡片墙的折叠 + 目录配额读数 + 模型下拉 + 分级回收卡，119 项
 node scripts/memorytest.mjs    # 事实合并 / 时效 / 主题 / 检索 / 单一相关性下限 / 台账缓存，33 项
 node scripts/tiers-test.mjs    # 四层召回 / 原文扫描 / 一键整理 / 归档闲置，18 项
 node scripts/livetest.mjs      # 实时会话范围 / 静默窗口 / 清理不变式，21 项
@@ -477,6 +515,7 @@ node scripts/distilltest.mjs  # 蒸馏 prompt 的「已有目录」段落 / 路�
 node scripts/curatetest.mjs   # 元技能撤下 / 中位数幸存者 / 程序地板 / 先撤后并 / 归档 / 发布过滤，15 项
 node scripts/retrytest.mjs    # 失败分类 / 退避 / 余额与限流分开 / 截断不退休 / 5xx 不退休 / runs 与 attempts 分离，17 项
 node scripts/routehealthtest.mjs # 路由健康：排序 / 余额暂停 / 429 短暂停 / 5xx 两分钟 / 成功清除 / 不丢路由，10 项
+node scripts/retention-test.mjs  # 分级回收：四个时钟取最新 / 冷与归档 / 钉住豁免 / 静默窗口 / 提炼后打包 / 打包前回读校验 / tar 往返与路径穿越 / workspace 备份，27 项
 node scripts/autorecall-mutate.mjs # 自动召回的 15 个反向验证（每个变异必须让对应用例变红）
 node scripts/distill-mutate.mjs    # 目录提示的 7 个反向验证
 node scripts/skillusage-mutate.mjs # 目录配额的 11 个反向验证
@@ -487,6 +526,7 @@ node scripts/routing-mutate.mjs     # 路由身份 / 健康记录 / 5xx 分类 /
 node scripts/turnbudget-mutate.mjs  # 注入块预算与台账缓存的 5 个反向验证
 node scripts/scheduler-mutate.mjs    # 排空策略（阔批 / 免等 / 续跑）的 8 个反向验证
 node scripts/catalog-mutate.mjs      # 模型目录来源 / 去重键 / pinned 优先 / 退化路径的 8 个反向验证
+node scripts/retention-mutate.mjs    # 分级回收的 11 个反向验证（含「未提炼就打包」「打包不校验条目」「改写列表不备份」）
 node scripts/e2e.mjs          # 真实归档会话（63.6 MB / 4063 轮）走完提炼 → 事实 → 主题
 node scripts/livee2e.mjs      # 真实未归档会话（27 MB / 501 轮）同样走完整条路
 node scripts/seqprobe.mjs <session-id>  # 打印该会话的 seq 水位线与 compaction 取证
@@ -516,7 +556,7 @@ node scripts/reopen-truncated.mjs # 把「其实是被截断」的 PARSE_FAILED 
 
 权威加权也验过。`recall` 给 `searchFacts` 传 `authorityWeight: 2`，让「用户确认过的话」压过「模型猜的、但恰好词更像的一条」。这条测试刻意让低权威的那条**更贴题**：于是不加权时它以 `relevance` 领先，加权后必须被反超。把 `lib/facts.js` 里那行 `score += (authorityRank(factAuthority(fact)) / 6) * authorityWeight;` 注释掉，用例立刻报「the user-stated fact should lead once authority is weighted」；恢复后转绿。权重为 0 时必须与旧行为逐字节一致，这一条也一并断言，免得默认调用方被悄悄改排序。
 
-## 四十二个实现上的坑（都已在代码里处理）
+## 四十五个实现上的坑（都已在代码里处理）
 
 **zstd 日志是多帧追加的。** `zstdDecompressSync(整个文件)` 和流式解码都**只吐出第一帧**——一个 16703 字节的文件只解出 211 字节，看起来像"日志是空的"。正确做法是按 magic bytes `28 b5 2f fd` 切帧逐段解压（`lib/session-log.js` 的 `decodeZstdFrames`）。
 
@@ -611,6 +651,12 @@ node scripts/reopen-truncated.mjs # 把「其实是被截断」的 PARSE_FAILED 
 **单次 heredoc 超过约 4 KB 会被截断，而报错在最后一行。** 用 `cat > lib/git.js <<'ZEOF'` 一次写 250 行时，bash 只报 `here-document at line 1 delimited by end-of-file (wanted 'ZEOF')`，文件停在 `/** Line `——前 4 KB 是好的，后面全没了，`node --check` 报的是「文件末尾的 `/**` 不完整」，看起来像语法错误。**规矩**：长文件分块 `>>` 追加（每块 < 4 KB），每次追加后立刻 `node --check`；写完 `grep` 一下文件的最后一行确认是预期的结尾。
 
 **`ops_bash` 会把命令里的双反斜杠折成单反斜杠，于是「写进文件的换行」变成真的换行，而正则里的转义变成字符类。**一次给面板补 CSS 时，脚本里写的是 `"…\\n…"`，落盘后变成真的换行：`const viewCssConst = "` 后面直接断行，`node --check` 报 `SyntaxError: Invalid or unexpected token`。同一天给测试补一条「源码里必须有这行」的检查，`/expanded\\[row\\.id\\]/` 落盘成 `/expanded[row.id]/`——字符类，永远不匹配，于是检查恒假但**不是**恒红：它只会静默失败。**规矩**：需要换行就写反引号模板串或 `String.fromCharCode(10)`；门禁里的字面量用 `includes()`，不要把需要转义的正则塞进 heredoc。
+
+**打包之后目录不存在，并不等于会话丢了。** 归档清单里有 121 个 id，其中 107 个的目录早就不在磁盘上（更早的清理删过）——面板原本把这 107 个和「文件被误删」显示成同一个样子：缺失。而按新做的分级回收，打包本身就会删掉源目录，于是**每一次正常回收都会看起来像一次数据丢失**。修法是让行自带 `packed: true, recoverable: true` 与 `packFile`，与真正的 `present: false` 分开；`retention-test.mjs` 里有一条用例专门钉住「已打包的会话不在 plan 里再走一遍阶梯」。
+
+**删源之前的校验必须是「真的读回来」，而不是「我写过了」。** 打包的代码第一版是 `packDir(...)` 之后直接 `fs.rm(dir)`，理由很自然：`packDir` 返回 `ok: true`。但 `ok` 只代表写文件的调用没抛异常，不代表这个 tar 能被解开——条目数少一个、gzip 流截断，`ok` 都是 true。现在的顺序是：写 tar → `countEntries(archiveFile)` 与写入时记录的条目数比对 → 不一致就 `ARCHIVE_UNVERIFIED` 并**保留源目录**。同理，恢复时的 `unpackFile` 遇到绝对路径、盘符或 `..` 段会一个字节都不写（`UNSAFE_ENTRY`）——先验证再落盘，和先落盘再补救，是两种不同的信任模型。
+
+**同步的 `check()` 包不住 async 用例，而且它会在全绿之后再崩。** `retention-test` 的 harness 一开始是 `function check(name, body) { const detail = body(); … }`，两条 async 用例照常传函数进去，于是 Promise 的 rejection 逃出了 try/catch：输出先打印完整的 `all 27 checks passed`，之后进程才带着 `ENOENT: rename … retention.json.tmp` 崩掉——**看起来是通过了**。根因是那两条用例 await 了临时目录里已经删掉的路径。改成 `async function check` + 每处 `await check(` 之后，失败会在该行如实报出。
 
 ## 许可
 

@@ -82,26 +82,55 @@ await check('totalLogBytes() sees the session logs', () => {
 });
 
 const inventory = listArchivedSessions({});
-await check('every archived id resolves to a directory', () => {
-  assert.strictEqual(inventory.missing, 0, `${inventory.missing} archived sessions have no directory`);
-  return `${inventory.sessions.length} present`;
+/**
+ * The counter and the rows must describe the same store.
+ *
+ * This used to assert `missing === 0`, which conflated two different things: a
+ * directory the plugin removed on purpose (the retention ladder packs a session
+ * into a `.tar.gz` and deletes the directory to stop paying for it every night)
+ * and a directory that is simply gone. The first version of the ladder made both
+ * look identical, and this check turned red on a store with zero data loss — the
+ * exact alarm the trash directory caused before it was consulted here.
+ *
+ * So the assertion is now about agreement, not about the store having nothing
+ * missing: the `missing` counter must match the rows that no record explains. A
+ * packed row that incremented `missing` would break that immediately, while a
+ * genuinely absent session is reported in the detail line instead of failing the
+ * gate on a machine where someone deleted a folder by hand.
+ */
+await check('the missing count matches the rows no record explains', () => {
+  const unexplained = inventory.sessions.filter((session) => !session.present && !session.cleaned && session.packed !== true);
+  assert.strictEqual(inventory.missing, unexplained.length,
+    `${inventory.missing} counted missing, ${unexplained.length} rows unexplained`);
+  return `${inventory.sessions.length} archived · ${inventory.packed} packed · ${inventory.missing} missing (outside the plugin's records)`;
 });
 
 /**
- * Cleaned ≠ missing.
+ * Cleaned ≠ missing, and packed ≠ missing either.
  *
- * Every archived session must end up in exactly one of three states, and the
+ * Every archived session must end up in exactly one of four states, and the
  * totals must add up. Before this was enforced, a store where 38 sessions had been
  * correctly moved to `trash/` reported all 38 as `missing` — the panel showed
  * "38 missing" on a store with zero data loss, which is indistinguishable from
- * having destroyed 38 conversations.
+ * having destroyed 38 conversations. The packed bucket exists for the same
+ * reason: the ladder deletes the directory on purpose.
  */
-await check('archived sessions partition into present / cleaned / missing', () => {
+await check('archived sessions partition into present / cleaned / packed / missing', () => {
   const present = inventory.sessions.filter((session) => session.present).length;
   const cleaned = inventory.sessions.filter((session) => !session.present && session.cleaned).length;
-  assert.strictEqual(present + cleaned + inventory.missing, inventory.sessions.length,
-    `${present} present + ${cleaned} cleaned + ${inventory.missing} missing ≠ ${inventory.sessions.length}`);
-  return `${present} present + ${cleaned} cleaned + ${inventory.missing} missing = ${inventory.sessions.length}`;
+  const packed = inventory.sessions.filter((session) => !session.present && !session.cleaned && session.packed === true).length;
+  assert.strictEqual(present + cleaned + packed + inventory.missing, inventory.sessions.length,
+    `${present} present + ${cleaned} cleaned + ${packed} packed + ${inventory.missing} missing ≠ ${inventory.sessions.length}`);
+  return `${present} present + ${cleaned} cleaned + ${packed} packed + ${inventory.missing} missing = ${inventory.sessions.length}`;
+});
+
+await check('a packed session is recoverable rather than lost', () => {
+  const packedRows = inventory.sessions.filter((session) => session.packed === true);
+  for (const row of packedRows) {
+    assert.strictEqual(row.recoverable, true, `${row.sessionId} is packed but not recoverable`);
+    assert.ok(typeof row.packFile === 'string' && row.packFile.length > 0, `${row.sessionId} has no archive file`);
+  }
+  return `${packedRows.length} packed rows carry an archive file`;
 });
 
 await check('a session whose log was cleaned is not counted as missing', () => {

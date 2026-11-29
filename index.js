@@ -33,7 +33,17 @@ import {
 } from './lib/memory-store.js';
 import { readUsage, recordLoad, decideMirrorQuota } from './lib/skill-usage.js';
 import { applyCuration, planCuration, CURATION_MERGE_THRESHOLD } from './lib/skill-curate.js';
-import { listArchivedSessions, listLiveSessions, totalLogBytes, findSessionDir } from './lib/inventory.js';
+import { listArchivedSessions, listLiveSessions, totalLogBytes, findSessionDir, sessionUsageMeta, rewriteArchivedIds } from './lib/inventory.js';
+import {
+  DEFAULT_RETENTION,
+  emptyRetention,
+  planRetention,
+  reclaimableBytes,
+  readRetention,
+  writeRetention,
+  tierOf,
+} from './lib/retention.js';
+import { packDir, unpackFile, packFileFor, countEntries } from './lib/session-pack.js';
 import { readState, writeState, pushRun } from './lib/state.js';
 import {
   digestOne,
@@ -163,6 +173,30 @@ const DEFAULT_SETTINGS = {
   liveMaxPerRun: 2,
   /** A live log must be quiet this long before it counts as finished. */
   liveSettleSeconds: 90,
+  /**
+   * The retention ladder. On by default: the complaint it answers is not
+   * "archive things I forgot" but "the active list grows until the sidebar
+   * is unusable", and that only gets fixed if nobody has to remember to fix it.
+   *
+   * Every rung is reversible: cold is a label, archiving is one entry in DSH's
+   * own archived list, digesting writes the memory first, and packing keeps the
+   * conversation in a `.tar.gz` that `restore` unpacks back in place.
+   */
+  retentionEnabled: true,
+  /** Days without use before a session is labelled cold. */
+  retentionColdDays: DEFAULT_RETENTION.coldDays,
+  /** Days without use before a session leaves the active list. */
+  retentionArchiveDays: DEFAULT_RETENTION.archiveDays,
+  /** Days a session must have been archived before it is digested. */
+  retentionDigestDays: DEFAULT_RETENTION.digestAfterArchiveDays,
+  /** Days a session must have been archived before its directory is packed. */
+  retentionPackDays: DEFAULT_RETENTION.packAfterArchiveDays,
+  /** Never judge a session whose log changed this recently. */
+  retentionQuietMinutes: DEFAULT_RETENTION.quietMinutes,
+  /** Minutes between automatic ladder passes. */
+  retentionIntervalMinutes: 360,
+  /** Most sessions archived by one pass (the first pass finds hundreds). */
+  retentionMaxPerRun: 40,
   /**
    * Fold near-duplicate skills automatically.
    *
@@ -1286,6 +1320,188 @@ function buildOps(ctx, storeRootRef) {
 
 
 
+
+  /**
+   * The retention ladder, one pass at a time.
+   *
+   * Cold is a label on a session still in the list; archiving edits DSH's own
+   * archived id list (with a backup); digesting runs the normal digester, so the
+   * memory is on disk before anything is moved; packing is the only rung that
+   * frees disk and it refuses to run on a session that was never digested.
+   *
+   * Order matters and is enforced here rather than by the caller: digest before
+   * pack. A packed session that never reached memory would be a conversation we
+   * stopped being able to remember *and* stopped being able to read.
+   */
+  async function retention({ apply = false, max = null } = {}) {
+    const root = storeRoot();
+    const settings = await readSettings(root);
+    const state = await readState(root);
+    const journal = await readRetention(root);
+    const meta = sessionUsageMeta();
+    const archivedInventory = listArchivedSessions({ digested: state.digested, cleaned: state.cleaned, storeRoot: root, meta, journal });
+    const liveInventory = listLiveSessions({ digested: state.digested, meta });
+    const rows = [
+      ...liveInventory.sessions.map((session) => ({ ...session, archived: false })),
+      ...archivedInventory.sessions.map((session) => ({ ...session, archived: true })),
+    ];
+    const policy = {
+      coldDays: settings.retentionColdDays,
+      archiveDays: settings.retentionArchiveDays,
+      digestAfterArchiveDays: settings.retentionDigestDays,
+      packAfterArchiveDays: settings.retentionPackDays,
+      quietMinutes: settings.retentionQuietMinutes,
+    };
+    const plan = planRetention({ sessions: rows, journal, now: Date.now(), policy });
+    const budget = Math.max(1, Math.min(500, Number(max) > 0 ? Number(max) : Number(settings.retentionMaxPerRun) || 40));
+    const summary = {
+      ok: true,
+      enabled: settings.retentionEnabled === true,
+      applied: apply === true,
+      policy: plan.policy,
+      counts: {
+        scheduled: rows.length,
+        cold: plan.cold.length,
+        archive: plan.archive.length,
+        digest: plan.digest.length,
+        pack: plan.pack.length,
+        skipped: plan.skipped.length,
+      },
+      reclaimableBytes: reclaimableBytes(plan),
+      skippedByReason: {},
+      results: { cold: 0, archive: null, digest: null, pack: [], restored: [] },
+    };
+    for (const row of plan.skipped) summary.skippedByReason[row.reason] = (summary.skippedByReason[row.reason] ?? 0) + 1;
+    if (apply !== true) {
+      summary.preview = {
+        archive: plan.archive.slice(0, 20).map((row) => ({ sessionId: row.sessionId, idleDays: row.idleDays })),
+        pack: plan.pack.slice(0, 10).map((row) => ({ sessionId: row.sessionId, bytes: row.bytes })),
+      };
+      return summary;
+    }
+    const now = new Date();
+    const next = { ...journal, cold: { ...journal.cold }, archived: { ...journal.archived }, packed: { ...journal.packed } };
+
+    for (const row of plan.cold) next.cold[row.sessionId] = { at: now.toISOString() };
+    summary.results.cold = plan.cold.length;
+
+    const toArchive = plan.archive.slice(0, budget);
+    if (toArchive.length > 0 && settings.retentionEnabled === true) {
+      const outcome = rewriteArchivedIds({ add: toArchive.map((row) => row.sessionId), now });
+      summary.results.archive = outcome;
+      if (outcome.ok === true) {
+        for (const id of outcome.added) next.archived[id] = { at: now.toISOString(), by: 'retention' };
+      }
+    } else if (toArchive.length > 0) {
+      summary.results.archive = { ok: true, code: 'DISABLED', added: [], removed: [] };
+    }
+
+    const toDigest = plan.digest.slice(0, Math.min(budget, 8));
+    if (toDigest.length > 0 && settings.retentionEnabled === true) {
+      try {
+        const outcome = await digest({ sessionIds: toDigest.map((row) => row.sessionId), limit: toDigest.length });
+        summary.results.digest = { ok: outcome?.ok === true, started: outcome?.started !== false, count: outcome?.count ?? 0, code: outcome?.code ?? null };
+      } catch (error) {
+        summary.results.digest = { ok: false, error: String(error?.message ?? error) };
+      }
+    }
+
+    let freedBytes = 0;
+    let packedBytes = 0;
+    for (const row of plan.pack.slice(0, Math.min(budget, 20))) {
+      const entry = rows.find((item) => item.sessionId === row.sessionId);
+      if (!entry || typeof entry.dir !== 'string' || entry.digestedAt == null) {
+        summary.results.pack.push({ sessionId: row.sessionId, ok: false, code: 'NOT_READY' });
+        continue;
+      }
+      try {
+        const archiveFile = packFileFor(root, row.sessionId);
+        const packed = packDir({ dir: entry.dir, prefix: row.sessionId, outFile: archiveFile });
+        const verified = packed.bytes > 0 ? countEntries(archiveFile) : -1;
+        if (packed.entries <= 0 || verified !== packed.entries) {
+          summary.results.pack.push({ sessionId: row.sessionId, ok: false, code: 'ARCHIVE_UNVERIFIED', entries: packed.entries, verified });
+          continue;
+        }
+        await fs.rm(entry.dir, { recursive: true, force: true });
+        freedBytes += packed.sourceBytes;
+        packedBytes += packed.bytes;
+        next.packed[row.sessionId] = {
+          at: now.toISOString(),
+          file: archiveFile,
+          dir: entry.dir,
+          bytes: packed.bytes,
+          sourceBytes: packed.sourceBytes,
+          entries: packed.entries,
+        };
+        summary.results.pack.push({ sessionId: row.sessionId, ok: true, bytes: packed.bytes, sourceBytes: packed.sourceBytes, entries: packed.entries });
+      } catch (error) {
+        summary.results.pack.push({ sessionId: row.sessionId, ok: false, code: 'PACK_FAILED', error: String(error?.message ?? error) });
+      }
+    }
+    /**
+     * Report the *net* number, not the impressive one.
+     *
+     * `freedBytes` is what the directory occupied, but the archive that replaced
+     * it stays on disk — and a session log is already zstd-compressed, so the
+     * tarball is barely smaller (measured: 1,332,882 → 1,295,071 bytes, 2.8%).
+     * Quoting only `freedBytes` would read as "we got 1.3 MB back" when the real
+     * gain is 38 KB plus one less session in the working set.
+     */
+    summary.freedBytes = freedBytes;
+    summary.packedBytes = packedBytes;
+    summary.netFreedBytes = freedBytes - packedBytes;
+    next.lastRunAt = now.toISOString();
+    next.runs = [
+      ...(journal.runs ?? []),
+      {
+        at: now.toISOString(),
+        cold: plan.cold.length,
+        archived: summary.results.archive?.added?.length ?? 0,
+        digested: summary.results.digest?.count ?? 0,
+        packed: summary.results.pack.filter((row) => row.ok === true).length,
+        freedBytes,
+        packedBytes,
+        netFreedBytes: freedBytes - packedBytes,
+      },
+    ].slice(-20);
+    await writeRetention(root, next);
+    return summary;
+  }
+
+  /** Put a packed session back where it was, so DSH can open it again. */
+  async function restorePacked({ sessionIds = [] } = {}) {
+    const root = storeRoot();
+    const journal = await readRetention(root);
+    const next = { ...journal, packed: { ...journal.packed } };
+    const results = [];
+    for (const id of sessionIds.map(String)) {
+      const record = next.packed[id];
+      if (!record) {
+        results.push({ sessionId: id, ok: false, code: 'NO_RECORD' });
+        continue;
+      }
+      const target = record.dir || findSessionDir(id)?.dir || null;
+      if (typeof target !== 'string' || target === '') {
+        results.push({ sessionId: id, ok: false, code: 'NO_TARGET' });
+        continue;
+      }
+      const existing = await fs.stat(target).then(() => true).catch(() => false);
+      if (existing) {
+        results.push({ sessionId: id, ok: false, code: 'TARGET_EXISTS' });
+        continue;
+      }
+      const out = unpackFile({ file: record.file, targetDir: target });
+      if (out.ok !== true) {
+        results.push({ sessionId: id, ok: false, code: out.code ?? 'UNPACK_FAILED' });
+        continue;
+      }
+      delete next.packed[id];
+      results.push({ sessionId: id, ok: true, entries: out.entries, bytes: out.bytes });
+    }
+    await writeRetention(root, next);
+    return { ok: true, restored: results.filter((row) => row.ok === true).length, results };
+  }
+
   /** Archive the full transcripts of sessions not opened for `days`. */
   async function archiveIdle({ days = 30, limit = 20 } = {}) {
     const root = storeRoot();
@@ -1741,7 +1957,7 @@ function buildOps(ctx, storeRootRef) {
     rules,
     compact, content,
     // overview 3D view + one-click tidy / archive
-    archiveIdle, archiveSessions,
+    archiveIdle, archiveSessions, retention, restorePacked,
     // incremental live capture + self-clean
     digestIncremental, liveCursors, selfCheckNow,
     // host services
@@ -1948,6 +2164,16 @@ function routeHandler(ops) {
         case '/archive':
           sendJson(res, 200, await ops.archiveSessions(body ?? {}));
           return;
+        case '/retention':
+          // One route, three verbs' worth of work, chosen by the body: restore
+          // names sessions to unpack, otherwise this is a ladder pass that only
+          // moves anything when the caller says apply.
+          if (Array.isArray(body?.restore) && body.restore.length > 0) {
+            sendJson(res, 200, await ops.restorePacked({ sessionIds: body.restore }));
+            return;
+          }
+          sendJson(res, 200, await ops.retention({ apply: body?.apply === true, max: body?.max }));
+          return;
         case '/rename':
           sendJson(res, 200, await ops.renameSession(body ?? {}));
           return;
@@ -2018,13 +2244,13 @@ function registerTools(ctx, ops) {
 
   ctx.effect(() => ctx.tools.register({
     name: 'working_memory',
-    description: 'Manage this machine\'s long-term working memory: the store grown by distilling past DSH conversations. status = overview + settings; sessions = archived list; digest = distil sessions into memories plus reusable skills and keep their full transcripts; memories/skills/topics/facts = read the store; remember = add a fact through the merge pipeline; compact = one-click tidy (re-cluster topics, merge duplicates, retire stale facts); cleanup = reclaim log disk space (refused unless the full transcript is archived); rules = the rule centre; archive-idle/archive = keep full transcripts of chosen sessions; live/live-digest = incremental capture of running sessions. Reading memory is memory_recall\'s job — this tool writes and maintains it.',
+    description: 'Manage this machine\'s long-term working memory: the store grown by distilling past DSH conversations. status = overview + settings; sessions = archived list; digest = distil sessions into memories plus reusable skills and keep their full transcripts; memories/skills/topics/facts = read the store; remember = add a fact through the merge pipeline; compact = one-click tidy (re-cluster topics, merge duplicates, retire stale facts); cleanup = reclaim log disk space (refused unless the full transcript is archived); rules = the rule centre; archive-idle/archive = keep full transcripts of chosen sessions; retention = the graded ladder (cold 3d / archive 7d / digest 3d after archiving / pack 7d after archiving) that turns a huge active list into a small one, and unpacks sessions named in sessionIds; live/live-digest = incremental capture of running sessions. Reading memory is memory_recall\'s job — this tool writes and maintains it.',
     parameters: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['status', 'sessions', 'digest', 'cleanup', 'memories', 'skills', 'topics', 'facts', 'remember', 'rules', 'compact', 'organize', 'archive-idle', 'archive', 'live', 'live-digest'],
+          enum: ['status', 'sessions', 'digest', 'cleanup', 'memories', 'skills', 'topics', 'facts', 'remember', 'rules', 'compact', 'organize', 'archive-idle', 'archive', 'retention', 'live', 'live-digest'],
           description: 'status = overview + settings; sessions = archived list; digest = distill sessions into memories and archive their full transcripts; cleanup = reclaim log bytes (refused unless the full transcript is archived); memories/skills = read the store. Memory layer (coarse→fine): topics/facts = consolidated memory; remember = add one fact through the merge pipeline; compact = one-click tidy (re-cluster topics, merge duplicates, retire stale facts); archive-idle = archive full transcripts of sessions not opened for N days; archive = archive specific sessions. Incremental: live = progress of running sessions (read-only cursors); live-digest = digest only the events a running session accumulated since its last pass. Governance: rules = the rule centre (list/add/approve/withdraw/conflicts/resolve/context), where a `rule` object carries the detail. Searching the store is memory_recall, not this.',
         },
         sessionIds: { type: 'array', items: { type: 'string' }, description: 'Target session ids. Omit for digest=next-pending and cleanup=digested-only. live-digest: which running sessions to take.' },
@@ -2048,6 +2274,7 @@ function registerTools(ctx, ops) {
           description: 'rules: the payload. { action: list|add|approve|withdraw|conflicts|resolve|context, text?, type?, strength?, scope?, reason?, condition?, id?, key?, resolution?, maxChars? }. text is the rule body (not the operation); condition is a restricted tree over ontology fields, e.g. {op:"eq",path:"kind",value:"decision"}. resolution is prefer_a|prefer_b|keep_both|disable_both. Adjudicating never deletes a rule.',
         },
         days: { type: 'number', description: 'archive-idle: archive sessions not opened for this many days (default 30).' },
+        apply: { type: 'boolean', description: 'retention: actually move sessions down the ladder. Default false returns the plan only.' },
       },
       required: ['action'],
       additionalProperties: false,
@@ -2127,6 +2354,11 @@ function registerTools(ctx, ops) {
           });
         case 'archive':
           return ops.archiveSessions({ sessionIds: Array.isArray(args?.sessionIds) ? args.sessionIds : [] });
+        case 'retention':
+          if (Array.isArray(args?.sessionIds) && args.sessionIds.length > 0) {
+            return ops.restorePacked({ sessionIds: args.sessionIds });
+          }
+          return ops.retention({ apply: args?.apply === true, max: Number(args?.limit) > 0 ? Number(args.limit) : null });
         default:
           return { ok: false, code: 'error.input.action', message: `unknown action: ${args?.action}` };
       }
@@ -2308,6 +2540,45 @@ function startScheduler(ctx, ops, storeRootRef) {
     clearInterval(timer);
     clearTimeout(first);
   }, `${NS}: auto scheduler`);
+}
+
+
+/**
+ * The retention ladder's clock.
+ *
+ * Separate from the digest scheduler on purpose: digesting is bounded by model
+ * calls and wants a short interval, while the ladder is bounded by wall-clock
+ * days and only edits lists and files. One shared timer would let a busy digest
+ * queue delay the archive pass — the pass whose entire job is to make the queue
+ * smaller.
+ */
+function startRetention(ctx, ops, storeRootRef) {
+  ctx.effect(() => {
+    let cancelled = false;
+    let handle = null;
+    const pass = async () => {
+      try {
+        const settings = await readSettings(storeRootRef.value);
+        if (cancelled || settings.retentionEnabled !== true) return;
+        const outcome = await ops.retention({ apply: true });
+        if (outcome?.ok !== true) console.warn('[' + NS + '] retention pass returned', outcome?.code ?? outcome);
+      } catch (error) {
+        console.warn('[' + NS + '] retention pass failed:', error);
+      }
+    };
+    readSettings(storeRootRef.value).then((settings) => {
+      if (cancelled) return;
+      const minutes = Math.max(5, Number(settings.retentionIntervalMinutes) || 360);
+      handle = setInterval(() => { void pass(); }, minutes * 60000);
+      // A first pass shortly after activation: a machine that has been running
+      // the old code for months should not wait six hours to shrink its list.
+      setTimeout(() => { void pass(); }, 45000);
+    }).catch(() => {});
+    return () => {
+      cancelled = true;
+      if (handle) clearInterval(handle);
+    };
+  }, NS + ': retention timer');
 }
 
 // ── plugin entry ────────────────────────────────────────────────────────────
@@ -2493,6 +2764,7 @@ export function apply(ctx, config) {
   registerTools(ctx, ops);
   registerHooks(ctx, ops, storeRootRef);
   startScheduler(ctx, ops, storeRootRef);
+  startRetention(ctx, ops, storeRootRef);
 
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',

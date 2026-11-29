@@ -12,6 +12,7 @@ import { writeSkill, writeMemory, unmirrorSkill, removeSkill } from '../lib/memo
 import { archiveTranscript } from '../lib/content-archive.js';
 import { RECALL_KIND, promptTextOf, shouldRecall, composeRecallBlock, buildRecallMessage } from '../lib/auto-recall.js';
 import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -386,6 +387,24 @@ try {
       && typeof quotaPreview.json?.wouldWithdraw === 'number',
     `wouldWithdraw ${quotaPreview.json?.wouldWithdraw}`);
 
+  // The ladder is a plan by default. On the real store the first plan moved 472
+  // sessions, so a GET that applied it would rearrange a whole sidebar.
+  const ladder = await call('GET', '/api/dsh-archived-digest/retention');
+  check('/retention answers with a plan',
+    ladder.status === 200 && ladder.json?.ok === true && ladder.json?.applied === false,
+    `${ladder.status} ${JSON.stringify(ladder.json?.counts ?? {})}`);
+  check('the plan reports every rung',
+    ['cold', 'archive', 'digest', 'pack'].every((rung) => typeof ladder.json?.counts?.[rung] === 'number'),
+    JSON.stringify(ladder.json?.counts ?? {}));
+  // A preview may count, but it must not name a session it moved: `archive`
+  // stays null and no pack row is produced until the caller asks for apply.
+  check('previewing the ladder moves nothing',
+    ladder.json?.applied === false
+      && (ladder.json?.results?.archive?.added ?? []).length === 0
+      && (ladder.json?.results?.pack ?? []).length === 0
+      && (ladder.json?.results?.restored ?? []).length === 0,
+    JSON.stringify(ladder.json?.results ?? {}));
+
   // Loads are counted from the host's tool stream, because a skill that is never
   // loaded is a skill nobody needs. The name may arrive qualified by a plugin
   // namespace, so the leaf identifies the action — and any other tool must not be
@@ -477,6 +496,28 @@ try {
   const manageActions = manageTool?.parameters?.properties?.action?.enum ?? [];
   check('the management tool no longer hides the read actions', !manageActions.includes('recall') && !manageActions.includes('content'),
     manageActions.join(','));
+  // Previewing has to be reachable from the tool too, and it must be the
+  // default: the field only moves sessions when the caller says so.
+  const ladderProps = manageTool?.parameters?.properties ?? {};
+  check('the tool can preview the ladder',
+    manageActions.includes('retention') && ladderProps.apply?.type === 'boolean',
+    `retention=${manageActions.includes('retention')} apply=${ladderProps.apply?.type}`);
+
+  /**
+   * The run record has to say what the pack actually cost.
+   *
+   * A session log is already zstd frames, so gzipping it saves about 3% — quoting
+   * only `freedBytes` would read as reclaiming the whole directory. The panel and
+   * the journal therefore report the net figure, and this gate keeps the two
+   * counters from drifting apart (a subtraction is easy to "clean up" by accident).
+   */
+  const netSource = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+  check('the ladder reports the net bytes, not the gross',
+    netSource.includes('summary.netFreedBytes = freedBytes - packedBytes;') &&
+      netSource.includes('netFreedBytes: freedBytes - packedBytes') &&
+      netSource.includes('packedBytes += packed.bytes') &&
+      netSource.includes('let packedBytes = 0;'),
+    `summary=${netSource.includes('summary.netFreedBytes = freedBytes - packedBytes;')} record=${netSource.includes('netFreedBytes: freedBytes - packedBytes')} acc=${netSource.includes('packedBytes += packed.bytes')}`);
 
   const tool = registered.tools.find((entry) => entry.name === 'working_memory');
   const toolStatus = await tool.execute({ action: 'status' });
