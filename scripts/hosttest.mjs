@@ -73,8 +73,6 @@ const storeRoot = await mkdtemp(join(tmpdir(), 'archived-digest-host-'));
 // Skills publish into `$DSH_HOME/skills`; keep that out of the real catalog too.
 // (`skillMirrorRoot()` reads this at call time, so setting it here is in time.)
 process.env.DSH_ARCHIVED_DIGEST_SKILLS = await mkdtemp(join(tmpdir(), 'archived-digest-host-skills-'));
-// Autocommit must not adopt the real GitAutoManager config during a test run.
-process.env.DSH_ARCHIVED_DIGEST_GIT_CONFIG = join(storeRoot, 'no-daemon-config.json');
 try {
   const config = { storeDir: storeRoot };
   apply(fakeCtx, config);
@@ -362,22 +360,6 @@ try {
     models.selection?.provider === '' && models.selection?.model === '',
     JSON.stringify(models.selection ?? null));
 
-  const autocommitJson = await call('GET', '/api/dsh-archived-digest/autocommit');
-  const autocommit = autocommitJson.json ?? {};
-  check('/autocommit answers',
-    autocommitJson.status === 200 && autocommit.ok === true,
-    `status ${autocommitJson.status}`);
-  check('autocommit is off until someone turns it on',
-    autocommit.enabled === false && autocommit.dryRun === false && Array.isArray(autocommit.projects),
-    JSON.stringify({ enabled: autocommit.enabled, projects: (autocommit.projects ?? []).length }));
-  check('the autocommit timer is registered',
-    registered.effects.join(' | ').includes('autocommit timer'),
-    registered.effects.join(' | '));
-  const workingTool = registered.tools.find((tool) => tool.name === 'working_memory');
-  check('the tool can reach the autocommit queue',
-    (workingTool?.parameters?.properties?.action?.enum ?? []).includes('autocommit')
-      && typeof workingTool?.parameters?.properties?.project?.description === 'string',
-    (workingTool?.parameters?.properties?.action?.enum ?? []).join(','));
 
   check('/skills responds', skills.status === 200 && Array.isArray(skills.json?.skills), `${skills.json?.skills?.length} entries`);
 

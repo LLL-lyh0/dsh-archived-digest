@@ -93,164 +93,14 @@ check('registers the center page under the same key', pageSlot?.definition?.key 
 check('the page component is a function', typeof pageSlot?.Component === 'function', typeof pageSlot?.Component);
 
 
-// ── the 3D map's type scale ─────────────────────────────────────────────────
-// The canvas cannot be driven here (`mini-react` never assigns `ref`, so
-// `canvasRef.current` is null and `draw()` returns on its first line). So the
-// one invariant that decides whether the map is readable — a label's font size
-// comes from the *same* perspective as its position — is pinned two ways: the
-// projection is measured directly, and the renderer's arithmetic is read from
-// source, because the bug that shipped was a stray `* st.fitZoom` in `draw()`.
+// ── the topic wall ─────────────────────────────────────────────────────────
+// The overview opens on the wall now; the 3D map, its timeline and their
+// geometry helpers are gone. What remains is the grouping the cards render,
+// the cap that keeps a fat topic from becoming a wall of text, and a real
+// render proving both.
 {
-  const { projectPoint } = module;
-  const camera = (over = {}) => ({ yaw: 0.6, pitch: -0.35, zoom: 1, distance: 420, width: 620, height: 620, ...over });
+  const { groupTopics: group } = module;
 
-  // Perspective must shrink distant points and their type by the same factor.
-  const near = projectPoint({ x: 0, y: 0, z: -100 }, camera());
-  const far = projectPoint({ x: 0, y: 0, z: 300 }, camera());
-  check('a nearer point projects larger', near.scale > far.scale, `${near.scale.toFixed(3)} > ${far.scale.toFixed(3)}`);
-
-  // `cam.zoom` is already folded into `scale`, so the fit-to-canvas zoom belongs
-  // there and nowhere else. Multiplying the font size by it again squared it:
-  // on the live store that showed 20/249 labels with 12 topics instead of
-  // 27/249 with 18, because oversized type loses the overlap suppression. This
-  // is the exact defect a rendered-canvas test would have caught, so it is
-  // asserted against the source that actually runs.
-  const source = await readFile(join(here, '..', 'client.js'), 'utf8');
-  const sizeLine = /const size = item\.size[^;]*/.exec(source)?.[0] ?? '';
-  check('type size is not scaled by the fit zoom twice',
-    sizeLine !== '' && !/fitZoom/.test(sizeLine), sizeLine || 'no map size assignment found');
-  const camLine = /zoom:\s*st\.zoom[^,]*,/.exec(source)?.[0] ?? '';
-  check('the fit zoom reaches the projection through cam.zoom',
-    /zoom:\s*st\.zoom\s*\*\s*st\.fitZoom/.test(source), camLine || 'no cam.zoom assignment found');
-  // The perspective distance has to be a real constant: it was referenced but
-  // never defined, which is a ReferenceError that only fires once a canvas
-  // exists — invisible to every headless test.
-  check('the camera distance is defined, not just referenced',
-    /const SPACE_CAMERA\s*=\s*\d+/.test(source), /const SPACE_CAMERA\s*=\s*\d+/.exec(source)?.[0] ?? 'no definition');
-  // Fitting on the scene radius puts nodes off-canvas: perspective divides by
-  // depth, so the projected extent depends on the camera pose. Measured on the
-  // live store, the radius fit left 2 of 816 nodes outside at yaw 2.2 / pitch
-  // -1.2. The fit must sweep poses and use the worst projected box.
-  check('the fit measures the projected box, not the radius',
-    !/room\s*\/\s*maxR/.test(source) && /boxW/.test(source) && /boxH/.test(source),
-    /room\s*\/\s*maxR/.test(source) ? 'fit still uses the scene radius' : 'projected box sweep');
-}
-
-
-// ── memory views: 3D map, timeline, topic wall ──────────────────────────────
-// The previous renderer could not be exercised at all (`mini-react` never assigns
-// `ref`, so `draw()` returned on its first line), which is how it shipped drawing
-// six hundred labels on top of each other. The geometry and the data shaping are
-// pure functions for exactly this reason.
-{
-  const { projectPoint, suppressOverlaps, timelineGranularity, bucketFacts, groupTopics } = module;
-
-  const camera = (over = {}) => ({ yaw: 0.6, pitch: -0.35, zoom: 1, distance: 420, width: 620, height: 620, ...over });
-  const point = { x: 120, y: 30, z: -80 };
-
-  // The defect being pinned: the old layout ignored the camera entirely, so
-  // dragging, spinning and wheel-zoom produced no visible change at all.
-  const atRest = projectPoint(point, camera());
-  const turned = projectPoint(point, camera({ yaw: 2.0 }));
-  const zoomed = projectPoint(point, camera({ zoom: 2 }));
-  check('the camera moves the scene', Math.hypot(atRest.x - turned.x, atRest.y - turned.y) > 1, 'yaw shifts the point');
-  check('zoom moves the scene', Math.hypot(atRest.x - zoomed.x, atRest.y - zoomed.y) > 1, 'zoom shifts the point');
-  check('the resting pose is reproducible', projectPoint(point, camera()).x === atRest.x, 'same camera, same pixel');
-
-  // Suppression has to actually suppress: a 3D projection puts labels on top of
-  // each other (topics land a median 19px apart, labels average 187px wide).
-  const boxes = Array.from({ length: 120 }, (_, i) => ({
-    x: 40 + (i % 12) * 45,
-    y: 40 + Math.floor(i / 12) * 30,
-    depth: 400,
-    width: 70,
-    height: 16,
-    weight: i,
-  }));
-  const { kept, total } = suppressOverlaps(boxes, { width: 620, height: 620 });
-  let overlaps = 0;
-  for (let i = 0; i < kept.length; i += 1) {
-    for (let j = i + 1; j < kept.length; j += 1) {
-      const a = kept[i];
-      const b = kept[j];
-      if (a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0) overlaps += 1;
-    }
-  }
-  check('suppression leaves no overlaps', overlaps === 0, `${kept.length}/${total} kept`);
-  // Heaviest wins the contested slot, or the biggest idea disappears.
-  check('the heaviest box survives', kept.some((box) => box.weight === 119), `heaviest weight ${Math.max(...kept.map((b) => b.weight))}`);
-  check('suppression reports the total', total === 120, String(total));
-
-  // Off-canvas words must not consume slots, and must not be dimmed either:
-  // outside the viewport is not the same thing as behind something.
-  const far = suppressOverlaps([{ x: -500, y: -500, width: 80, height: 16, weight: 1, depth: 400 }], { width: 620, height: 620 });
-  check('off-canvas words are dropped', far.kept.length === 0, 'nothing kept');
-  check('off-canvas words are not dimmed', far.faded.length === 0, 'nothing faded');
-
-  // Crowded labels are dimmed rather than discarded. Dropping them made the map
-  // flicker: a fraction of a degree of rotation is enough to swap which box wins
-  // a slot, so a label that vanished would reappear a frame later. Now the loser
-  // stays on screen at low alpha and the swap reads as a gradient.
-  const crowded = suppressOverlaps(boxes, { width: 620, height: 620 });
-  check('a covered label is dimmed, not dropped',
-    crowded.kept.length + crowded.faded.length === crowded.total,
-    `${crowded.kept.length} kept + ${crowded.faded.length} faded = ${crowded.total}`);
-  check('the dimmed layer is populated when labels crowd', crowded.faded.length > 0, `${crowded.faded.length} faded`);
-  check('a dimmed label still has box geometry',
-    crowded.faded.every((box) => Number.isFinite(box.x0) && box.x1 > box.x0),
-    'boxes usable for hover');
-
-  // The ghost layer has to be capped, or it becomes a fog bank. On the live
-  // store 224 of 253 labels lose the contest; drawn at any alpha that is 127%
-  // ink, which is worse than the vanishings it replaced. The fixture below has
-  // to be that dense — 60 small boxes only reach 17%, so a cap of 999 would pass
-  // a threshold that the real store fails.
-  const ghostCap = /const GHOST_MAX = (\d+)/.exec(await readFile(join(here, '..', 'client.js'), 'utf8'));
-  check('the ghost layer is capped', ghostCap !== null, ghostCap?.[0] ?? 'no GHOST_MAX');
-  const capValue = ghostCap ? Number(ghostCap[1]) : 0;
-  const dense = Array.from({ length: 260 }, (_, i) => ({
-    x: 20 + (i % 20) * 30,
-    y: 20 + Math.floor(i / 20) * 22,
-    depth: 300 + i,
-    width: 118,
-    height: 15,
-    weight: i,
-  }));
-  const packed = suppressOverlaps(dense, { width: 620, height: 620 });
-  const ghostInk = (n) => packed.faded
-    .slice()
-    .sort((a, b) => a.depth - b.depth)
-    .slice(0, n)
-    .reduce((sum, b) => sum + b.width * b.height, 0) / (620 * 620);
-  check('the ghost cap keeps the canvas out of fog', ghostInk(capValue) <= 0.4,
-    `${(ghostInk(capValue) * 100).toFixed(0)}% ink at ${capValue} ghosts, ${(ghostInk(packed.faded.length) * 100).toFixed(0)}% uncapped (${packed.faded.length} losers)`);
-
-
-  // Timeline granularity: the live store covers 23 days but 71% of its facts land
-  // on one of them, so day columns would collapse the interesting part.
-  const dayFacts = (n) => Array.from({ length: n }, (_, i) => ({
-    id: `f${i}`,
-    kind: i % 3 === 0 ? 'decision' : 'fact',
-    createdAt: new Date(Date.UTC(2026, 9, 27, i % 6, i % 60)).toISOString(),
-  }));
-  const wideFacts = Array.from({ length: 30 }, (_, i) => ({
-    id: `w${i}`,
-    kind: 'fact',
-    createdAt: new Date(Date.UTC(2026, 9, 27 + (i % 20))).toISOString(),
-  }));
-  check('a wide range buckets by day', timelineGranularity(wideFacts) === 'day', timelineGranularity(wideFacts));
-  check('a single day buckets by hour', timelineGranularity(dayFacts(20)) === 'hour', timelineGranularity(dayFacts(20)));
-  check('an empty range still answers', timelineGranularity([]) === 'day', 'fallback');
-
-  // A fact with no kind must still count: dropping it would make the timeline
-  // under-report the archive while looking perfectly healthy.
-  const unkinded = [...wideFacts, { id: 'nokind', createdAt: new Date(Date.UTC(2026, 9, 28)).toISOString() }];
-  const dayBuckets = bucketFacts(unkinded, 'day');
-  check('day buckets are ordered oldest first', dayBuckets.every((b, i) => i === 0 || dayBuckets[i - 1].key <= b.key), `${dayBuckets.length} buckets`);
-  check('no fact is lost when bucketing', dayBuckets.reduce((sum, b) => sum + b.total, 0) === unkinded.length, `${unkinded.length} accounted`);
-  check('buckets count each kind', dayBuckets.some((b) => b.kinds.fact > 0), 'kind split present');
-
-  // Topic wall: the only view that covers the whole store without a size budget.
   // Labels chosen so alphabetical order DISAGREES with count order: with
   // Alpha/Beta the two orders coincide and the sort assertion would pass
   // even if the ranking were dropped entirely.
@@ -260,81 +110,24 @@ check('the page component is a function', typeof pageSlot?.Component === 'functi
     { id: 'b', topic: 'Zulu', kind: 'fact' },
     { id: 'c', topic: 'Alpha', kind: 'open' },
   ];
-  const wall = groupTopics(topics, wallFacts);
+  const wall = group(topics, wallFacts);
   check('every topic becomes a card', wall.length === 3, `${wall.length} cards`);
   check('cards are ordered by fact count', wall[0].label === 'Zulu' && wall[1].label === 'Alpha', `${wall[0].label} first`);
   check('a card counts its own facts', wall.find((row) => row.label === 'Zulu').count === 2, '2 facts');
   check('a card splits by kind', wall.find((row) => row.label === 'Zulu').kinds.decision === 1, 'decision counted');
   check('an empty topic is still shown', wall.some((row) => row.label === 'Empty' && row.count === 0), 'Empty has 0');
   check('facts are not double counted', wall.reduce((sum, row) => sum + row.count, 0) === wallFacts.length, '3 total');
+
+  // The cap is a source-level promise and a rendered one. The source guard
+  // catches a constant that drifted; the render below catches a slice that is
+  // missing. A number alone would pass with the fold deleted from the JSX.
+  const wallSource = await readFile(new URL("../client.js", import.meta.url), "utf8");
+  const cap = /WALL_FACTS = ([0-9]+)/.exec(wallSource);
+  check('the wall folds after a fixed number of facts', cap !== null, cap?.[0] ?? 'no WALL_FACTS');
+  check('the fold keeps a card readable', Number(cap?.[1] ?? 0) >= 3 && Number(cap?.[1] ?? 0) <= 8, `cap ${cap?.[1]}`);
+  check('the card slices by the cap', wallSource.includes('expanded[row.id] ? undefined : WALL_FACTS'), 'slice present');
 }
 
-
-  // The 3D map cannot show everything, so what it *chooses* to show is the
-  // feature. Measured on the live store: with facts included, 565 fact nodes sit
-  // inside the topic clusters and win the suppression grid, leaving only 8-11 of
-  // 116 topics visible. Structure-only plus a label cap lifts that to 18.
-  {
-    const { projectPoint, suppressOverlaps } = module;
-    const mapNodes = [
-      { id: 't1', kind: 'topic', label: '主题一', x: 0, y: 0, z: 0, size: 10, factCount: 20 },
-      { id: 't2', kind: 'topic', label: '主题二', x: 100, y: 0, z: 0, size: 10, factCount: 20 },
-      { id: 'f1', kind: 'refined', label: '事实一', x: 0, y: 0, z: 0, size: 3 },
-      { id: 'f2', kind: 'refined', label: '事实二', x: 100, y: 0, z: 0, size: 3 },
-    ];
-    const cam = { yaw: 0.6, pitch: -0.35, zoom: 1, distance: 420, width: 620, height: 620 };
-    const boxesFor = (nodes) => nodes.map((node) => {
-      const p = projectPoint(node, cam);
-      return { x: p.x, y: p.y, depth: p.depth, width: 60, height: 16,
-        weight: node.kind === 'topic' ? 1e5 + node.factCount : node.size };
-    });
-    // A topic and a fact share the same projected spot; the topic must win,
-    // otherwise the map shows noise instead of structure.
-    const contested = suppressOverlaps(boxesFor(mapNodes), { width: 620, height: 620 });
-    const topicsKept = contested.kept.filter((box) => box.weight >= 1e5).length;
-    check('a topic outranks the fact packed on top of it', topicsKept === 2, `${topicsKept}/2 topics kept`);
-
-    // Facts are filtered out by default; counting them is what the layer toggle
-    // is for. This mirrors `if (!st.showFacts) scene = scene.filter(...)`.
-    const structureOnly = mapNodes.filter((node) => node.kind !== 'refined');
-    check('the structure layer is separate from the facts', structureOnly.length === 2, `${structureOnly.length} structure nodes`);
-
-    // The label cap is what buys the structure back: full topic names run to
-    // ~190px while neighbours sit a median 19px apart, so uncapped labels
-    // collide and the grid drops half the topics. Swept on the live store at the
-    // fitted zoom (1.628, 250 structure nodes), the visible topics go 13 (no
-    // cap) -> 16 (160px) -> 18 (125px) -> 21 (70px), while the median visible
-    // topic label drops from 8 to 7 to 4 characters. The cap itself is read from
-    // source rather than copied, so weakening it fails here instead of passing.
-    const longLabel = 'ModularWarShip3D 项目分析与全屏 UI 改造规划';
-    const mapSource = await readFile(join(here, '..', 'client.js'), 'utf8');
-    const capLine = /const MAP_LABEL_MAX = (\d+)/.exec(mapSource);
-    check('the map label cap is defined', capLine !== null, capLine?.[0] ?? 'no MAP_LABEL_MAX');
-    const cap = capLine ? Number(capLine[1]) : 0;
-    check('the map label cap stays inside the measured sweet spot',
-      cap >= 100 && cap <= 160, `${cap}px (swept 100..160)`);
-
-    const ctx = {
-      font: '',
-      measureText(text) {
-        const m = /([\d.]+)px/.exec(this.font);
-        const size = m ? Number(m[1]) : 10;
-        let w = 0;
-        for (const ch of String(text)) w += /[\u2E80-\u9FFF]/.test(ch) ? size : size * 0.56;
-        return { width: w };
-      },
-    };
-    const widthOf = (text, size) => { ctx.font = `600 ${size}px x`; return ctx.measureText(text).width; };
-    const clipToWidth = (text, size, maxWidth) => {
-      if (widthOf(text, size) <= maxWidth) return text;
-      let cut = text.length;
-      while (cut > 2 && widthOf(`${text.slice(0, cut)}…`, size) > maxWidth) cut -= 1;
-      return `${text.slice(0, cut)}…`;
-    };
-    const capped = clipToWidth(longLabel, 10, cap);
-    check('an over-wide map label is capped', widthOf(capped, 10) <= cap, `${widthOf(capped, 10).toFixed(0)}px <= ${cap}px`);
-    check('a short label is left alone', clipToWidth('C盘瘦身', 10, cap) === 'C盘瘦身', 'unchanged');
-  }
 
 // ── server responses ────────────────────────────────────────────────────────
 // Mirrors DEFAULT_SETTINGS: automatic digesting and live capture ship on, because
@@ -394,10 +187,26 @@ const FACTS = {
     sources: [DONE],
     strength: 0.81,
     updatedAt: '2026-10-20T00:00:00.000Z',
+  }, {
+    id: 'panel-lang',
+    label: '面板语言',
+    body: '# 面板语言 — 语言包不要跟着插件版本走，每次现读。',
+    factIds: ['f00003', 'f00004', 'f00005', 'f00006', 'f00007', 'f00008', 'f00009'],
+    kinds: ['fact'],
+    sources: [DONE],
+    strength: 0.63,
+    updatedAt: '2026-10-22T00:00:00.000Z',
   }],
   facts: [
-    { id: 'f00001', text: '日志是多帧，要按 magic 切帧', kind: 'fact', sources: [DONE], strength: 0.81, createdAt: '2026-10-20T00:00:00.000Z' },
-    { id: 'f00002', text: '面板语言要现读不能缓存', kind: 'decision', sources: [BIG], strength: 0.74, createdAt: '2026-10-21T00:00:00.000Z' },
+    { id: 'f00001', topic: 'zstd 多帧解码', text: '日志是多帧，要按 magic 切帧', kind: 'fact', sources: [DONE], strength: 0.81, createdAt: '2026-10-20T00:00:00.000Z' },
+    { id: 'f00002', topic: 'zstd 多帧解码', text: '面板语言要现读不能缓存', kind: 'decision', sources: [BIG], strength: 0.74, createdAt: '2026-10-21T00:00:00.000Z' },
+    { id: 'f00003', topic: '面板语言', text: '面板第 3 条经验：语言包不要跟着插件版本走，每次现读。', kind: 'fact', sources: [DONE], strength: 0.67, createdAt: '2026-10-217T00:00:00.000Z' },
+    { id: 'f00004', topic: '面板语言', text: '面板第 4 条经验：语言包不要跟着插件版本走，每次现读。', kind: 'fact', sources: [DONE], strength: 0.66, createdAt: '2026-10-207T00:00:00.000Z' },
+    { id: 'f00005', topic: '面板语言', text: '面板第 5 条经验：语言包不要跟着插件版本走，每次现读。', kind: 'fact', sources: [DONE], strength: 0.65, createdAt: '2026-10-217T00:00:00.000Z' },
+    { id: 'f00006', topic: '面板语言', text: '面板第 6 条经验：语言包不要跟着插件版本走，每次现读。', kind: 'fact', sources: [DONE], strength: 0.64, createdAt: '2026-10-207T00:00:00.000Z' },
+    { id: 'f00007', topic: '面板语言', text: '面板第 7 条经验：语言包不要跟着插件版本走，每次现读。', kind: 'fact', sources: [DONE], strength: 0.63, createdAt: '2026-10-217T00:00:00.000Z' },
+    { id: 'f00008', topic: '面板语言', text: '面板第 8 条经验：语言包不要跟着插件版本走，每次现读。', kind: 'fact', sources: [DONE], strength: 0.62, createdAt: '2026-10-207T00:00:00.000Z' },
+    { id: 'f00009', topic: '面板语言', text: '面板第 9 条经验：语言包不要跟着插件版本走，每次现读。', kind: 'fact', sources: [DONE], strength: 0.61, createdAt: '2026-10-217T00:00:00.000Z' },
   ],
   invalidated: [{ id: 'f00003', text: '旧结论：日志只有一帧', kind: 'fact', validUntil: '2026-10-22T00:00:00.000Z', supersededBy: 'f00001' }],
   stats: { total: 3, live: 2, invalidated: 1, byKind: { fact: 1, decision: 1 }, avgStrength: 0.775, topics: 1, updatedAt: '2026-10-22T00:00:00.000Z' },
@@ -426,13 +235,6 @@ setRoute('api/dsh-archived-digest/models', () => ({
   ],
   failures: [{ id: "amd", name: "AMD", message: "no models advertised" }],
 }));
-setRoute('api/dsh-archived-digest/autocommit', ({ body }) => (body === undefined
-  ? {
-    ok: true, enabled: false, dryRun: false, messageLlm: true, tickSeconds: 30,
-    projects: [{ name: 'First', repoRoot: 'E:\UnityHub\First', enabled: true, state: { lastReason: 'waiting', lastMessage: 'feat: 更新 Scripts（+7/−1）' } }],
-    history: [],
-  }
-  : { ok: true, applied: true, results: [{ project: 'First', action: 'commit', reason: 'due' }], projects: ['First'] }));
 setRoute('api/dsh-archived-digest/digest', ({ body }) => ({ ok: true, started: true, count: body.sessionIds.length, sessionIds: body.sessionIds }));
 setRoute('api/dsh-archived-digest/cleanup', () => ({ ok: true, cleaned: 1, freed: 721000 }));
 setRoute('api/dsh-archived-digest/memory', () => ({ ok: true, entry: MEMORIES.memories[0], text: '---\ntitle: Zstd frames\n---\nbody' }));
@@ -507,6 +309,26 @@ const loadedText = MiniReact.textOf(current.tree);
 check('the overview shows the archive inventory', loadedText.includes('77'), 'archived count');
 check('the overview shows the log footprint', /MB|GB/.test(loadedText), 'bytes formatted');
 check('the overview reports the auto switch as on', loadedText.includes('自动提炼已开启'), 'auto on badge');
+
+// The overview now opens on the wall, not on a 3D scene. Both halves of the fold
+// are checked here: an open card shows exactly `WALL_FACTS` facts and a button
+// naming the rest, and the button reveals them. A source-only assertion would
+// pass with the slice deleted from the JSX.
+check('the overview opens on the topic wall', loadedText.includes('主题卡片墙'), 'wall title');
+const wallHeads = MiniReact.findAll(current.tree, (node) => node.tag === 'button' && String(node.props.className ?? '').includes('ad-wall-head'));
+check('every topic is a card on the overview', wallHeads.length === 2, `${wallHeads.length} cards`);
+const fatCard = wallHeads.find((head) => MiniReact.textOf(head).includes('面板语言'));
+check('a topic with facts is reachable', fatCard !== undefined, 'card found');
+fatCard.props.onClick();
+await flush();
+const openFacts = () => MiniReact.findAll(current.tree, (node) => String(node.props.className ?? '') === 'ad-wall-fact');
+check('opening a card shows the cap, not the whole topic', openFacts().length === 5, `${openFacts().length} facts shown`);
+const moreButton = MiniReact.findAll(current.tree, (node) => node.tag === 'button' && String(node.props.className ?? '').includes('ad-wall-more'))[0];
+check('the folded ones are announced', moreButton !== undefined && MiniReact.textOf(moreButton).includes('2'), moreButton ? MiniReact.textOf(moreButton) : 'no button');
+moreButton.props.onClick();
+await flush();
+check('the fold button reveals the rest', openFacts().length === 7, `${openFacts().length} facts shown`);
+check('the fold button goes away once everything is shown', MiniReact.findAll(current.tree, (node) => node.tag === 'button' && String(node.props.className ?? '').includes('ad-wall-more')).length === 0, 'no button left');
 
 // ── tabs ────────────────────────────────────────────────────────────────────
 const tabButtons = MiniReact.findAll(current.tree, (node) => node.tag === 'button' && String(node.props.className ?? '').includes('ad-tab'));
@@ -761,26 +583,6 @@ await flush();
 const pickCall = calls.filter((call) => call.method === 'POST' && call.path === 'api/dsh-archived-digest/settings').pop();
 const pickBody = pickCall === undefined ? {} : JSON.parse(pickCall.body);
 
-// ── autocommit panel ────────────────────────────────────────────────────────
-// The panel reads the scheduler's own record: a manual check and the timer
-// must not be able to tell two different stories about the same repository.
-check('the autocommit fold exists', MiniReact.textOf(current.tree).includes('自动提交'), 'present');
-check('a registered repository is listed', MiniReact.textOf(current.tree).includes('E:\UnityHub\First'), 'listed');
-check('the last decision is shown', MiniReact.textOf(current.tree).includes('上次判定: waiting'), 'shown');
-const checkNow = MiniReact.findAll(current.tree, (node) => node.tag === 'button' && MiniReact.textOf(node).includes('立即检查'))[0];
-checkNow?.props.onClick();
-await flush();
-const tickCall = calls.filter((call) => call.method === 'POST' && call.path === 'api/dsh-archived-digest/autocommit').pop();
-check('checking now asks the server for a tick',
-  tickCall !== undefined && JSON.parse(tickCall.body).action === 'tick',
-  tickCall?.body);
-const commitNow = MiniReact.findAll(current.tree, (node) => node.tag === 'button' && MiniReact.textOf(node).includes('立即提交'))[0];
-commitNow?.props.onClick();
-await flush();
-const commitCall = calls.filter((call) => call.method === 'POST' && call.path === 'api/dsh-archived-digest/autocommit').pop();
-check('committing now asks the server to commit',
-  commitCall !== undefined && JSON.parse(commitCall.body).action === 'commit',
-  commitCall?.body);
 check('picking a model writes provider and model together', pickBody.provider === 'opencode-go' && pickBody.model === 'deepseek-v4.1-flash', pickCall?.body);
 
 // ── cleanup guardrails ──────────────────────────────────────────────────────
@@ -836,10 +638,9 @@ if (liveOne.length > 0) {
 clickTab('设置');
 await flush();
 const folds = MiniReact.findAll(current.tree, (node) => node.tag === 'details');
-check('the settings page folds maintenance, rules and autocommit',
-  folds.length === 3
-    && MiniReact.textOf(current.tree).includes('整理')
-    && MiniReact.textOf(current.tree).includes('自动提交'),
+check('the settings page folds maintenance and rules',
+  folds.length === 2
+    && MiniReact.textOf(current.tree).includes('整理'),
   `${folds.length} folds`);
 const foldText = MiniReact.textOf(current.tree);
 check('the maintenance fold reports what a tidy changed', /→/.test(foldText) || foldText.includes('整理完成'), 'report or title');

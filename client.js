@@ -38,7 +38,6 @@ window.__ModuleLoader__.load({
       run: 'api/dsh-archived-digest/run',
       settings: 'api/dsh-archived-digest/settings',
       models: 'api/dsh-archived-digest/models',
-      autocommit: 'api/dsh-archived-digest/autocommit',
       digest: 'api/dsh-archived-digest/digest',
       cleanup: 'api/dsh-archived-digest/cleanup',
       forget: 'api/dsh-archived-digest/forget',
@@ -50,7 +49,6 @@ window.__ModuleLoader__.load({
       live: 'api/dsh-archived-digest/live',
       liveDigest: 'api/dsh-archived-digest/live/digest',
       rules: 'api/dsh-archived-digest/rules',
-      space: 'api/dsh-archived-digest/space',
       organize: 'api/dsh-archived-digest/organize',
       archiveIdle: 'api/dsh-archived-digest/archive/idle',
       archive: 'api/dsh-archived-digest/archive',
@@ -205,21 +203,6 @@ window.__ModuleLoader__.load({
         modelAuto: '自动（目录里全部依次尝试）',
         modelUnavailable: '读不到模型目录，暂时只能自动挑选。',
         modelFailed: '这些 provider 没读出来：',
-        acTitle: '自动提交',
-        acEnable: '自动提交到这些仓库',
-        acEnableHint: '默认关闭。开启后按每个仓库自己的节奏写提交；已经暂存的文件一律让位给你。',
-        acDryRun: '只演示，不提交',
-        acDryRunHint: '走完全部判定并给出消息与记录，但不在仓库里留下提交。',
-        acLlm: '让模型润色提交信息',
-        acLlmHint: '先用改动路径生成一条确定性的信息；模型可用时只改写标题，失败就保留原样。',
-        acTick: '检查间隔（秒）',
-        acCheck: '立即检查',
-        acCommit: '立即提交',
-        acWorking: '处理中…',
-        acEmpty: '还没有登记仓库。',
-        acReason: '上次判定',
-        acLast: '上次提交',
-        acChecked: '检查完成：',
         setMaxChars: '送入模型的字符上限',
         setMaxTokens: '单次输出 token 上限',
         saved: '已保存',
@@ -246,33 +229,14 @@ window.__ModuleLoader__.load({
         stop: '停止',
         empty: '—',
         confirmCleanup: '确定清理这些已提炼会话的日志？删除后无法从本地恢复。',
-        // overview 3D space + one-click tidy / archive
-        spaceTitle: '记忆空间视图',
-        spaceHint: '以三维空间聚类展示主题、类、提炼内容与原始文档；拖动旋转、滚轮缩放。',
-        spaceTip: '拖动旋转视角，滚轮缩放，点击节点查看详情。',
-        spaceFiltered: '已按图例过滤部分分组；再次点击图例可恢复。',
-        spaceSpinOn: '自转中',
-        spaceSpinOff: '已暂停',
-        spaceReset: '复位视角',
-        spaceDensity: '词条数',
-        spaceWords: '条',
-        spaceClear: '清晰',
-        spaceFaded: '淡化',
-        spaceDetail: '节点详情',
-        spaceFactsLayer: '事实层',
-        viewMap: '三维地图',
-        viewTimeline: '时间轴',
-        viewWall: '主题卡片',
-        timelineTitle: '事实时间轴',
-        timelineDays: '天',
-        timelineHours: '小时',
-        timelineFacts: '条事实',
-        timelineAll: '全部',
-        timelineTip: '点击任一根柱子查看该时段的事实。',
+        // overview topic wall + one-click tidy / archive
         timelineJump: '在记忆中心查看',
         wallTitle: '主题卡片墙',
         wallTopics: '个主题',
         wallEmpty: '还没有主题；先提炼几个会话。',
+        timelineFacts: '条事实',
+        wallHint: '点击卡片展开这个主题下的事实；每个主题默认显示 5 条，其余折叠。',
+        wallMore: '还有',
         organize: '一键整理',
         organizing: '整理中…',
         organizeDone: '整理完成，退休',
@@ -332,33 +296,14 @@ window.__ModuleLoader__.load({
         ruleResolveBoth: 'Keep both',
         ruleResolveNone: 'Disable both',
         tabSettings: 'Settings',
-        // overview 3D space + one-click tidy / archive
-        spaceTitle: 'Memory space',
-        spaceHint: 'A 3D cluster view of topics, categories, refined content and original documents. Drag to rotate, wheel to zoom.',
-        spaceTip: 'Drag to rotate, wheel to zoom, click a node for details.',
-        spaceFiltered: 'Some groups are hidden — click the legend again to restore.',
-        spaceSpinOn: 'Spinning',
-        spaceSpinOff: 'Paused',
-        spaceReset: 'Reset view',
-        spaceDensity: 'Words',
-        spaceWords: 'shown',
-        spaceClear: 'clear',
-        spaceFaded: 'faded',
-        spaceDetail: 'Node detail',
-        spaceFactsLayer: 'Facts',
-        viewMap: '3D map',
-        viewTimeline: 'Timeline',
-        viewWall: 'Topics',
-        timelineTitle: 'Facts over time',
-        timelineDays: 'day(s)',
-        timelineHours: 'hour(s)',
-        timelineFacts: 'facts',
-        timelineAll: 'All',
-        timelineTip: 'Click a bar to see the facts in that bucket.',
+        // overview topic wall + one-click tidy / archive
         timelineJump: 'Open in memory centre',
         wallTitle: 'Topic wall',
         wallTopics: 'topics',
         wallEmpty: 'No topics yet — digest a few sessions first.',
+        timelineFacts: 'facts',
+        wallHint: 'Click a card to see its facts; five are shown and the rest fold away.',
+        wallMore: 'more',
         organize: 'Tidy up',
         organizing: 'Tidying…',
         organizeDone: 'Tidied, retired',
@@ -459,21 +404,6 @@ window.__ModuleLoader__.load({
         modelAuto: 'Auto (try the whole catalogue in order)',
         modelUnavailable: 'Model catalogue unreadable; only automatic picking is available.',
         modelFailed: 'These providers could not be read:',
-        acTitle: 'Auto-commit',
-        acEnable: 'Commit to these repositories on a timer',
-        acEnableHint: 'Off by default. When on, each repository gets commits on its own cadence; anything you have staged is left alone.',
-        acDryRun: 'Rehearse, do not commit',
-        acDryRunHint: 'Runs every gate and shows the message and the record, but leaves no commit behind.',
-        acLlm: 'Let a model polish the message',
-        acLlmHint: 'A deterministic message comes first; a model may only rewrite the subject, and a failure keeps the original.',
-        acTick: 'Check every (seconds)',
-        acCheck: 'Check now',
-        acCommit: 'Commit now',
-        acWorking: 'Working…',
-        acEmpty: 'No repository registered yet.',
-        acReason: 'Last decision',
-        acLast: 'Last commit',
-        acChecked: 'Check finished:',
         setMaxChars: 'Transcript chars to model',
         setMaxTokens: 'Output token ceiling',
         saved: 'Saved',
@@ -547,8 +477,20 @@ window.__ModuleLoader__.load({
     });
 
     // ── styles ─────────────────────────────────────────────────────────────
-    const viewCssConst = "\n    .ad-views { display: flex; flex-direction: column; gap: 10px; }\n    .ad-timeline { display: flex; flex-direction: column; gap: 10px; }\n    .ad-timeline-plot { display: flex; align-items: flex-end; gap: 3px; height: 190px; padding: 8px 4px 0; overflow-x: auto; }\n    .ad-timeline-bar { flex: 1 1 0; min-width: 16px; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 3px; border: none; background: transparent; cursor: pointer; padding: 0; }\n    .ad-timeline-fill { width: 100%; min-height: 2px; display: flex; flex-direction: column; justify-content: flex-end; border-radius: 3px 3px 0 0; overflow: hidden; opacity: 0.85; }\n    .ad-timeline-bar:hover .ad-timeline-fill { opacity: 1; }\n    .ad-timeline-bar-on .ad-timeline-fill { opacity: 1; outline: 1px solid rgba(255,255,255,0.55); }\n    .ad-timeline-seg { width: 100%; display: block; }\n    .ad-timeline-tick { font-size: 10px; color: #6f7a90; white-space: nowrap; }\n    .ad-timeline-n { font-size: 10px; color: #8b93a7; }\n    .ad-timeline-bar-on .ad-timeline-n { color: #dfe6ff; }\n    .ad-timeline-legend { display: flex; flex-wrap: wrap; gap: 10px; }\n    .ad-timeline-detail { border: 1px solid #232c3e; border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; max-height: 320px; overflow: auto; }\n    .ad-wall { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }\n    .ad-wall-card { border: 1px solid #232c3e; border-radius: 10px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; background: rgba(16,21,34,0.6); }\n    .ad-wall-card-on { border-color: #3f4b66; background: rgba(22,29,46,0.95); grid-column: 1 / -1; }\n    .ad-wall-head { display: flex; align-items: flex-start; gap: 8px; border: none; background: transparent; cursor: pointer; text-align: left; padding: 0; }\n    .ad-wall-n { flex: 0 0 auto; font-size: 12px; font-weight: 700; color: #7fd1b9; min-width: 22px; }\n    .ad-wall-title { flex: 1 1 auto; font-size: 12.5px; color: #dfe6ff; line-height: 1.4; }\n    .ad-wall-bar { display: flex; height: 4px; border-radius: 2px; overflow: hidden; opacity: 0.8; }\n    .ad-wall-seg { display: block; }\n    .ad-wall-facts { display: flex; flex-direction: column; gap: 5px; margin-top: 4px; max-height: 300px; overflow: auto; }\n    .ad-wall-fact { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-size: 12px; color: #b9c2d4; }\n    .ad-wall-fact-text { flex: 1 1 260px; }";
-    const spaceCssConst = "\n    .ad-space { display: flex; flex-direction: column; gap: 8px; position: relative; }\n    .ad-space-canvas {\n      width: 100%; max-width: 620px; aspect-ratio: 1 / 1; margin: 0 auto; display: block; border-radius: 10px;\n      background: #0e1320; cursor: grab; touch-action: none;\n    }\n    .ad-space-canvas:active { cursor: grabbing; }\n    .ad-space-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }\n    .ad-space-tool {\n      font-size: 12px; padding: 3px 10px; border-radius: 999px; cursor: pointer;\n      border: 1px solid #2b3448; background: transparent; color: #8b93a7;\n    }\n    .ad-space-tool:hover { border-color: #3f4b66; color: #c8d2e6; }\n    .ad-space-tool-on { border-color: #4f7d6d; color: #7fd1b9; }\n    .ad-space-range { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #8b93a7; }\n    .ad-space-range input { width: 96px; accent-color: #7fd1b9; }\n    .ad-space-count { font-size: 11px; color: #6f7a90; min-width: 34px; }\n    .ad-space-legend { display: flex; flex-wrap: wrap; gap: 8px; }\n    .ad-space-legend-item {\n      display: inline-flex; align-items: center; gap: 6px; font-size: 12px;\n      color: #8b93a7; padding: 2px 8px; border-radius: 999px;\n      border: 1px solid transparent; background: transparent; cursor: pointer;\n    }\n    .ad-space-legend-item:hover { border-color: #2b3448; color: #c8d2e6; }\n    .ad-space-legend-off { opacity: 0.38; text-decoration: line-through; }\n    .ad-space-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: 0 0 auto; }\n    .ad-space-detail {\n      border: 1px solid #232c3e; border-radius: 10px; padding: 10px 12px;\n      background: rgba(16,21,34,0.9); display: flex; flex-direction: column; gap: 6px;\n    }\n    .ad-space-detail-head { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #dfe6ff; }\n    .ad-space-detail-head strong { flex: 1 1 auto; font-weight: 600; }\n    .ad-space-detail-x {\n      border: none; background: transparent; color: #7c869a;\n      font-size: 16px; line-height: 1; cursor: pointer; padding: 0 2px;\n    }\n    .ad-space-detail-x:hover { color: #dfe6ff; }\n    .ad-space-detail-body { font-size: 12px; color: #9aa4ba; line-height: 1.55; }\n";
+    const viewCssConst = `
+    .ad-wall { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }
+    .ad-wall-card { border: 1px solid #232c3e; border-radius: 10px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; background: rgba(16,21,34,0.6); }
+    .ad-wall-card-on { border-color: #3f4b66; background: rgba(22,29,46,0.95); grid-column: 1 / -1; }
+    .ad-wall-head { display: flex; align-items: flex-start; gap: 8px; border: none; background: transparent; cursor: pointer; text-align: left; padding: 0; }
+    .ad-wall-n { flex: 0 0 auto; font-size: 12px; font-weight: 700; color: #7fd1b9; min-width: 22px; }
+    .ad-wall-title { flex: 1 1 auto; font-size: 12.5px; color: #dfe6ff; line-height: 1.4; }
+    .ad-wall-bar { display: flex; height: 4px; border-radius: 2px; overflow: hidden; opacity: 0.8; }
+    .ad-wall-seg { display: block; }
+    .ad-wall-facts { display: flex; flex-direction: column; gap: 5px; margin-top: 4px; max-height: 300px; overflow: auto; }
+    .ad-wall-fact { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-size: 12px; color: #b9c2d4; }
+    .ad-wall-fact-text { flex: 1 1 260px; }
+    .ad-wall-more { align-self: flex-start; font-size: 11.5px; }
+`;
 
     const foldCssConst = `
 .ad-seg { display: flex; gap: 6px; margin: 4px 0 10px; }
@@ -855,193 +797,9 @@ window.__ModuleLoader__.load({
      *
      * Pure and exported so the test exercises this arithmetic rather than a copy.
      */
-    function fitZoomFor(nodes, width, height) {
-      if (!Array.isArray(nodes) || nodes.length === 0 || !(width > 0) || !(height > 0)) return 1;
-      let boxW = 1;
-      let boxH = 1;
-      for (let step = 0; step < 12; step += 1) {
-        const yaw = (step * Math.PI) / 6;
-        const cosY = Math.cos(yaw);
-        const sinY = Math.sin(yaw);
-        for (let pitch = -1.2; pitch <= 1.21; pitch += 0.3) {
-          const cosP = Math.cos(pitch);
-          const sinP = Math.sin(pitch);
-          let x0 = Infinity; let x1 = -Infinity; let y0 = Infinity; let y1 = -Infinity;
-          for (const node of nodes) {
-            const X = (node.x ?? 0) * cosY - (node.z ?? 0) * sinY;
-            const Z = (node.x ?? 0) * sinY + (node.z ?? 0) * cosY;
-            const Y = (node.y ?? 0) * cosP - Z * sinP;
-            const Z2 = (node.y ?? 0) * sinP + Z * cosP;
-            const persp = SPACE_CAMERA / Math.max(60, SPACE_CAMERA + Z2);
-            const px = X * persp;
-            const py = Y * persp;
-            if (px < x0) x0 = px;
-            if (px > x1) x1 = px;
-            if (py < y0) y0 = py;
-            if (py > y1) y1 = py;
-          }
-          boxW = Math.max(boxW, x1 - x0);
-          boxH = Math.max(boxH, y1 - y0);
-        }
-      }
-      // 86% of the canvas leaves room for the label around its point.
-      const fit = Math.min((width * 0.86) / boxW, (height * 0.86) / boxH);
-      return Math.max(0.2, Math.min(6, fit));
-    }
-    /**
-     * Most labels the ghost layer will paint at once.
-     *
-     * On the live store 224 of 253 labels lose the overlap contest. Drawing all
-     * of them at any alpha covers 127% of the canvas — a fog that is worse than
-     * the disappearances it replaced. Measured ink by ghost count: 10 -> 9%,
-     * 20 -> 17%, 40 -> 29%, 60 -> 40%, 100 -> 61%. 40 reads as depth rather than
-     * noise, and the counter reports the rest so nothing is silently lost.
-     */
-    const GHOST_MAX = 40;
+    /** How many facts a topic card shows before folding the rest. */
+    const WALL_FACTS = 5;
 
-    const SPACE_CAMERA = 420;
-
-    /**
-     * Widest a label may be in the 3D map, in px.
-     *
-     * The map is a cluster overview, not a transcript. Suppression already
-     * guarantees no two labels overlap, so a cap does not fix overlap — it buys
-     * *more labels*: a wider box evicts more neighbours. Measured on the live
-     * store (250 structure nodes, fitted zoom 1.63 and again at 1.55 after more
-     * facts landed), the visible topics go 13 (no cap) -> 16 (160px) ->
-     * 18 (125px) -> 19 (120px) -> 21 (90px), while the median *visible* topic
-     * label drops from 8 to 7 to 6 to 5 characters. 120px is where the count
-     * still climbs without the text collapsing: 140px shows the same 7
-     * characters but two fewer topics, and by 70px the median label is 4
-     * characters, i.e. mostly ellipsis. The full name stays one click away in
-     * the detail card, and the topic wall lists every one in full.
-     */
-    const MAP_LABEL_MAX = 120;
-    /** Where a scene point lands on screen, for one camera pose. */
-    function projectPoint(point, cam) {
-      const cosY = Math.cos(cam.yaw);
-      const sinY = Math.sin(cam.yaw);
-      const cosP = Math.cos(cam.pitch);
-      const sinP = Math.sin(cam.pitch);
-      const X = point.x * cosY - point.z * sinY;
-      const Z = point.x * sinY + point.z * cosY;
-      const Y = point.y * cosP - Z * sinP;
-      const Z2 = point.y * sinP + Z * cosP;
-      // Never let a point cross the camera plane and flip sign.
-      const depth = Math.max(60, cam.distance + Z2);
-      const scale = (cam.distance / depth) * cam.zoom;
-      return {
-        x: cam.width / 2 + (X - (cam.centerX ?? 0)) * scale,
-        y: cam.height / 2 - (Y - (cam.centerY ?? 0)) * scale,
-        depth,
-        scale,
-      };
-    }
-
-    /**
-     * Split the boxes into the ones that stay readable and the ones behind them.
-     *
-     * A 3D scene projected to 620px puts labels on top of each other — measured
-     * on the live store, topics land a median 19px apart while their labels
-     * average 187px wide, so overlap is guaranteed and no camera angle avoids
-     * it. The winners keep full type. The losers are **not thrown away**: they
-     * come back as `faded` so the caller can paint them as a ghost layer.
-     * Dropping them outright made labels pop in and out as the camera turned,
-     * because a small rotation is enough to swap which one wins; fading keeps
-     * both on screen and lets opacity carry the depth instead.
-     */
-    function suppressOverlaps(boxes, options = {}) {
-      const cell = Math.max(6, options.cell ?? 24);
-      const width = options.width ?? 620;
-      const height = options.height ?? 620;
-      const list = Array.isArray(boxes) ? boxes.filter((b) => b && Number.isFinite(b.x) && Number.isFinite(b.y)) : [];
-      if (list.length === 0) return { kept: [], faded: [], total: 0 };
-
-      const ordered = list
-        .slice()
-        .sort((a, b) => (b.weight ?? 0) - (a.weight ?? 0) || (a.depth ?? 0) - (b.depth ?? 0));
-      const grid = new Map();
-      const kept = [];
-      const faded = [];
-      const cellsOf = (x0, y0, x1, y1) => {
-        const keys = [];
-        for (let c = Math.floor(x0 / cell); c <= Math.floor(x1 / cell); c += 1) {
-          for (let r = Math.floor(y0 / cell); r <= Math.floor(y1 / cell); r += 1) keys.push(`${c},${r}`);
-        }
-        return keys;
-      };
-
-      for (const box of ordered) {
-        const halfW = (Number(box.width) || 0) / 2;
-        const halfH = (Number(box.height) || 0) / 2;
-        const x0 = box.x - halfW;
-        const x1 = box.x + halfW;
-        const y0 = box.y - halfH;
-        const y1 = box.y + halfH;
-        // Genuinely off-canvas words are not painted at all: they are outside
-        // the viewport, which is not the same thing as being behind something.
-        if (x1 < 0 || y1 < 0 || x0 > width || y0 > height) continue;
-        let hit = false;
-        for (const key of cellsOf(x0, y0, x1, y1)) {
-          const bucket = grid.get(key);
-          if (!bucket) continue;
-          for (const at of bucket) {
-            const other = kept[at];
-            if (x0 < other.x1 && x1 > other.x0 && y0 < other.y1 && y1 > other.y0) { hit = true; break; }
-          }
-          if (hit) break;
-        }
-        if (hit) {
-          faded.push({ ...box, x0, y0, x1, y1 });
-          continue;
-        }
-        kept.push({ ...box, x0, y0, x1, y1 });
-        const at = kept.length - 1;
-        for (const key of cellsOf(x0, y0, x1, y1)) {
-          const bucket = grid.get(key);
-          if (bucket) bucket.push(at);
-          else grid.set(key, [at]);
-        }
-      }
-      return { kept, faded, total: list.length };
-    }
-
-    /** Bucket size that makes a fact range readable: hours when it is one day. */
-    function timelineGranularity(facts) {
-      const stamps = (Array.isArray(facts) ? facts : [])
-        .map((fact) => Date.parse(fact?.createdAt ?? ''))
-        .filter(Number.isFinite);
-      if (stamps.length === 0) return 'day';
-      const span = Math.max(...stamps) - Math.min(...stamps);
-      // One day or less: day columns would be a single bar, so use hours.
-      return span <= 24 * 3600 * 1000 ? 'hour' : 'day';
-    }
-
-    /** Group facts into time buckets, counting each kind. Oldest bucket first. */
-    function bucketFacts(facts, granularity = 'day') {
-      const size = granularity === 'hour' ? 13 : 10; // 'YYYY-MM-DDTHH' vs 'YYYY-MM-DD'
-      const buckets = new Map();
-      for (const fact of Array.isArray(facts) ? facts : []) {
-        const stamp = Date.parse(fact?.createdAt ?? '');
-        if (!Number.isFinite(stamp)) continue;
-        const key = new Date(stamp).toISOString().slice(0, size);
-        const bucket = buckets.get(key) ?? { key, total: 0, kinds: {} };
-        bucket.total += 1;
-        const kind = fact.kind ?? 'fact';
-        bucket.kinds[kind] = (bucket.kinds[kind] ?? 0) + 1;
-        buckets.set(key, bucket);
-      }
-      return [...buckets.values()].sort((a, b) => a.key.localeCompare(b.key));
-    }
-
-    /**
-     * Topics as wall cards, biggest first.
-     *
-     * The card carries its own kind split so the wall answers "what is this
-     * about, and how much of it is decided vs still open" without a second
-     * click. Facts per topic come from the fact list rather than the topic body,
-     * because the body is a rendered markdown blob.
-     */
     function groupTopics(topics, facts) {
       const byTopic = new Map();
       for (const fact of Array.isArray(facts) ? facts : []) {
@@ -1068,12 +826,6 @@ window.__ModuleLoader__.load({
         .sort((a, b) => b.count - a.count || String(a.label).localeCompare(String(b.label)));
     }
 
-    const VIEW_COLOR = {
-      category: '#f2a65b',
-      topic: '#7fd1b9',
-      refined: '#8fb0ff',
-      doc: '#e08fb0',
-    };
     const KIND_COLOR = {
       decision: '#7fb2d1',
       fact: '#7fd1b9',
@@ -1084,594 +836,16 @@ window.__ModuleLoader__.load({
     };
 
     /**
-     * Interactive 3D map of the memory store.
+     * The topic wall: one card per topic cluster, heaviest first.
      *
-     * The scene comes from `buildSpaceGraph` and the camera is the only thing
-     * that moves: each frame projects the points, keeps the heaviest of whatever
-     * does not overlap, and paints. Nothing is re-laid-out while orbiting, which
-     * is what makes dragging and zooming cost 0.6ms instead of 400ms.
-     */
-    function MemoryMapView({ graph, loading, onSelect }) {
-      const canvasRef = React.useRef(null);
-      const stateRef = React.useRef({
-        yaw: 0.6, pitch: -0.35, zoom: 1,
-        tYaw: 0.6, tPitch: -0.35, tZoom: 1,
-        w: 0, h: 0, dragging: false, lastX: 0, lastY: 0, moved: false,
-        spin: false, t: 0, last: 0, fitZoom: 1, showFacts: false,
-      });
-      const mouseRef = React.useRef({ x: -1, y: -1, hover: null });
-      const sceneRef = React.useRef([]);
-      const keptRef = React.useRef({ kept: [], total: 0 });
-      const measureRef = React.useRef(new Map());
-      const rafRef = React.useRef(0);
-      const loopRef = React.useRef(0);
-      const [hidden, setHidden] = React.useState({});
-      const [spin, setSpin] = React.useState(false);
-      const [showFacts, setShowFacts] = React.useState(false);
-      const [selected, setSelected] = React.useState(null);
-      const hiddenRef = React.useRef({});
-      const seedRef = React.useRef(null);
-      const [shown, setShown] = React.useState({ kept: 0, faded: 0, total: 0 });
-
-      hiddenRef.current = hidden;
-      stateRef.current.spin = spin;
-      stateRef.current.showFacts = showFacts;
-
-      /** Measure a label once per (text, size) pair, not once per frame. */
-      const widthOf = (ctx, text, size) => {
-        const key = `${text}|${size.toFixed(1)}`;
-        const cache = measureRef.current;
-        const hit = cache.get(key);
-        if (hit !== undefined) return hit;
-        ctx.font = `600 ${size.toFixed(1)}px system-ui, sans-serif`;
-        // The cache is keyed by exact size, so it cannot grow past one entry per
-        // (label, size) the layout actually uses.
-        const width = ctx.measureText(text).width;
-        cache.set(key, width);
-        return width;
-      };
-
-      /** Shorten a label to `maxWidth`, keeping the longest prefix that fits. */
-      const clipToWidth = (ctx, text, size, maxWidth) => {
-        if (widthOf(ctx, text, size) <= maxWidth) return text;
-        let cut = text.length;
-        while (cut > 2 && widthOf(ctx, `${text.slice(0, cut)}…`, size) > maxWidth) cut -= 1;
-        return `${text.slice(0, cut)}…`;
-      };
-      const draw = () => {
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        const st = stateRef.current;
-        st.w = canvas.width;
-        st.h = canvas.height;
-
-        const bg = ctx.createLinearGradient(0, 0, 0, canvas.height);
-        bg.addColorStop(0, '#0f1524');
-        bg.addColorStop(0.55, '#0d1220');
-        bg.addColorStop(1, '#080b14');
-        ctx.fillStyle = bg;
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-        let scene = sceneRef.current;
-        if (!st.showFacts) scene = scene.filter((item) => item.node.kind !== 'refined');
-        if (hiddenRef.current && Object.keys(hiddenRef.current).some((k) => hiddenRef.current[k])) {
-          scene = scene.filter((item) => !hiddenRef.current[item.node.kind]);
-        }
-        if (scene.length === 0) {
-          ctx.fillStyle = '#7c869a';
-          ctx.font = '13px system-ui, sans-serif';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(loading ? '…' : '还没有记忆', canvas.width / 2, canvas.height / 2);
-          return;
-        }
-
-        const cam = {
-          yaw: st.yaw,
-          pitch: st.pitch,
-          zoom: st.zoom * st.fitZoom,
-          distance: SPACE_CAMERA,
-          width: canvas.width,
-          height: canvas.height,
-        };
-        const boxes = [];
-        for (const item of scene) {
-          const p = projectPoint(item.node, cam);
-          // `cam.zoom` already carries `fitZoom`, and `projectPoint` folds it
-          // into `scale`. Multiplying by it again squared it: measured on the
-          // live store that showed 20/249 labels with 12 topics instead of
-          // 27/249 with 18, because bigger type loses the suppression grid.
-          const size = item.size * p.scale;
-          if (size < 6) continue;
-          // Cap before measuring: the cap is what decides how many topics fit.
-          const label = item.text.length > 4 && widthOf(ctx, item.text, size) > MAP_LABEL_MAX
-            ? clipToWidth(ctx, item.text, size, MAP_LABEL_MAX)
-            : item.text;
-          const width = widthOf(ctx, label, size);
-          boxes.push({
-            ref: item,
-            text: label,
-            x: p.x,
-            y: p.y,
-            depth: p.depth,
-            width: width + 3,
-            height: size * 1.18 + 2,
-            weight: item.weight,
-            size,
-          });
-        }
-        const result = suppressOverlaps(boxes, { width: canvas.width, height: canvas.height });
-        keptRef.current = result;
-        if (shown.kept !== result.kept.length || shown.faded !== result.faded.length) {
-          setShown({ kept: result.kept.length, faded: result.faded.length, total: result.total });
-        }
-
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        const selId = selected;
-        const hoverId = mouseRef.current.hover;
-        let nearest = Infinity;
-        let farthest = -Infinity;
-        for (const box of result.kept) {
-          if (box.depth < nearest) nearest = box.depth;
-          if (box.depth > farthest) farthest = box.depth;
-        }
-        // The faded layer spans both groups, so its depth ramp uses both too.
-        for (const box of result.faded) {
-          if (box.depth < nearest) nearest = box.depth;
-          if (box.depth > farthest) farthest = box.depth;
-        }
-        const span = Math.max(1, farthest - nearest);
-        const nearOf = (box) => 1 - Math.min(1, Math.max(0, (box.depth - nearest) / span));
-
-        // Ghost layer first, so every readable word paints on top of it. These
-        // are the labels that lost the overlap contest — they used to vanish, and
-        // because a small rotation is enough to swap the winner, labels blinked
-        // in and out while the camera turned. Keeping them at low opacity makes
-        // the swap a fade instead of a flicker, and the viewer can still see that
-        // something is back there.
-        //
-        // But they have to be capped. On the live store 224 of 253 labels lose the
-        // contest, and drawing all of them at any alpha covers 127% of the canvas
-        // — a fog bank that is *worse* than the disappearances. 40 ghosts is 29%
-        // ink, which reads as depth rather than noise; the rest is reported by the
-        // counter, so nothing is silently lost.
-        const ghost = result.faded
-          .slice()
-          .sort((a, b) => a.depth - b.depth)
-          .slice(0, GHOST_MAX);
-        const ghostOrder = ghost.slice().sort((a, b) => b.depth - a.depth);
-        for (const box of ghostOrder) {
-          const item = box.ref;
-          if (hoverId === item.node.id || selId === item.node.id) continue;
-          ctx.font = `600 ${box.size.toFixed(1)}px system-ui, sans-serif`;
-          ctx.globalAlpha = 0.08 + 0.14 * nearOf(box);
-          ctx.fillStyle = item.color;
-          ctx.fillText(box.text, box.x, box.y);
-        }
-        ctx.globalAlpha = 1;
-
-        // Far first, so a near word paints over a distant one.
-        const order = result.kept.slice().sort((a, b) => b.depth - a.depth);
-        for (const box of order) {
-          const item = box.ref;
-          const isHover = hoverId === item.node.id;
-          const isSel = selId === item.node.id;
-          const near = nearOf(box);
-          const alpha = isHover || isSel ? 1 : 0.3 + 0.7 * near * near;
-          if (isHover || isSel) {
-            ctx.save();
-            ctx.globalAlpha = 0.2;
-            ctx.fillStyle = item.color;
-            ctx.font = `700 ${(box.size * 1.08).toFixed(1)}px system-ui, sans-serif`;
-            ctx.fillText(box.text, box.x, box.y);
-            ctx.restore();
-          }
-          ctx.font = `${isHover || isSel ? '700' : '600'} ${box.size.toFixed(1)}px system-ui, sans-serif`;
-          ctx.globalAlpha = alpha;
-          ctx.fillStyle = item.color;
-          ctx.fillText(box.text, box.x, box.y);
-          ctx.globalAlpha = 1;
-          if (isSel) {
-            ctx.lineWidth = 1.4;
-            ctx.strokeStyle = 'rgba(255,255,255,0.9)';
-            ctx.strokeText(box.text, box.x, box.y);
-          }
-        }
-
-        // A hovered or selected word that lives in the ghost layer gets promoted
-        // to full opacity. Without this, pointing at a dimmed label would do
-        // nothing visible, and selecting one would hide it — the ghost loop skips
-        // both ids so they cannot be drawn twice at low alpha.
-        for (const id of [hoverId, selId]) {
-          if (!id) continue;
-          const ghosted = result.faded.find((box) => box.ref.node.id === id);
-          if (!ghosted) continue;
-          ctx.font = `${id === selId ? '700' : '600'} ${ghosted.size.toFixed(1)}px system-ui, sans-serif`;
-          ctx.globalAlpha = 1;
-          ctx.fillStyle = ghosted.ref.color;
-          ctx.fillText(ghosted.text, ghosted.x, ghosted.y);
-          if (id === selId) {
-            ctx.lineWidth = 1.4;
-            ctx.strokeStyle = 'rgba(255,255,255,0.9)';
-            ctx.strokeText(ghosted.text, ghosted.x, ghosted.y);
-          }
-        }
-        ctx.globalAlpha = 1;
-
-        if (result.faded.length > 0) {
-          ctx.font = '11px system-ui, sans-serif';
-          ctx.fillStyle = 'rgba(160,172,196,0.75)';
-          ctx.textAlign = 'left';
-          ctx.textBaseline = 'alphabetic';
-          const ghostShown = Math.min(result.faded.length, GHOST_MAX);
-          ctx.fillText(
-            `${result.kept.length} ${t.spaceClear} · ${ghostShown} ${t.spaceFaded}`,
-            10,
-            canvas.height - 9,
-          );
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-        }
-      };
-
-      /** Rebuild the drawable scene. Runs on data or canvas size change only. */
-      const buildScene = React.useCallback(() => {
-        const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
-        sceneRef.current = nodes
-          .filter((node) => String(node.label ?? '') !== '')
-          .map((node) => ({
-            node,
-            text: String(node.label ?? node.id),
-            // Topics and categories carry the structure, so they win the
-            // suppression contest against the facts packed around them.
-            size: node.kind === 'category' ? 15
-              : node.kind === 'topic' ? 10 + Math.min(4, (node.factCount ?? 0) * 0.12)
-                : node.kind === 'doc' ? 8
-                  : 7,
-            weight: node.kind === 'category' ? 1e6
-              : node.kind === 'topic' ? 1e5 + (node.factCount ?? 0)
-                : node.kind === 'doc' ? 1e3 : (node.size ?? 4),
-            color: VIEW_COLOR[node.kind] ?? '#9fb4ff',
-          }));
-        measureRef.current = new Map();
-      }, [graph]);
-
-      /** Fit once per scene/size change so the cloud does not jump while orbiting. */
-      const fitView = React.useCallback(() => {
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-        const nodes = sceneRef.current.map((item) => item.node);
-        stateRef.current.fitZoom = fitZoomFor(nodes, canvas.width, canvas.height);
-      }, []);
-
-      const requestDraw = React.useCallback(() => {
-        cancelAnimationFrame(rafRef.current);
-        rafRef.current = requestAnimationFrame(draw);
-      }, []);
-
-      const tick = React.useCallback((timestamp) => {
-        const st = stateRef.current;
-        const dt = st.last ? Math.min(80, timestamp - st.last) : 16;
-        st.last = timestamp;
-        st.t += dt;
-        if (st.spin && !st.dragging && mouseRef.current.hover === null) {
-          st.tYaw += dt * 0.00015;
-        }
-        const ease = Math.min(1, dt / 90);
-        st.yaw += (st.tYaw - st.yaw) * ease;
-        st.pitch += (st.tPitch - st.pitch) * ease;
-        st.zoom += (st.tZoom - st.zoom) * ease;
-        draw();
-        const moving = Math.abs(st.tYaw - st.yaw) > 0.0005
-          || Math.abs(st.tPitch - st.pitch) > 0.0005
-          || Math.abs(st.tZoom - st.zoom) > 0.0005;
-        // Hover deliberately does NOT keep the loop alive: it used to, and since
-        // every frame then re-laid out the cloud at ~400ms each, resting the
-        // mouse on a word froze the panel to 2.5fps. Hover repaints once instead.
-        if (moving || st.spin) {
-          loopRef.current = requestAnimationFrame(tick);
-        } else {
-          loopRef.current = 0;
-          st.last = 0;
-        }
-      }, []);
-
-      const ensureLoop = React.useCallback(() => {
-        if (loopRef.current) return;
-        stateRef.current.last = 0;
-        loopRef.current = requestAnimationFrame(tick);
-      }, [tick]);
-
-      React.useEffect(() => {
-        buildScene();
-        fitView();
-        ensureLoop();
-      }, [buildScene, fitView, ensureLoop]);
-
-      React.useEffect(() => {
-        const canvas = canvasRef.current;
-        if (!canvas) return undefined;
-        const resize = () => {
-          const rect = canvas.getBoundingClientRect();
-          canvas.width = Math.max(280, Math.floor(rect.width || 500));
-          canvas.height = Math.max(280, Math.floor(rect.height || 500));
-          fitView();
-          ensureLoop();
-        };
-        resize();
-        window.addEventListener('resize', resize);
-        return () => {
-          window.removeEventListener('resize', resize);
-          cancelAnimationFrame(loopRef.current);
-          loopRef.current = 0;
-          cancelAnimationFrame(rafRef.current);
-        };
-      }, [fitView, ensureLoop]);
-
-      const onPointerDown = (event) => {
-        const st = stateRef.current;
-        st.dragging = true;
-        st.moved = false;
-        st.lastX = event.clientX;
-        st.lastY = event.clientY;
-        try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* ignore */ }
-      };
-      const onPointerMove = (event) => {
-        const canvas = event.currentTarget;
-        const st = stateRef.current;
-        const rect = canvas.getBoundingClientRect();
-        const mx = event.clientX - rect.left;
-        const my = event.clientY - rect.top;
-        mouseRef.current.x = mx;
-        mouseRef.current.y = my;
-        if (st.dragging) {
-          const dx = event.clientX - st.lastX;
-          const dy = event.clientY - st.lastY;
-          if (Math.abs(dx) + Math.abs(dy) > 2) st.moved = true;
-          st.tYaw += dx * 0.008;
-          st.tPitch = Math.max(-1.4, Math.min(1.4, st.tPitch - dy * 0.008));
-          st.lastX = event.clientX;
-          st.lastY = event.clientY;
-          ensureLoop();
-          return;
-        }
-        // Every painted word is hit-testable now, including the dimmed ones:
-        // they are still on screen, and pointing at one promotes it to full
-        // opacity so the ghost layer stays inspectable. Clear words win any
-        // overlap, because they are the ones the eye is meant to follow.
-        let found = null;
-        for (const box of keptRef.current.kept) {
-          if (mx >= box.x0 && mx <= box.x1 && my >= box.y0 && my <= box.y1) {
-            if (!found || box.weight > found.weight) found = box;
-          }
-        }
-        if (!found) {
-          for (const box of keptRef.current.faded) {
-            if (mx >= box.x0 && mx <= box.x1 && my >= box.y0 && my <= box.y1) {
-              if (!found || box.weight > found.weight) found = box;
-            }
-          }
-        }
-        const next = found ? found.ref.node.id : null;
-        if (next !== mouseRef.current.hover) {
-          mouseRef.current.hover = next;
-          // One repaint for the highlight — the loop stays idle.
-          requestDraw();
-        }
-      };
-      const onPointerUp = (event) => {
-        const st = stateRef.current;
-        const wasDrag = st.moved;
-        st.dragging = false;
-        try { event.currentTarget.releasePointerCapture(event.pointerId); } catch { /* ignore */ }
-        if (wasDrag) return;
-        const id = mouseRef.current.hover;
-        if (id) {
-          const item = sceneRef.current.find((entry) => entry.node.id === id);
-          if (item) {
-            setSelected((prev) => (prev === id ? null : id));
-            if (onSelect) onSelect(item.node);
-          }
-        } else {
-          setSelected(null);
-        }
-        requestDraw();
-      };
-      const onWheel = (event) => {
-        event.preventDefault();
-        const st = stateRef.current;
-        st.tZoom = Math.max(0.3, Math.min(5, st.tZoom * (event.deltaY < 0 ? 1.12 : 0.89)));
-        ensureLoop();
-      };
-      const resetView = () => {
-        const st = stateRef.current;
-        st.tYaw = 0.6;
-        st.tPitch = -0.35;
-        st.tZoom = 1;
-        setSelected(null);
-        fitView();
-        ensureLoop();
-      };
-
-      const groups = Array.isArray(graph?.groups) ? graph.groups : [];
-      const anyHidden = Object.values(hidden).some(Boolean);
-      const selectedItem = selected ? sceneRef.current.find((entry) => entry.node.id === selected) : null;
-      return h('div', { className: 'ad-space' },
-        h('div', { className: 'ad-space-tools' },
-          h('button', {
-            type: 'button',
-            className: `ad-space-tool${spin ? ' ad-space-tool-on' : ''}`,
-            onClick: () => { setSpin((prev) => !prev); ensureLoop(); },
-          }, spin ? t.spaceSpinOn : t.spaceSpinOff),
-          h('button', { type: 'button', className: 'ad-space-tool', onClick: resetView }, t.spaceReset),
-          h('button', {
-            type: 'button',
-            className: `ad-space-tool${showFacts ? ' ad-space-tool-on' : ''}`,
-            onClick: () => {
-              setShowFacts((prev) => !prev);
-              measureRef.current = new Map();
-              ensureLoop();
-            },
-          }, t.spaceFactsLayer),
-          h('span', { className: 'ad-space-count' },
-            `${shown.kept} ${t.spaceClear} · ${Math.min(shown.faded, GHOST_MAX)} ${t.spaceFaded} / ${shown.total} ${t.spaceWords}`),
-        ),
-        h('canvas', {
-          ref: canvasRef,
-          className: 'ad-space-canvas',
-          onPointerDown,
-          onPointerMove,
-          onPointerUp,
-          onPointerLeave: () => {
-            if (mouseRef.current.hover !== null) {
-              mouseRef.current.hover = null;
-              requestDraw();
-            }
-          },
-          onWheel,
-        }),
-        groups.length > 0
-          ? h('div', { className: 'ad-space-legend' }, groups.map((group) => h('button', {
-            type: 'button',
-            key: group.kind,
-            className: `ad-space-legend-item${hidden[group.kind] ? ' ad-space-legend-off' : ''}`,
-            onClick: () => { setHidden((prev) => ({ ...prev, [group.kind]: !prev[group.kind] })); ensureLoop(); },
-          },
-            h('i', { className: 'ad-space-dot', style: { background: VIEW_COLOR[group.kind] } }),
-            `${group.label} (${group.count})`,
-          )))
-          : null,
-        selectedItem
-          ? h('div', { className: 'ad-space-detail' },
-            h('div', { className: 'ad-space-detail-head' },
-              h('i', { className: 'ad-space-dot', style: { background: selectedItem.color } }),
-              h('strong', null, selectedItem.node.body ?? selectedItem.text),
-              h('button', { type: 'button', className: 'ad-space-detail-x', onClick: () => { setSelected(null); requestDraw(); } }, '×'),
-            ),
-            h('div', { className: 'ad-hint' },
-              `${selectedItem.node.kind ?? ''}`
-              + `${selectedItem.node.topic ? ` · ${selectedItem.node.topic}` : ''}`
-              + `${selectedItem.node.factCount != null ? ` · ${selectedItem.node.factCount} 条` : ''}`),
-          )
-          : null,
-        h('div', { className: 'ad-hint' }, anyHidden ? t.spaceFiltered : t.spaceTip),
-      );
-    }
-
-    /**
-     * Facts over time, stacked by kind.
-     *
-     * Only 15% of the store fits on the 3D canvas at a readable size, so the
-     * timeline is what actually shows the whole archive: it needs one bar per
-     * time bucket, not one label per fact. Bucket size picks itself — hours when
-     * the range is a single day, days otherwise — because the live store covers
-     * 23 days but 71% of its facts land on one of them.
-     */
-    function TimelineView({ facts, onPick }) {
-      const granularity = React.useMemo(() => timelineGranularity(facts), [facts]);
-      const buckets = React.useMemo(() => bucketFacts(facts, granularity), [facts, granularity]);
-      const [active, setActive] = React.useState(null);
-      const [kindFilter, setKindFilter] = React.useState('');
-
-      const kinds = React.useMemo(() => {
-        const seen = new Set();
-        for (const bucket of buckets) Object.keys(bucket.kinds).forEach((k) => seen.add(k));
-        return [...seen].sort();
-      }, [buckets]);
-
-      const visible = buckets.map((bucket) => {
-        if (!kindFilter) return bucket;
-        return { ...bucket, total: bucket.kinds[kindFilter] ?? 0 };
-      });
-      const peak = Math.max(1, ...visible.map((bucket) => bucket.total));
-      const total = visible.reduce((sum, bucket) => sum + bucket.total, 0);
-
-      const bucketFactsOf = (key) => (Array.isArray(facts) ? facts : []).filter((fact) => {
-        const stamp = Date.parse(fact?.createdAt ?? '');
-        if (!Number.isFinite(stamp)) return false;
-        return new Date(stamp).toISOString().slice(0, granularity === 'hour' ? 13 : 10) === key;
-      });
-
-      return h('div', { className: 'ad-card ad-timeline' },
-        h('div', { className: 'ad-row' },
-          h('div', { className: 'ad-card-title', style: { flex: '1 1 auto' } }, t.timelineTitle),
-          h('span', { className: 'ad-hint' }, `${buckets.length} ${granularity === 'hour' ? t.timelineHours : t.timelineDays} · ${total} ${t.timelineFacts}`),
-        ),
-        h('div', { className: 'ad-row ad-seg' },
-          h('button', {
-            type: 'button',
-            className: `ad-seg-item${kindFilter === '' ? ' ad-seg-on' : ''}`,
-            onClick: () => setKindFilter(''),
-          }, t.timelineAll),
-          kinds.map((kind) => h('button', {
-            type: 'button',
-            key: kind,
-            className: `ad-seg-item${kindFilter === kind ? ' ad-seg-on' : ''}`,
-            onClick: () => setKindFilter(kindFilter === kind ? '' : kind),
-          }, `${kind} (${buckets.reduce((sum, bucket) => sum + (bucket.kinds[kind] ?? 0), 0)})`)),
-        ),
-        h('div', { className: 'ad-timeline-plot' },
-          visible.map((bucket) => {
-            const heightPct = Math.max(1, Math.round((bucket.total / peak) * 100));
-            return h('button', {
-              type: 'button',
-              key: bucket.key,
-              className: `ad-timeline-bar${active === bucket.key ? ' ad-timeline-bar-on' : ''}`,
-              title: `${bucket.key} · ${bucket.total}`,
-              onClick: () => setActive(active === bucket.key ? null : bucket.key),
-            },
-              h('span', { className: 'ad-timeline-fill', style: { height: `${heightPct}%` } },
-                kinds.map((kind) => {
-                  const n = bucket.kinds[kind] ?? 0;
-                  if (n === 0) return null;
-                  return h('span', {
-                    key: kind,
-                    className: 'ad-timeline-seg',
-                    style: { flex: `${n} 0 0`, background: KIND_COLOR[kind] ?? '#7fb2d9' },
-                  });
-                }),
-              ),
-              h('span', { className: 'ad-timeline-tick' },
-                granularity === 'hour' ? bucket.key.slice(11, 13) + 'h' : bucket.key.slice(5)),
-              h('span', { className: 'ad-timeline-n' }, String(bucket.total)),
-            );
-          }),
-        ),
-        h('div', { className: 'ad-timeline-legend' },
-          kinds.map((kind) => h('span', { key: kind, className: 'ad-space-legend-item' },
-            h('i', { className: 'ad-space-dot', style: { background: KIND_COLOR[kind] ?? '#7fb2d9' } }),
-            kind,
-          ))),
-        active
-          ? h('div', { className: 'ad-timeline-detail' },
-            h('div', { className: 'ad-item-title' }, `${active} · ${bucketFactsOf(active).length} ${t.timelineFacts}`),
-            bucketFactsOf(active).slice(0, 40).map((fact) => h('div', { className: 'ad-item', key: fact.id },
-              h('div', { className: 'ad-item-body' }, fact.text),
-              h('div', { className: 'ad-session-facts' },
-                h('span', { className: 'ad-tag ad-tag-mute' }, fact.kind),
-                h('span', { className: 'ad-tag' }, fact.topic ?? '—'),
-                h('span', { className: 'ad-hint' }, `^${fact.id}`),
-                onPick ? h('button', { type: 'button', className: 'ad-btn ad-btn-ghost', onClick: () => onPick(fact) }, t.timelineJump) : null,
-              ),
-            )),
-          )
-          : h('div', { className: 'ad-hint' }, t.timelineTip),
-      );
-    }
-
-    /**
-     * Every topic as a card, biggest first.
-     *
-     * This is the view that answers "what is in here" without a size budget:
-     * 116 cards carry all 2447 facts, where the 3D canvas can show about 120
-     * labels and the timeline shows counts but not names.
+     * A card is closed by default so the whole store fits on one screen. Opening
+     * one shows its strongest facts; past `WALL_FACTS` the rest fold behind a
+     * button, because a topic with 200 facts is a wall of text, not a summary.
      */
     function TopicWallView({ topics, facts, onPick }) {
       const rows = React.useMemo(() => groupTopics(topics, facts), [topics, facts]);
       const [open, setOpen] = React.useState(null);
+      const [expanded, setExpanded] = React.useState({});
       const factsOf = (label) => (Array.isArray(facts) ? facts : []).filter((fact) => fact.topic === label);
 
       if (rows.length === 0) return h('div', { className: 'ad-card' }, h('div', { className: 'ad-hint' }, t.wallEmpty));
@@ -1703,42 +877,25 @@ window.__ModuleLoader__.load({
                 }))),
               isOpen
                 ? h('div', { className: 'ad-wall-facts' },
-                  factsOf(row.label).map((fact) => h('div', { className: 'ad-wall-fact', key: fact.id },
+                  factsOf(row.label).slice(0, expanded[row.id] ? undefined : WALL_FACTS).map((fact) => h('div', { className: 'ad-wall-fact', key: fact.id },
                     h('span', { className: 'ad-tag ad-tag-mute' }, fact.kind),
                     h('span', { className: 'ad-wall-fact-text' }, fact.text),
                     onPick ? h('button', { type: 'button', className: 'ad-btn ad-btn-ghost', onClick: () => onPick(fact) }, t.timelineJump) : null,
-                  )))
+                  )),
+                  !expanded[row.id] && factsOf(row.label).length > WALL_FACTS
+                    ? h('button', {
+                        type: 'button',
+                        className: 'ad-btn ad-btn-ghost ad-btn-sm ad-wall-more',
+                        onClick: () => setExpanded({ ...expanded, [row.id]: true }),
+                      }, `${t.wallMore} ${factsOf(row.label).length - WALL_FACTS}`)
+                    : null,
+                )
                 : null,
             );
           }),
         ),
       );
     }
-
-    /** The three memory views behind one switcher. */
-    function MemoryViews({ graph, topics, facts, loading, onSelect, onPick }) {
-      const [view, setView] = React.useState('map');
-      return h('div', { className: 'ad-views' },
-        h('div', { className: 'ad-row ad-seg' },
-          [
-            ['map', t.viewMap, graph?.nodes?.length ?? 0],
-            ['timeline', t.viewTimeline, facts?.length ?? 0],
-            ['wall', t.viewWall, topics?.length ?? 0],
-          ].map(([key, label, count]) => h('button', {
-            type: 'button',
-            key,
-            className: `ad-seg-item${view === key ? ' ad-seg-on' : ''}`,
-            onClick: () => setView(key),
-          }, `${label} (${count})`)),
-        ),
-        view === 'map'
-          ? h(MemoryMapView, { graph, loading, onSelect })
-          : view === 'timeline'
-            ? h(TimelineView, { facts, onPick })
-            : h(TopicWallView, { topics, facts, onPick }),
-      );
-    }
-
 
     // ── main page ──────────────────────────────────────────────────────────
     function PanelPage() {
@@ -1751,9 +908,6 @@ window.__ModuleLoader__.load({
       const [quotaNote, setQuotaNote] = React.useState('');
       // The composer's own model catalogue; null until /models answers.
       const [modelCatalog, setModelCatalog] = React.useState(null);
-      const [autocommit, setAutocommit] = React.useState(null);
-      const [autocommitBusy, setAutocommitBusy] = React.useState(false);
-      const [autocommitNote, setAutocommitNote] = React.useState('');
       const [run, setRun] = React.useState(null);
       const [error, setError] = React.useState('');
       const [notice, setNotice] = React.useState('');
@@ -1782,13 +936,9 @@ window.__ModuleLoader__.load({
       const [liveBusy, setLiveBusy] = React.useState(false);
       const [checkReport, setCheckReport] = React.useState(null);
       const [mergeSkillsOn, setMergeSkillsOn] = React.useState(false);
-      // overview 3D space + one-click tidy / archive
-      const [spaceGraph, setSpaceGraph] = React.useState(null);
-      const [spaceLoading, setSpaceLoading] = React.useState(false);
       const [organizing, setOrganizing] = React.useState(false);
       const [archiving, setArchiving] = React.useState(false);
       const [archiveDays, setArchiveDays] = React.useState(30);
-      const [spaceDetail, setSpaceDetail] = React.useState(null);
       // governance layer: rules / conflicts / adjudication
       const [ruleList, setRuleList] = React.useState([]);
       const [ruleConflicts, setRuleConflicts] = React.useState([]);
@@ -1815,13 +965,6 @@ window.__ModuleLoader__.load({
           .catch(() => setModelCatalog({ available: false, groups: [], failures: [] }));
       }, []);
 
-      // The panel reads the same record the scheduler writes, so a manual
-      // "check now" and the timer can never disagree about what happened.
-      const loadAutocommit = React.useCallback(() => {
-        return fetchView(API.autocommit)
-          .then((data) => setAutocommit(data ?? null))
-          .catch(() => setAutocommit(null));
-      }, []);
 
       const loadSessions = React.useCallback(() => {
         return fetchView(API.sessions)
@@ -1903,20 +1046,8 @@ window.__ModuleLoader__.load({
         loadMemoryLayer();
         loadLive();
         loadModels();
-        loadAutocommit();
-      }, [loadStatus, loadSessions, loadMemories, loadSkills, loadMemoryLayer, loadLive, loadModels, loadAutocommit]);
+      }, [loadStatus, loadSessions, loadMemories, loadSkills, loadMemoryLayer, loadLive, loadModels]);
 
-      const loadSpace = React.useCallback(() => {
-        setSpaceLoading(true);
-        return fetchView(API.space)
-          .then((data) => setSpaceGraph(data?.ok ? data : null))
-          .catch((caught) => setError(String(caught?.message ?? caught)))
-          .finally(() => setSpaceLoading(false));
-      }, []);
-      // The space graph is a derived view; refresh it whenever the store changes.
-      React.useEffect(() => {
-        loadSpace();
-      }, [loadSpace]);
 
       /**
        * Load the governance layer (rules, conflicts).
@@ -2034,7 +1165,7 @@ window.__ModuleLoader__.load({
           const result = await postJson(API.organize, { mergeSkills: mergeSkillsOn, pruneStale: true });
           setCheckReport(result ?? null);
           setNotice(`${t.organizeDone}: ${result?.retiredFacts ?? 0}`);
-          await Promise.all([loadMemoryLayer(), loadStatus(), loadSpace()]);
+          await Promise.all([loadMemoryLayer(), loadStatus()]);
         } catch (caught) {
           setError(String(caught?.message ?? caught));
         } finally {
@@ -2049,7 +1180,7 @@ window.__ModuleLoader__.load({
         try {
           const result = await postJson(API.archiveIdle, { days: archiveDays });
           setNotice(`${t.archiveDone}: ${result?.archived ?? 0}`);
-          await Promise.all([loadStatus(), loadSessions(), loadSpace()]);
+          await Promise.all([loadStatus(), loadSessions()]);
         } catch (caught) {
           setError(String(caught?.message ?? caught));
         } finally {
@@ -2065,7 +1196,7 @@ window.__ModuleLoader__.load({
         try {
           const result = await postJson(API.archive, { sessionIds: ids });
           setNotice(`${t.archiveDone}: ${result?.archived ?? 0}`);
-          await Promise.all([loadStatus(), loadSessions(), loadSpace()]);
+          await Promise.all([loadStatus(), loadSessions()]);
         } catch (caught) {
           setError(String(caught?.message ?? caught));
         } finally {
@@ -2073,21 +1204,6 @@ window.__ModuleLoader__.load({
         }
       };
 
-      const runAutocommit = async (action) => {
-        setAutocommitBusy(true);
-        setAutocommitNote('');
-        try {
-          const result = await postJson(API.autocommit, { action });
-          const rows = Array.isArray(result?.results) ? result.results : [];
-          const written = rows.filter((row) => row.action === 'commit' || row.action === 'squash').length;
-          setAutocommitNote(`${t.acChecked} ${rows.length} · ${written}`);
-          await loadAutocommit();
-        } catch (caught) {
-          setError(String(caught?.message ?? caught));
-        } finally {
-          setAutocommitBusy(false);
-        }
-      };
       const saveSettings = async (patch) => {
         setError('');
         setNotice('');
@@ -2248,31 +1364,12 @@ window.__ModuleLoader__.load({
             }, t.cleanupRun),
           ),
         ),
+        h(TopicWallView, {
+          topics: topicList,
+          facts: factList,
+          onPick: (fact) => { setFactFocus(fact.id); setMemoryView('facts'); setTab('memory'); },
+        }),
         h('div', { className: 'ad-card' },
-          h('div', { className: 'ad-row' },
-            h('div', { className: 'ad-card-title', style: { flex: '1 1 auto' } }, t.spaceTitle),
-            h('button', { type: 'button', className: 'ad-btn ad-btn-ghost', onClick: loadSpace, disabled: spaceLoading }, t.reload),
-          ),
-          h('div', { className: 'ad-hint' }, t.spaceHint),
-          h(MemoryViews, {
-            graph: spaceGraph,
-            topics: topicList,
-            facts: factList,
-            loading: spaceLoading,
-            onSelect: setSpaceDetail,
-            onPick: (fact) => { setFactFocus(fact.id); setMemoryView('facts'); setTab('memory'); },
-          }),
-          spaceDetail
-            ? h('div', { className: 'ad-item' },
-                h('div', { className: 'ad-item-title', onClick: () => setSpaceDetail(null) }, `${t.spaceDetail} — ${spaceDetail.kind}`),
-                h('div', { className: 'ad-session-facts' },
-                  h('span', null, spaceDetail.label ?? spaceDetail.id),
-                  h('span', null, spaceDetail.kind),
-                  spaceDetail.factCount != null ? h('span', null, `${spaceDetail.factCount} facts`) : null,
-                ),
-                typeof spaceDetail.text === 'string' && spaceDetail.text ? h('div', { className: 'ad-pre' }, spaceDetail.text) : null,
-              )
-            : null,
           h('div', { className: 'ad-row' },
             h('button', {
               type: 'button',
@@ -2784,66 +1881,6 @@ window.__ModuleLoader__.load({
           }),
         ),
         h('div', { className: 'ad-hint' }, t.llmHint),
-        h('details', { className: 'ad-fold' },
-          h('summary', { className: 'ad-fold-head' }, t.acTitle),
-          h('div', { className: 'ad-fold-body' },
-            h(Switch, {
-              checked: settings.autocommitEnabled === true,
-              label: t.acEnable,
-              hint: t.acEnableHint,
-              onChange: (next) => { saveSettings({ autocommitEnabled: next }).then(loadAutocommit); },
-            }),
-            h(Switch, {
-              checked: settings.autocommitDryRun === true,
-              label: t.acDryRun,
-              hint: t.acDryRunHint,
-              onChange: (next) => { saveSettings({ autocommitDryRun: next }); },
-            }),
-            h(Switch, {
-              checked: settings.autocommitMessageLlm !== false,
-              label: t.acLlm,
-              hint: t.acLlmHint,
-              onChange: (next) => { saveSettings({ autocommitMessageLlm: next }); },
-            }),
-            h('div', { className: 'ad-row' },
-              h('span', { className: 'ad-hint', style: { flex: '0 0 auto' } }, t.acTick),
-              h('input', {
-                className: 'ad-input ad-input-num',
-                type: 'number', min: 10, max: 3600,
-                value: settings.autocommitTickSeconds ?? 30,
-                onChange: (event) => setDraft({ ...settings, autocommitTickSeconds: Number(event.target.value) || 30 }),
-                onBlur: (event) => saveSettings({ autocommitTickSeconds: Number(event.target.value) || 30 }),
-              }),
-            ),
-            ...((autocommit?.projects ?? []).length === 0
-              ? [h('div', { className: 'ad-hint' }, t.acEmpty)]
-              : (autocommit?.projects ?? []).map((row) => h('div', { key: row.repoRoot, className: 'ad-subcard' },
-                  h('div', { className: 'ad-subcard-title' }, row.name || row.repoRoot),
-                  h('div', { className: 'ad-hint' }, row.repoRoot),
-                  row.state?.lastReason
-                    ? h('div', { className: 'ad-hint' }, `${t.acReason}: ${row.state.lastReason}`)
-                    : null,
-                  row.state?.lastMessage
-                    ? h('div', { className: 'ad-hint' }, `${t.acLast}: ${String(row.state.lastMessage).split(String.fromCharCode(10))[0]}`)
-                    : null,
-                ))),
-            h('div', { className: 'ad-row' },
-              h('button', {
-                type: 'button',
-                className: 'ad-btn',
-                disabled: autocommitBusy,
-                onClick: () => runAutocommit('tick'),
-              }, autocommitBusy ? t.acWorking : t.acCheck),
-              h('button', {
-                type: 'button',
-                className: 'ad-btn ad-btn-ghost',
-                disabled: autocommitBusy,
-                onClick: () => runAutocommit('commit'),
-              }, t.acCommit),
-            ),
-            autocommitNote ? h('div', { className: 'ad-hint' }, autocommitNote) : null,
-          ),
-        ),
         // Maintenance lives here rather than in tabs of its own. Both the one-click
         // tidy and the rule centre are things you touch rarely; folding them into
         // collapsed sections keeps the tab bar short without losing the machinery.
@@ -2959,7 +1996,7 @@ window.__ModuleLoader__.load({
       );
 
       return h('div', { className: 'ad-view', 'data-dsh-plugin': PANEL_ID },
-        h('style', null, CSS + spaceCssConst + viewCssConst + ruleCssConst + foldCssConst),
+        h('style', null, CSS + viewCssConst + ruleCssConst + foldCssConst),
         h('div', { className: 'ad-head' },
           h('div', { className: 'ad-title-row' },
             h('div', { className: 'ad-title' }, t.title),
@@ -2996,14 +2033,6 @@ window.__ModuleLoader__.load({
 
     return {
       inject: ['slots'],
-      /** Map geometry, exposed so tests run the real arithmetic. */
-      fitZoomFor,
-      /** 3D map geometry, exposed for the same reason. */
-      projectPoint,
-      suppressOverlaps,
-      /** Timeline and wall shaping. */
-      timelineGranularity,
-      bucketFacts,
       groupTopics,
       apply(ctx) {
         const disposers = [];
