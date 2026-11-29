@@ -516,7 +516,7 @@ node scripts/reopen-truncated.mjs # 把「其实是被截断」的 PARSE_FAILED 
 
 权威加权也验过。`recall` 给 `searchFacts` 传 `authorityWeight: 2`，让「用户确认过的话」压过「模型猜的、但恰好词更像的一条」。这条测试刻意让低权威的那条**更贴题**：于是不加权时它以 `relevance` 领先，加权后必须被反超。把 `lib/facts.js` 里那行 `score += (authorityRank(factAuthority(fact)) / 6) * authorityWeight;` 注释掉，用例立刻报「the user-stated fact should lead once authority is weighted」；恢复后转绿。权重为 0 时必须与旧行为逐字节一致，这一条也一并断言，免得默认调用方被悄悄改排序。
 
-## 四十四个实现上的坑（都已在代码里处理）
+## 四十二个实现上的坑（都已在代码里处理）
 
 **zstd 日志是多帧追加的。** `zstdDecompressSync(整个文件)` 和流式解码都**只吐出第一帧**——一个 16703 字节的文件只解出 211 字节，看起来像"日志是空的"。正确做法是按 magic bytes `28 b5 2f fd` 切帧逐段解压（`lib/session-log.js` 的 `decodeZstdFrames`）。
 
@@ -578,20 +578,6 @@ node scripts/reopen-truncated.mjs # 把「其实是被截断」的 PARSE_FAILED 
 
 **只有部分记忆的会话，既不能删也不能再提炼——除非你特意开一扇门。** 增量提炼只会记到当前水位线，所以那种会话的完整内容还没进记忆；`cleanupSession` 因此加了 `PARTIAL_DIGEST` 门禁拒绝删它。但只看这一条会制造死角：`needsDigest` 原本用 `if (session.digestedAt) continue`，于是这个会话**永远拿不到一次完整提炼**，永远停在"不能删、不再提炼"。修法是判据改成 `if (session.digestedAt && !partial) continue`。
 
-**画布上的「看不见」有两类根因，一类是量纲，一类是测试根本碰不到那段代码。** 第一版的 3D 视图两个都撞上了，这也是它后来被拆成三个视图的原因（见上方「三个视图」）。
-
-量纲那类是可测的。面板拿到 `613` 个节点、`979` 条边、坐标范围 `x[-194,165] y[-171,150] z[-143,173]`，一切正常，但画面上只有几个像素的灰点：`fitZoom()` 按 `(半径) → (画布)` 算出 `zoom = 97` 再被 `Math.min(6, …)` 夹到 `6.00`，而 `project()` 的透视除数是**固定**的 `z2 + 400` 与固定乘数 `2.4`——两者不是同一个量纲，实际缩放只剩 `2.4 × 6 / 400 = 0.036`，613 个节点全挤进 `13.9 × 7.4` 像素。同一个错还让字号失效：`sizeAt` 在那个量级下算出 `170`，被上限夹住，`613/613` 个词全是 `44px`。修法是让投影与自适应共用同一个基准：`SPACE_CAMERA = 420` 既是透视除数也是缩放基准。
-
-第二类是这轮真正花时间的：**无头测试永远看不见 `draw()` 内部**。`mini-react` 从不给 `ref` 赋值，所以 `canvasRef.current` 恒为 `null`，`draw()` 在第一行就 return。于是三个常驻缺陷能在全套门禁全绿的情况下一直躺在里面：
-
-1. `distance: SPACE_CAMERA` 被引用，而 `SPACE_CAMERA` **从未定义**——一个只在 canvas 存在时才触发的 `ReferenceError`。
-2. 字号写成了 `item.size * p.scale * st.fitZoom`，而 `cam.zoom` 里已经带了 `st.fitZoom`，等于把它平方。实测结构层从 `25/249` 个标签、`17` 个主题掉到 `21/249`、`14`。
-3. `fitView` 按**半径**定缩放，而 README 和 `tiers-test` 都写着「按所有角度最坏的投影包围盒」。半径法 `zoom = (620/2-24)/187.3 = 1.527`，480 个姿态里最坏有 `2/816` 个节点跑出画布（`yaw 2.2 / pitch -1.2`）。
-
-修完后两处都改成了**可调用的纯函数**：`fitZoomFor(nodes, width, height)` 扫 12 个 yaw × `pitch -1.2..1.21` 的投影包围盒，取最坏那个定缩放（`1.359`，840 个姿态 `0/816` 出界），并 export 给测试直接跑真实算术；渲染器里则用读源码的结构门禁钉住「字号不得再乘 `fitZoom`」「`SPACE_CAMERA` 必须有定义」「不得再用 `room / maxR`」。
-
-**写这类门禁时踩的两个坑，都值得记下来。** 一是正则太宽：`/const size = [^;]*/` 匹配到的其实是时间轴里的 `const size = granularity === 'hour' ? 13 : 10`，必须锚到 `item.size` 才指向地图。二是**绝对阈值抓不住「被压扁一半」**：`sphereDir()` 曾经把 `y` 忘了乘 `radius`，把场景压成 2 单位厚的圆盘（主题的 y 从 `-2.2..1.3` 变成 `-133.6..113.8`）。把 `y` 改回去重跑，`y` 跨度只从 `155` 降到 `86`——`assert(spread('y') > 20)` 依然全绿，等于假门禁。改成「每轴跨度不得低于最宽轴的一半」（`86/177 = 0.49` 转红，健康态 `155/177 = 0.88`）才真的抓住它。**教训**：先量「东西在画布上占多少像素」，再怀疑数据；而门禁本身也要用变异证明它会红，否则它只是安慰。
-
 **一个阈值高于整条分布，就是一段永远不会执行的代码。** `SKILL_AUTO_MERGE_THRESHOLD = 0.62` 看起来很保守，实测全库 526 条技能的**最高**最近邻相似度是 `0.612`——所以「自动合并」从上线起就没触发过，而且在这套库上永远不可能触发。更麻烦的是这种缺陷**完全静默**：没有报错、没有日志、测试也是绿的（因为测试用的是自己造的相似对）。发现它的唯一办法是把整条分布打出来：`>=0.9:0 / >=0.8:0 / >=0.75:0 / >=0.7:0 / >=0.65:0 / >=0.62:0 / >=0.6:3 / >=0.55:21 …`。同样的形状也出现在「记忆没被使用」上：`34 / 74,779` 次调用，其中 19 次还是我自己写的探针——**功能是否被用，是可以量的，不要猜**。
 
 **第一次用探针量这条分布时，量出的结论是反的。** 我传了 `skillSimilarity(bodyA, bodyB)`，得到「全库 0 对相似、517 个独立簇」——和肉眼可见的 10 条同义技能直接矛盾。真签名是 `skillSimilarity(entryA, entryB)`，内部再调 `skillBody(entry)`，而 `skillBody` 对非对象直接 `return ''`，于是 `similarity('','') === 0`。**当测量结果与肉眼观察冲突时，先怀疑探针**：这次的错是「打了个恒为 0 的函数」，它的输出恰好长得像一个结论。
@@ -624,7 +610,7 @@ node scripts/reopen-truncated.mjs # 把「其实是被截断」的 PARSE_FAILED 
 
 **单次 heredoc 超过约 4 KB 会被截断，而报错在最后一行。** 用 `cat > lib/git.js <<'ZEOF'` 一次写 250 行时，bash 只报 `here-document at line 1 delimited by end-of-file (wanted 'ZEOF')`，文件停在 `/** Line `——前 4 KB 是好的，后面全没了，`node --check` 报的是「文件末尾的 `/**` 不完整」，看起来像语法错误。**规矩**：长文件分块 `>>` 追加（每块 < 4 KB），每次追加后立刻 `node --check`；写完 `grep` 一下文件的最后一行确认是预期的结尾。
 
-**`ops_bash` 会把命令里的 `\` 解成 ``，于是「写进文件的换行」变成真的换行，而正则里的 `[` 变成字符类。** 一次给面板补 CSS 时，脚本里写的是 `"…\n…"`，落盘后变成真的换行：`const viewCssConst = "` 后面直接断行，`node --check` 报 `SyntaxError: Invalid or unexpected token`。同一天给测试补一条「源码里必须有这行」的检查，`/expanded\[row\.id\]/` 落盘成 `/expanded[row.id]/`——字符类，永远不匹配，于是检查恒假但**不是**恒红：它只会静默失败。**规矩**：需要换行就写反引号模板串或 `String.fromCharCode(10)`；门禁里的字面量用 `includes()`，不要把需要转义的正则塞进 heredoc。
+**`ops_bash` 会把命令里的双反斜杠折成单反斜杠，于是「写进文件的换行」变成真的换行，而正则里的转义变成字符类。**一次给面板补 CSS 时，脚本里写的是 `"…\\n…"`，落盘后变成真的换行：`const viewCssConst = "` 后面直接断行，`node --check` 报 `SyntaxError: Invalid or unexpected token`。同一天给测试补一条「源码里必须有这行」的检查，`/expanded\\[row\\.id\\]/` 落盘成 `/expanded[row.id]/`——字符类，永远不匹配，于是检查恒假但**不是**恒红：它只会静默失败。**规矩**：需要换行就写反引号模板串或 `String.fromCharCode(10)`；门禁里的字面量用 `includes()`，不要把需要转义的正则塞进 heredoc。
 
 ## 许可
 
