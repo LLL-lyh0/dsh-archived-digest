@@ -11,7 +11,7 @@ import { apply, planSchedule, DRAIN_MIN_BACKLOG } from '../index.js';
 import { writeSkill, writeMemory, unmirrorSkill, removeSkill } from '../lib/memory-store.js';
 import { archiveTranscript } from '../lib/content-archive.js';
 import { RECALL_KIND, promptTextOf, shouldRecall, composeRecallBlock, buildRecallMessage } from '../lib/auto-recall.js';
-import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -74,6 +74,27 @@ const storeRoot = await mkdtemp(join(tmpdir(), 'archived-digest-host-'));
 // Skills publish into `$DSH_HOME/skills`; keep that out of the real catalog too.
 // (`skillMirrorRoot()` reads this at call time, so setting it here is in time.)
 process.env.DSH_ARCHIVED_DIGEST_SKILLS = await mkdtemp(join(tmpdir(), 'archived-digest-host-skills-'));
+// Snapshots write a journal; the real one names real sessions in real repositories.
+process.env.DSH_ARCHIVED_DIGEST_AUTOCOMMIT = join(
+  await mkdtemp(join(tmpdir(), 'archived-digest-host-autocommit-')),
+  'autocommit.json',
+);
+/**
+ * Nothing may start moving on its own during the test.
+ *
+ * `apply()` opens three timers (digest scheduler, the graded ladder, snapshots),
+ * and the ladder's first pass fires 45 seconds in — while this test is still
+ * driving the handler. Two of its steps act on the *real* DSH home: archiving
+ * rewrites `workspace.json`, and packing deletes session directories. Left on,
+ * the test would quietly reorganise the user's sessions and, worse, its own
+ * store is removed at the end, so anything it packed would be gone for good.
+ */
+await writeFile(join(storeRoot, 'settings.json'), JSON.stringify({
+  captureLiveSessions: false,
+  autoConsolidate: false,
+  retentionEnabled: false,
+  autocommitEnabled: false,
+}), 'utf8');
 try {
   const config = { storeDir: storeRoot };
   apply(fakeCtx, config);
@@ -481,13 +502,13 @@ try {
   const readHit = await recallTool?.execute({ query: 'eelgrass 锚点 漂移' });
   check('the read tool returns the four tiers', Array.isArray(readHit?.topics) && Array.isArray(readHit?.facts) && typeof readHit?.block === 'string',
     `topics=${readHit?.topics?.length} facts=${readHit?.facts?.length}`);
-  const readTranscript = await recallTool?.execute({ query: 'eelgrass 锚点', mode: 'transcript' });
+  const readTranscript = await recallTool?.execute({ query: 'eelgrass 锚点', mode: 'transcript', sessionId: 'session-host-deep' });
   check('the read tool returns transcript windows by default',
     readTranscript?.ok !== false && (readTranscript?.results ?? []).length > 0
       && typeof readTranscript.results[0].transcript === 'undefined'
       && (readTranscript.results[0].excerpts ?? []).length > 0,
     `${readTranscript?.results?.length} sessions`);
-  const readFull = await recallTool?.execute({ query: 'eelgrass 锚点', mode: 'transcript', full: true });
+  const readFull = await recallTool?.execute({ query: 'eelgrass 锚点', mode: 'transcript', full: true, sessionId: 'session-host-deep' });
   check('the read tool returns the whole transcript when asked',
     typeof readFull?.results?.[0]?.transcript === 'string'
       && readFull.results[0].transcript.includes('eelgrass'),
@@ -502,6 +523,64 @@ try {
   check('the tool can preview the ladder',
     manageActions.includes('retention') && ladderProps.apply?.type === 'boolean',
     `retention=${manageActions.includes('retention')} apply=${ladderProps.apply?.type}`);
+
+  // ── session snapshots ────────────────────────────────────────────────────
+  // A snapshot writes a commit into whatever directory a session is working in,
+  // so the reader must be a plan first and the switch must be off on a fresh
+  // store. Anything else means installing the plugin commits on its own.
+  const snapshots = await call('GET', '/api/dsh-archived-digest/autocommit');
+  check('/autocommit answers with the journal',
+    snapshots.status === 200 && snapshots.json?.ok === true && Array.isArray(snapshots.json?.sessions),
+    `${snapshots.status} ${JSON.stringify(snapshots.json?.sessions ?? null)}`);
+  check('snapshots are off until someone turns them on',
+    snapshots.json?.enabled === false && snapshots.json?.autoInit === true,
+    `enabled=${snapshots.json?.enabled} autoInit=${snapshots.json?.autoInit}`);
+  check('the snapshot timer is registered',
+    registered.effects.join(' | ').includes('autocommit timer'),
+    registered.effects.join(' | '));
+  check('the tool can reach the snapshot queue',
+    manageActions.includes('autocommit') && ladderProps.session?.type === 'string',
+    `autocommit=${manageActions.includes('autocommit')} session=${ladderProps.session?.type}`);
+  check('the build gate is off until a command is given',
+    snapshots.json?.compileEnabled === false
+      && snapshots.json?.compileCommand === ''
+      && Number(snapshots.json?.compileTimeoutSeconds) === 180,
+    `enabled=${snapshots.json?.compileEnabled} command=${JSON.stringify(snapshots.json?.compileCommand)} timeout=${snapshots.json?.compileTimeoutSeconds}`);
+  const settingsView = await call('GET', '/api/dsh-archived-digest/settings');
+  check('the snapshot defaults are visible in settings',
+    settingsView.json?.settings?.autocommitEnabled === false
+      && typeof settingsView.json?.settings?.autocommitActiveMinutes === 'number',
+    JSON.stringify({
+      enabled: settingsView.json?.settings?.autocommitEnabled,
+      active: settingsView.json?.settings?.autocommitActiveMinutes,
+    }));
+  // Asking for a pass while the feature is off must neither commit nor create a
+  // repository: the sessions it would look at are real directories on this disk.
+  const offPass = await call('POST', '/api/dsh-archived-digest/autocommit', { action: 'tick' }, {
+    'x-dsh-archived-digest': '1',
+  });
+  const offRows = offPass.json?.results ?? [];
+  check('a disabled pass touches nothing',
+    offPass.status === 200
+      && offPass.json?.applied === false
+      && offRows.every((row) => row.action === 'skip' || row.action === 'error'),
+    JSON.stringify(offRows.map((row) => `${row.action}:${row.reason}`)));
+
+  // ── the one step that deletes ────────────────────────────────────────────
+  // Packing replaces a session directory with a tarball kept *inside the store*.
+  // A redirected store is removed by whoever made it, so allowing the pack there
+  // would delete sessions with nothing left to restore from. The wiring lives in
+  // index.js rather than a library, so it is pinned by reading the source — the
+  // order of the two lines is the whole point and a behavioural test would need
+  // a store that is both redirected and packable.
+  const ladderSource = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+  check('the ladder only packs into a store it owns',
+    ladderSource.includes('isDurableStore(root, resolveDshHome())')
+      && ladderSource.includes("code: 'STORE_NOT_DURABLE'"),
+    ladderSource.includes('isDurableStore') ? 'guard present' : 'guard missing');
+  check('the archive is recorded before the directory is deleted',
+    ladderSource.indexOf('await writeRetention(root, next);') < ladderSource.indexOf('await fs.rm(entry.dir'),
+    `${ladderSource.indexOf('await writeRetention(root, next);')} < ${ladderSource.indexOf('await fs.rm(entry.dir')}`);
 
   /**
    * The run record has to say what the pack actually cost.

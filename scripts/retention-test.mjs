@@ -320,6 +320,30 @@ await check('an unreadable store is refused, not overwritten', () => {
   return 'left alone';
 });
 
+// Packing is the only step that deletes anything, and its replacement file
+// lives inside the store. A store somebody else owns and will remove must never
+// be allowed to delete session directories: the archive would go with it.
+await check('the plugin\'s own store is allowed to pack', () => {
+  assert.equal(retention.isDurableStore('C:/Users/TGL/.dsh/archived-digest', 'C:/Users/TGL/.dsh'), true);
+  return 'durable';
+});
+
+await check('a redirected store is not allowed to pack', () => {
+  assert.equal(retention.isDurableStore('C:/Users/TGL/AppData/Local/Temp/archived-digest-host-abc', 'C:/Users/TGL/.dsh'), false);
+  return 'refused';
+});
+
+await check('an unresolved path is not mistaken for the real store', () => {
+  assert.equal(retention.isDurableStore('', 'C:/Users/TGL/.dsh'), false);
+  assert.equal(retention.isDurableStore('C:/Users/TGL/.dsh/archived-digest', ''), false);
+  return 'refused';
+});
+
+await check('the same store spelled with .. is still the same store', () => {
+  assert.equal(retention.isDurableStore('C:/Users/TGL/.dsh/archived-digest/../archived-digest', 'C:/Users/TGL/.dsh'), true);
+  return 'normalized';
+});
+
 fs.rmSync(temp, { recursive: true, force: true });
 
 if (failures.length > 0) {

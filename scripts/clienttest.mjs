@@ -126,6 +126,13 @@ check('the page component is a function', typeof pageSlot?.Component === 'functi
   check('the wall folds after a fixed number of facts', cap !== null, cap?.[0] ?? 'no WALL_FACTS');
   check('the fold keeps a card readable', Number(cap?.[1] ?? 0) >= 3 && Number(cap?.[1] ?? 0) <= 8, `cap ${cap?.[1]}`);
   check('the card slices by the cap', wallSource.includes('expanded[row.id] ? undefined : WALL_FACTS'), 'slice present');
+  // A store with hundreds of topics turns the home page into a scroll bar, so the
+  // wall is capped by weight and only the first rows are drawn until asked.
+  const wallMax = /WALL_MAX_TOPICS = ([0-9]+)/.exec(wallSource);
+  const wallFirst = /WALL_FIRST_ROWS = ([0-9]+)/.exec(wallSource);
+  check('the wall is capped at thirty topics', wallMax !== null && Number(wallMax[1]) === 30, wallMax?.[1] ?? 'missing');
+  check('the wall starts with a short list', wallFirst !== null && Number(wallFirst[1]) >= 4 && Number(wallFirst[1]) <= 12, wallFirst?.[1] ?? 'missing');
+  check('the wall can be opened all the way', wallSource.includes('rows.slice(0, WALL_FIRST_ROWS)') && wallSource.includes('all.slice(0, WALL_MAX_TOPICS)') && wallSource.includes('t.wallShowAll'), 'fold wiring present');
 }
 
 
@@ -259,6 +266,30 @@ setRoute('api/dsh-archived-digest/retention', ({ body }) => (body?.apply === tru
       reclaimableBytes: 6291456,
       results: { cold: 0, archive: null, digest: null, pack: [], restored: [] },
     }));
+const SNAPSHOT_VIEW = () => ({
+  ok: true,
+  enabled: true,
+  dryRun: false,
+  messageLlm: true,
+  autoInit: true,
+  activeMinutes: 180,
+  maxSessions: 6,
+  compileEnabled: false,
+  compileCommand: '',
+  compileTimeoutSeconds: 180,
+  sessions: [{
+    sessionId: 'session-4f28e944-e024-46f5-9395-5a2abd5fa13c',
+    label: 'First',
+    repoRoot: 'E:\\UnityHub\\First',
+    lastReason: 'waiting',
+    cooldownReason: 'compile-failed',
+    cooldownRemainingMs: 615000,
+  }],
+  history: [],
+});
+setRoute('api/dsh-archived-digest/autocommit', ({ method, body }) => (method === 'POST'
+  ? { ok: true, status: SNAPSHOT_VIEW(), results: [{ action: body?.action === 'commit' ? 'commit' : 'scheduled' }] }
+  : SNAPSHOT_VIEW()));
 setRoute('api/dsh-archived-digest/rules', ({ query, body }) => {
   if (body?.action && body.action !== 'list') return { ok: true, action: body.action, key: body.key, resolution: body.resolution };
   if (String(query ?? '').includes('action=list')) {
@@ -347,7 +378,7 @@ check('the fold button goes away once everything is shown', MiniReact.findAll(cu
 
 // ── tabs ────────────────────────────────────────────────────────────────────
 const tabButtons = MiniReact.findAll(current.tree, (node) => node.tag === 'button' && String(node.props.className ?? '').includes('ad-tab'));
-check('the panel renders every tab', tabButtons.length === 6, tabButtons.map((tab) => MiniReact.textOf(tab)).join(' | '));
+check('the panel renders every tab', tabButtons.length === 7, tabButtons.map((tab) => MiniReact.textOf(tab)).join(' | '));
 
 /**
  * Click a tab by its label.
@@ -679,11 +710,50 @@ clickTab('设置');
 await flush();
 const folds = MiniReact.findAll(current.tree, (node) => node.tag === 'details');
 check('the settings page folds maintenance and rules',
-  folds.length === 2
-    && MiniReact.textOf(current.tree).includes('整理'),
+  folds.length === 2 && MiniReact.textOf(current.tree).includes('整理'),
   `${folds.length} folds`);
 const foldText = MiniReact.textOf(current.tree);
 check('the maintenance fold reports what a tidy changed', /→/.test(foldText) || foldText.includes('整理完成'), 'report or title');
+
+// ── session snapshots ───────────────────────────────────────────────────────
+// The panel writes commits into the repositories a session works in, so the
+// reader must show what it decided last, and each button must post the action
+// it names — not the same one twice.
+clickTab('快照');
+await flush();
+check('the snapshot tab offers session snapshots',
+  MiniReact.textOf(current.tree).includes('自动快照')
+    && MiniReact.textOf(current.tree).includes('E:\\UnityHub\\First')
+    && MiniReact.textOf(current.tree).includes('waiting'),
+  'snapshot card present');
+const snapshotPosts = () => calls
+  .filter((call) => call.path === 'api/dsh-archived-digest/autocommit' && call.method === 'POST')
+  .map((call) => { try { return JSON.parse(call.body ?? '{}'); } catch { return {}; } });
+buttonByText('立即检查')?.props.onClick();
+await flush();
+check('checking snapshots asks for a tick',
+  snapshotPosts().some((body) => body.action === 'tick'),
+  JSON.stringify(snapshotPosts()));
+buttonByText('立即快照')?.props.onClick();
+await flush();
+check('the snapshot button asks for a commit',
+  snapshotPosts().some((body) => body.action === 'commit'),
+  JSON.stringify(snapshotPosts()));
+const snapshotText = MiniReact.textOf(current.tree);
+check('a cooling session says why it is not snapshotting',
+  snapshotText.includes('冷却中') && snapshotText.includes('编译失败') && snapshotText.includes('11 分钟'),
+  snapshotText.includes('冷却中') ? 'cooldown row present' : 'no cooldown row');
+check('the panel offers a build gate',
+  snapshotText.includes('提交前先编译') && snapshotText.includes('编译命令'),
+  'build gate present');
+const compileSwitch = MiniReact.findAll(current.tree, (node) => node.props.role === 'switch')[3];
+compileSwitch?.props?.onClick();
+await flush();
+const compileCall = calls
+  .filter((call) => call.method === 'POST' && call.path === 'api/dsh-archived-digest/settings')
+  .map((call) => { try { return JSON.parse(call.body ?? '{}'); } catch { return {}; } })
+  .find((body) => body.autocommitCompileEnabled === true);
+check('turning the build gate on saves it', Boolean(compileCall), JSON.stringify(compileCall ?? null));
 
 // ── error surface ───────────────────────────────────────────────────────────
 // A failing endpoint must be visible, not swallowed. The header reload is the

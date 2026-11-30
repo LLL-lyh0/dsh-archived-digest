@@ -98,6 +98,16 @@ $DSH_HOME/archived-digest/
 | `retentionQuietMinutes` | `10` | 最近这么多分钟内还在写的会话不参与判定（正在用的不能算闲置） |
 | `retentionIntervalMinutes` | `120` | 分级回收自己多久检查一次（与提炼的跑批完全独立）。6 小时太慢：473 个待归档 ÷ 每轮 40 × 6 小时 = 侧边栏还要难用三天 |
 | `retentionMaxPerRun` | `40` | 一次最多挪动多少个会话（真库首跑算出 472 个，没有上限会把侧边栏一次改写掉） |
+| `autocommitEnabled` | `false` | 往你的仓库写提交不能是「装完才发现」，所以默认关；打开后每个活跃会话一条 git 链 |
+| `autocommitDryRun` | `false` | 只记录会写什么，不动仓库 |
+| `autocommitMessageLlm` | `true` | 标题先由改动生成，模型可以改写它，但正文与 trailer 永远来自实际 diff |
+| `autocommitTickSeconds` | `30` | 检查间隔；每次检查都会重读开关 |
+| `autocommitAutoInit` | `true` | 会话的工作目录不是仓库时自动 `git init -b main` 并写一份最小 `.gitignore` |
+| `autocommitActiveMinutes` | `180` | 只快照最近三小时内有动静的会话——快照不是给整个磁盘做的备份 |
+| `autocommitMaxSessions` | `6` | 一轮最多处理几个会话，避免一个 tick 里连开十几条 git |
+| `autocommitCompileEnabled` | `false` | 提交前先编译：跑编译器是对用户机器的副作用，默认关 |
+| `autocommitCompileCommand` | `''` | 编译命令（在会话目录里执行），留空时即使开关打开也不跑 |
+| `autocommitCompileTimeoutSeconds` | `180` | 编译超时，夹在 10–1800 秒；超时按失败处理并进入冷却 |
 | `selfCheckPurgeTrash` | `false` | 整理时是否清空回收站 |
 | `maxSourceChars` | `14000` | 送给模型的原始转录上限（从尾部往前截，结论在尾部） |
 | `maxTokens` | `2400` | 模型输出上限 |
@@ -224,6 +234,45 @@ $DSH_HOME/archived-digest/
 **打包省不了多少磁盘，别把它当清理工具**。真库第一个被打包的会话：目录 1,332,882 字节 → `tar.gz` 1,295,071 字节，**只省 2.8%**。原因是会话日志本身就是 zstd 帧，gzip 在已压缩数据上几乎无效。所以 `netFreedBytes` 会把自己写进去的归档也扣掉，只报净值（这一例是 38 KB），而不是拿 `freedBytes` 报个「释放了 1.3 MB」。打包真正的作用是**把会话移出工作集**（列表、每次提炼的判断、侧边栏）；要真把字节拿回来，用「清理」（`cleanupMode`）那一条——它是删掉日志只留记忆，而打包是留着日志等恢复。这两件事不该混为一谈，面板也不该把它们显示成同一句话。
 
 分级回收有**自己的定时器**（默认 120 分钟），不复用提炼的跑批间隔：提炼受模型额度和队列长度约束，需要短间隔；而这一档只改列表和文件，两者共用一个时钟会让「让队列变小」被「队列正忙」拖住。首跑在启动 45 秒后，之后按间隔。间隔从 6 小时改成 2 小时不是「更激进」——每轮仍然是 40 个的上限，只是把收敛时间从三天压到一天。
+
+## 会话快照：每个会话一条 git 链
+
+这是把 `GitAutoManager` 的思路搬进来后的形态：**按会话**，不是按项目。一个会话在哪个目录工作，就给它那个目录建一条链——会话第一次被看到时如果不是仓库，就地 `git init -b main` 写一份最小 `.gitignore`；之后每次快照都接在同一条链上，折并也只折自己的提交。
+
+**为什么不按项目分**。同一个仓库里往往同时跑着几个会话，按项目记链会让 A 会话的提交被 B 会话折进同一条链，而 trailer 里只能写一个会话 id。改成「同一分支、按会话记链」以后：快照仍然落在当前分支（不切分支、不动工作区状态），但提交的 trailer 写着 `session <id>`，`decideSquash` 发现链属于别的会话就开新提交。老的项目级记录没有 session 字段，`sessionOf()` 返回空串，因此永远不会被折进任何会话链——这是安全方向，不迁移也不会出错。
+
+**消息的样子**（时间不再当标题）：
+
+```
+feat: 更新 Scripts、docs（+7/−1）
+
+- Scripts: 2 个文件，+5/−1
+- 主要文件: `Assets/Scripts/Ship.cs` +3/−1、`Assets/Scripts/Enemy.cs` +2/−0
+分支 main · 会话 4f28e944 · 项目 First · 变更 +7/−1 行 · 3 个文件 · 其中新增 2
+autosave: dsh-archived-digest · session session-4f28e944-… · 2026-11-29T14:02:30.520Z
+```
+
+标题只描述改动。模型是**可选的第二步**：`routeCandidates` 与蒸馏共用同一条路由链、同一份 `provider`/`model`，它只能替换标题（以日期开头、空、超过 72 字的改写会被拒绝），正文与 trailer 从不采信模型。
+
+**四个安全门**，按顺序挡在提交前面：目录不是仓库且没开自动建仓 → `not-a-repo`；仓库正在 merge/rebase/cherry-pick → `operation:*`；你自己暂存了文件 → `staged-by-user`（正在提交的人不该被抢）；文件刚被写过（静默窗口 90 秒、结算窗口 120 秒）→ `settling`，下一轮**只恢复不提交**。
+
+**冷却不是一个理由，是一次「现在别动」**。三种情况会把会话按住一段时间，并且在 journal 里写 `cooldownReason` / `cooldownUntil`，所以面板能显示「冷却中 · 编译失败 · 剩 11 分钟」，而不是让一切看起来像没反应：
+
+| 情况 | 冷却 | 唤醒条件 |
+| --- | --- | --- |
+| 文件还在写（`settling`） | 2 分钟 | **看静默而不是看钟**：目录又安静满 90/120 秒就醒，构建期间一直在写就不会被抢拍 |
+| 编译失败（`compile-failed`） | 15 分钟 | 只能等：钟到点再试一次，因为只有开发者能修好它 |
+| 和上次快照相比没改动（`no-changes`） | 10 分钟 | **看树而不是看钟**：一有改动立刻醒，所以闲着的会话不会被每 30 秒 stat 一遍，而刚改完的文件也不用等满 10 分钟 |
+
+冷却的三个实现要点：① 冷却只挡「时间到了本来该做的事」，不挡安全门——正在 merge、你暂存了文件，仍然是那些理由优先；② 演练（`dryRun`）既不编译也不写记录，否则一次预览就会在用户目录里跑一次构建；③ 编译门由宿主提供（`autocommitCompileGate`，`exec` + 超时 + 4 MB 缓冲），策略层只接收一个 `compile` 回调，所以冷却与编译门都有纯函数可测。
+
+**间隔自己会长**：`nextIntervalMinutes` 用 EMA 映射改动量，10（忙）到 60（静）分钟；`t²` 曲线让中段压平，避免在两个端点之间来回跳。真仓库实测：`interval(0)=60`、`(50)=60.0`、`(120)=39.1`、`(300)=10`。
+
+**折并只在同一条链内**（`decideSquash` 的七个拒绝理由）：没有链、HEAD 不是我们写的、HEAD 的消息里没有 marker、链太旧（12 小时）、空闲太久（90 分钟）、链已满（8 次）、累计行数超限（400 行）。折并**先 `git add -A` 再 `git commit --amend`**——只 amend 是「改了消息、把描述的那次改动留在工作区」，这个 bug 在移植时被抓到过一次，测试现在会查 `git status --porcelain` 为空且文件真在 HEAD 里。
+
+**共用模型**意味着没有第二份 `provider`/`model` 设置：面板里只有设置页的那个「提炼模型」下拉，快照的改写请求就走它。
+
+**真仓库验收**：`scripts/autocommit-test.mjs` 在临时目录里 `git init`，走完「空库不写 → 第一次快照 → 第二次折并（`status` 为空、文件进 HEAD）→ 演练不动 HEAD → 用户提交断链并把下一次推后一个间隔 → 另一个会话开自己的链 → 静默窗口挂起与恢复」，46 项；`scripts/autocommit-mutate.mjs` 的 11 个变异全部转红。
 
 ## 实时会话：为什么「刚聊完的」原来不在范围内
 
@@ -378,6 +427,7 @@ action: organize     # 同 compact（面板「一键整理」走这条路）
 action: archive-idle # 归档久未打开的会话原文（不删任何东西）
 action: archive      # 归档指定会话原文
 action: retention    # 分级回收：默认只返回计划（apply: true 才挪动；sessionIds 非空则改为恢复已打包的会话）
+action: autocommit   # 会话快照：默认只回报（apply: true 才提交；session 指定一个会话）
 # 本地仓库
                      # 安全门不受 apply 影响：用户已暂存内容、正在 merge/rebase、非白名单分支一律让位
 ```
@@ -498,8 +548,8 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:58902/api/dsh-archived
 
 ```bash
 node scripts/selftest.mjs      # 解码 / 提炼 / 清理 / JSON 修复 / 截断收缩 / 去噪，23 项
-node scripts/hosttest.mjs      # 假 ctx 挂载整个 Host（含两个工具、自动召回钩子、治理层、整理开关、技能折入、目录配额路由与加载计数、status 精简与 detail、排空批次策略、模型目录与路由顺序、分级回收预览与净释放口径），118 项
-node scripts/clienttest.mjs    # 迷你 React 渲染面板（含 6 个 tab）+ 主题卡片墙的折叠 + 目录配额读数 + 模型下拉 + 分级回收卡，119 项
+node scripts/hosttest.mjs      # 假 ctx 挂载整个 Host（含两个工具、自动召回钩子、治理层、整理开关、技能折入、目录配额路由与加载计数、status 精简与 detail、排空批次策略、模型目录与路由顺序、分级回收预览与净释放口径、会话快照的开关/定时器/编译门默认值），127 项
+node scripts/clienttest.mjs    # 迷你 React 渲染面板（含 7 个 tab）+ 主题卡片墙的折叠 + 目录配额读数 + 模型下拉 + 分级回收卡 + 快照 tab（冷却说明与编译门），128 项
 node scripts/memorytest.mjs    # 事实合并 / 时效 / 主题 / 检索 / 单一相关性下限 / 台账缓存，33 项
 node scripts/tiers-test.mjs    # 四层召回 / 原文扫描 / 一键整理 / 归档闲置，18 项
 node scripts/livetest.mjs      # 实时会话范围 / 静默窗口 / 清理不变式，21 项
@@ -527,6 +577,8 @@ node scripts/turnbudget-mutate.mjs  # 注入块预算与台账缓存的 5 个反
 node scripts/scheduler-mutate.mjs    # 排空策略（阔批 / 免等 / 续跑）的 8 个反向验证
 node scripts/catalog-mutate.mjs      # 模型目录来源 / 去重键 / pinned 优先 / 退化路径的 8 个反向验证
 node scripts/retention-mutate.mjs    # 分级回收的 11 个反向验证（含「未提炼就打包」「打包不校验条目」「改写列表不备份」）
+node scripts/autocommit-test.mjs     # 会话快照：间隔曲线 / 消息不是日期 / 会话链与折并 / 安全门 / 三类冷却与唤醒 / 编译门 / 真仓库 commit-amend 与断链，51 项
+node scripts/autocommit-mutate.mjs   # 会话快照的 15 个反向验证（含「别的会话折进我的链」「折并只改消息不暂存」「演练也提交」「冷却永远不生效」「编译失败照样提交」）
 node scripts/e2e.mjs          # 真实归档会话（63.6 MB / 4063 轮）走完提炼 → 事实 → 主题
 node scripts/livee2e.mjs      # 真实未归档会话（27 MB / 501 轮）同样走完整条路
 node scripts/seqprobe.mjs <session-id>  # 打印该会话的 seq 水位线与 compaction 取证
@@ -556,7 +608,7 @@ node scripts/reopen-truncated.mjs # 把「其实是被截断」的 PARSE_FAILED 
 
 权威加权也验过。`recall` 给 `searchFacts` 传 `authorityWeight: 2`，让「用户确认过的话」压过「模型猜的、但恰好词更像的一条」。这条测试刻意让低权威的那条**更贴题**：于是不加权时它以 `relevance` 领先，加权后必须被反超。把 `lib/facts.js` 里那行 `score += (authorityRank(factAuthority(fact)) / 6) * authorityWeight;` 注释掉，用例立刻报「the user-stated fact should lead once authority is weighted」；恢复后转绿。权重为 0 时必须与旧行为逐字节一致，这一条也一并断言，免得默认调用方被悄悄改排序。
 
-## 四十五个实现上的坑（都已在代码里处理）
+## 四十八个实现上的坑（都已在代码里处理）
 
 **zstd 日志是多帧追加的。** `zstdDecompressSync(整个文件)` 和流式解码都**只吐出第一帧**——一个 16703 字节的文件只解出 211 字节，看起来像"日志是空的"。正确做法是按 magic bytes `28 b5 2f fd` 切帧逐段解压（`lib/session-log.js` 的 `decodeZstdFrames`）。
 
@@ -632,6 +684,8 @@ node scripts/reopen-truncated.mjs # 把「其实是被截断」的 PARSE_FAILED 
 
 **「用词相近」不是「同一件事」，而且这个差距可以量出来。** 相似度 ≥ 0.40 的技能对有 124 对，但其中「`stepCoverage ≥ 0.5` 或 `score ≥ 0.55`」的只有 **1 对**——也就是说这个区间几乎全是**词汇巧合**（共享 git remote 术语的两件毫不相干的事）。直接按 0.4 合并会把 A 的教训埋进 B 的名字里，比不合并更糟。修法是加两层收紧：幸存者取**中位数**（medoid，而不是「细节最多」，那只是词多的那个）、成员必须与 medoid 直接相似（complete linkage，切断 A≈B≈C 的链式搭桥），再加一条按 p10 标定的程序地板。**判据必须在真实分布上标定**：全库 `stepCoverage` 的上限只有 0.507，谁把地板设成 0.5，谁就又造了一条永不触发的线。
 
+**「等一会儿」和「别做了」必须是两种回答，而且各自要有唤醒条件。** 第一版快照只有 `skip`：文件在写就跳过、没改动就跳过、编译失败也跳过——结果是三种完全不同的情况在面板上长得一模一样（都只是「没提交」），而且每一种都会被定时器每 30 秒重新问一遍。加冷却时必须同时写下「它怎么醒」：正在写看静默、没改动看树、编译失败看钟。缺了唤醒条件就是永久挂起（`no-changes` 若只看钟，改完文件要等满 10 分钟）；缺了冷却就是空转（一次编译失败会在下一次 tick 立刻再编译一遍）。测试要分别钉住三件事：冷却期间不再动、唤醒条件满足就立刻继续、安全门优先级高于冷却。
+
 **绝不要用 PowerShell 的 `Get-Content` / `Set-Content` 改含中文的 UTF-8 源码。** 这条代价最大：为在 `scripts/hosttest.mjs` 里追加一个 import，用了 `(Get-Content .\f -Raw) -replace ... | Set-Content -Encoding utf8 .\f`——PS 5.1 的 `Get-Content -Raw` 按 **ANSI/GBK** 解码 UTF-8，中文全变乱码，`Set-Content` 又把它写回，文件从此 `SyntaxError`，并且被加了 BOM。逆向恢复只到八成：把乱码字符逐字按 GBK 反查回字节能还原大部分（`unknown chars: 0`），但 3 字节 UTF-8 与 2 字节 GBK 的**长度错位**会永久吃掉每个中文字符串结尾前的一两个字，59 行需要逐个重建；用 `git show HEAD:` 的原文按 ASCII 骨架匹配能救回老行，剩下的必须手写。**正确的批量改文件方式**：`edit` 工具，或 node 脚本 `readFileSync(..., 'utf8')` + `writeFileSync`。同一族的坑还有：PowerShell here-string 里含 `)` 的 JS 会被 PS 解析坏（`SyntaxError: missing ) after argument list`），**调试脚本一律先落盘再跑**。
 
 **「失败」这个词掩盖了两种相反的处置。** 上游把「账户没余额」和「限流，请 7 秒后重试」都报成错误，但对重试策略来说它们方向相反：前者等一分钟再来还是不行（要充值），后者等一分钟就好了。一开始它们都落在「未知码 → 跑几次就停」，于是两个没余额的路由被当偶发错误反复捶，而真正瞬时的 429 又按 15 分钟的节奏排队。修法是**按处置分类，而不是按是否失败分类**：余额类固定 6 小时且永不放弃（充值就该复活），429 从 60 秒起退避。判据是「人做了什么会让它变好」——充值、等待、还是改代码。
@@ -657,6 +711,10 @@ node scripts/reopen-truncated.mjs # 把「其实是被截断」的 PARSE_FAILED 
 **删源之前的校验必须是「真的读回来」，而不是「我写过了」。** 打包的代码第一版是 `packDir(...)` 之后直接 `fs.rm(dir)`，理由很自然：`packDir` 返回 `ok: true`。但 `ok` 只代表写文件的调用没抛异常，不代表这个 tar 能被解开——条目数少一个、gzip 流截断，`ok` 都是 true。现在的顺序是：写 tar → `countEntries(archiveFile)` 与写入时记录的条目数比对 → 不一致就 `ARCHIVE_UNVERIFIED` 并**保留源目录**。同理，恢复时的 `unpackFile` 遇到绝对路径、盘符或 `..` 段会一个字节都不写（`UNSAFE_ENTRY`）——先验证再落盘，和先落盘再补救，是两种不同的信任模型。
 
 **同步的 `check()` 包不住 async 用例，而且它会在全绿之后再崩。** `retention-test` 的 harness 一开始是 `function check(name, body) { const detail = body(); … }`，两条 async 用例照常传函数进去，于是 Promise 的 rejection 逃出了 try/catch：输出先打印完整的 `all 27 checks passed`，之后进程才带着 `ENOENT: rename … retention.json.tmp` 崩掉——**看起来是通过了**。根因是那两条用例 await 了临时目录里已经删掉的路径。改成 `async function check` + 每处 `await check(` 之后，失败会在该行如实报出。
+
+**`git commit --amend` 不暂存，就只是改了最后一条消息。** 折并分支最初写的是「读旧消息 → 合并 → amend」，看起来对：`amend` 确实把旧提交换成了新的。但被折的那次改动**还在工作区里**，于是提交消息描述的东西并不在提交里。测试第一版只数提交条数，也就一路绿。现在折并前先 `git add -A`，断言同时查 `git status --porcelain` 为空和 `b.js` 真的出现在 `HEAD` 的树里。
+
+**「会话在哪个目录工作」不能从会话目录名反推。** `sessions/<slug>/<sessionId>` 里的 slug 是把路径拍平后的结果（`--D-DeepSeekHarness--`），逆不回去；`workspace.json` 里按 uuid 存着路径，但会话到 uuid 的映射不在那里。唯一可信来源是 `$DSH_HOME/storages/session_projcache.json` 的 `tables.sessions[<id>].identity.cwd`。这也是为什么快照在拿不到 cwd 时返回 `unknown-workspace` 而不是猜一个目录——猜错就是把提交写进别人的仓库。
 
 ## 许可
 

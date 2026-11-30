@@ -5,6 +5,7 @@
  * check that stays green means it was never testing that guarantee.
  */
 import { readFile, writeFile } from 'node:fs/promises';
+import { existsSync, unlinkSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 
 const mutations = [
@@ -86,7 +87,7 @@ const mutations = [
   {
     name: 'the read tool accepts an empty query',
     file: 'index.js',
-    pairs: [["      if (query === '') return { ok: false, code: 'error.input.query', message: 'query is required' };\n", '']],
+    pairs: [["      if (query === '') {\n        return { ok: false, code: 'error.input.query', message: 'query is required' };\n      }\n", '']],
     expect: 'the read tool refuses an empty query',
   },
   {
@@ -110,8 +111,28 @@ const mutations = [
   },
 ];
 
-let missed = 0;
+/**
+ * Heal a killed run before measuring anything: a leftover .bak is proof that the
+ * previous process died between writing a mutation and restoring it.
+ */
+let healed = 0;
 for (const mutation of mutations) {
+  const backup = mutation.file + '.bak';
+  if (!existsSync(backup)) continue;
+  await writeFile(mutation.file, await readFile(backup, 'utf8'));
+  unlinkSync(backup);
+  healed += 1;
+}
+if (healed > 0) console.log('restored ' + healed + ' file(s) from a leftover .bak');
+const FROM = Number(process.env.MUTATION_FROM ?? 0) || 0;
+const TAKE = Number(process.env.MUTATION_TAKE ?? 1e9) || 1e9;
+const picked = mutations.slice(FROM, FROM + TAKE);
+if (picked.length !== mutations.length) console.log('running mutations ' + (FROM + 1) + '..' + (FROM + picked.length) + ' of ' + mutations.length);
+let missed = 0;
+let index = FROM;
+for (const mutation of picked) {
+  index += 1;
+  console.log('[' + index + '/' + mutations.length + '] ' + mutation.name);
   const original = await readFile(mutation.file, 'utf8');
   let mutated = original;
   let applied = true;
@@ -124,6 +145,8 @@ for (const mutation of mutations) {
     console.log(`SKIP  ${mutation.name} — anchor not found in ${mutation.file}`);
     continue;
   }
+  // Persistent backup: the in-memory copy is lost if this process is killed.
+  await writeFile(mutation.file + '.bak', original);
   await writeFile(mutation.file, mutated);
   let output = '';
   try {
@@ -132,6 +155,7 @@ for (const mutation of mutations) {
     output = String(error.stdout ?? '') + String(error.stderr ?? '');
   } finally {
     await writeFile(mutation.file, original);
+    if (existsSync(mutation.file + '.bak')) unlinkSync(mutation.file + '.bak');
   }
   const red = output.includes(`FAIL  ${mutation.expect}`);
   if (!red) missed += 1;

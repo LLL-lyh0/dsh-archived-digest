@@ -94,6 +94,20 @@ const cases = [
     to: 'void 0;',
     expect: 'restoring removes an id and says so',
   },
+  {
+    file: 'retention',
+    name: 'a redirected store may pack anyway',
+    from: "return resolve(storeRoot) === resolve(join(dshHome, 'archived-digest'));",
+    to: 'return true;',
+    expect: 'a redirected store is not allowed to pack',
+  },
+  {
+    file: 'retention',
+    name: 'the plugin cannot pack in its own store either',
+    from: "return resolve(storeRoot) === resolve(join(dshHome, 'archived-digest'));",
+    to: 'return false;',
+    expect: "the plugin's own store is allowed to pack",
+  },
 ];
 
 function runSuite() {

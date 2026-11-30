@@ -52,6 +52,7 @@ window.__ModuleLoader__.load({
       organize: 'api/dsh-archived-digest/organize',
       archiveIdle: 'api/dsh-archived-digest/archive/idle',
       retention: 'api/dsh-archived-digest/retention',
+      autocommit: 'api/dsh-archived-digest/autocommit',
       archive: 'api/dsh-archived-digest/archive',
     };
     /** Mutating fetches must carry this (server-side CSRF fence). */
@@ -73,6 +74,7 @@ window.__ModuleLoader__.load({
         tabTopics: '主题记忆',
         tabFacts: '事实',
         tabSkills: '技能',
+        tabSnapshots: '快照',
         tabLive: '进行中',
         tabRules: '规则',
         rulesHint: '规则约束上下文：硬约束（必须 / 禁止）永远注入，不会被预算裁掉；规则生效不等于授权执行。',
@@ -238,6 +240,8 @@ window.__ModuleLoader__.load({
         timelineFacts: '条事实',
         wallHint: '点击卡片展开这个主题下的事实；每个主题默认显示 5 条，其余折叠。',
         wallMore: '还有',
+        wallShowAll: '展开全部',
+        wallCapped: '按权重只显示前 30 个主题；共',
         organize: '一键整理',
         organizing: '整理中…',
         organizeDone: '整理完成，退休',
@@ -256,6 +260,34 @@ window.__ModuleLoader__.load({
         retentionBusy: '处理中…',
         retentionDone: '已按分级执行',
         retentionRestored: '已恢复',
+        acTitle: '自动快照',
+        acHint: '给每个活跃会话的工作目录建一条 git 链：会话开始后自动 git init，之后接续同一条链。模型与上面的提炼模型共用。',
+        acEnable: '启用自动快照',
+        acEnableHint: '默认关闭。开启后才会往你的仓库写提交。',
+        acDryRun: '只演示，不提交',
+        acDryRunHint: '记录下来会写什么，但不动仓库。',
+        acLlm: '用模型改写标题',
+        acLlmHint: '标题先由改动生成；模型只在能给出更好标题时改写，正文与记录始终来自实际改动。',
+        acActive: '活跃窗口（分钟）',
+        acMax: '每轮最多会话',
+        acCheck: '立即检查',
+        acCommit: '立即快照',
+        acWorking: '处理中…',
+        acSnapped: '已快照',
+        acChecked: '本轮提交',
+        acEmpty: '最近还没有活跃会话。',
+        acReason: '上次判定',
+        acCool: '冷却中',
+        acCoolSettling: '正在写入',
+        acCoolCompile: '编译失败',
+        acCoolUnchanged: '没有改动',
+        acMinutesShort: '分钟',
+        acCompile: '提交前先编译',
+        acCompileHint: '只有编译通过才落快照；失败会进入冷却，等下一次检查再试。',
+        acCompileCommand: '编译命令',
+        acCompileCommandHint: '在会话目录里执行的命令，例如 dotnet build -nologo。留空表示不启用。',
+        acCompileTimeout: '编译超时（秒）',
+        acNone: '尚未检查',
         archiveSelected: '归档所选原文',
         archiving: '归档中…',
         archiveDone: '已归档原文',
@@ -275,6 +307,7 @@ window.__ModuleLoader__.load({
         tabTopics: 'Topics',
         tabFacts: 'Facts',
         tabSkills: 'Skills',
+        tabSnapshots: 'Snapshots',
         tabLive: 'Live',
         tabRules: 'Rules',
         rulesHint: 'Rules constrain the context: hard constraints (must / must_not) are always injected and never trimmed by the budget. A rule being active does not authorise execution.',
@@ -317,6 +350,8 @@ window.__ModuleLoader__.load({
         timelineFacts: 'facts',
         wallHint: 'Click a card to see its facts; five are shown and the rest fold away.',
         wallMore: 'more',
+        wallShowAll: 'show all',
+        wallCapped: 'showing the 30 heaviest topics of',
         organize: 'Tidy up',
         organizing: 'Tidying…',
         organizeDone: 'Tidied, retired',
@@ -335,6 +370,34 @@ window.__ModuleLoader__.load({
         retentionBusy: 'Working…',
         retentionDone: 'Applied the ladder',
         retentionRestored: 'Restored',
+        acTitle: 'Session snapshots',
+        acHint: 'One git chain per active session, in the directory it works in: a session gets a repository if it has none, then its later snapshots resume the same chain. It shares the distill model above.',
+        acEnable: 'Enable snapshots',
+        acEnableHint: 'Off by default. Nothing is committed to your repositories until this is on.',
+        acDryRun: 'Rehearse only',
+        acDryRunHint: 'Record what would be written, without touching the repository.',
+        acLlm: 'Let the model rewrite the subject',
+        acLlmHint: 'The subject is drafted from the change; the model may improve it, but the body and the record always come from the diff.',
+        acActive: 'Active window (minutes)',
+        acMax: 'Sessions per pass',
+        acCheck: 'Check now',
+        acCommit: 'Snapshot now',
+        acWorking: 'Working…',
+        acSnapped: 'Snapshotted',
+        acChecked: 'Committed this pass',
+        acEmpty: 'No session has been active recently.',
+        acReason: 'Last decision',
+        acCool: 'cooling',
+        acCoolSettling: 'still being written',
+        acCoolCompile: 'build failed',
+        acCoolUnchanged: 'nothing changed',
+        acMinutesShort: 'min',
+        acCompile: 'Build before snapshotting',
+        acCompileHint: 'A snapshot is only taken when the build passes; a failure pauses the session until the next check.',
+        acCompileCommand: 'Build command',
+        acCompileCommandHint: 'Run in the session directory, e.g. dotnet build -nologo. Empty disables the gate.',
+        acCompileTimeout: 'Build timeout (s)',
+        acNone: 'not checked yet',
         archiveSelected: 'Archive selected',
         archiving: 'Archiving…',
         archiveDone: 'Archived',
@@ -824,6 +887,17 @@ window.__ModuleLoader__.load({
      */
     /** How many facts a topic card shows before folding the rest. */
     const WALL_FACTS = 5;
+    /**
+     * How many topic cards the home page carries, and how many it shows before
+     * the list itself folds.
+     *
+     * A store this size has hundreds of topics; drawing them all turned the home
+     * page into a scroll and pushed everything else off screen. The list is
+     * sorted by weight already, so the cap keeps the topics that actually
+     * explain the store and hides the long tail behind one button.
+     */
+    const WALL_MAX_TOPICS = 30;
+    const WALL_FIRST_ROWS = 8;
 
     function groupTopics(topics, facts) {
       const byTopic = new Map();
@@ -868,12 +942,15 @@ window.__ModuleLoader__.load({
      * button, because a topic with 200 facts is a wall of text, not a summary.
      */
     function TopicWallView({ topics, facts, onPick }) {
-      const rows = React.useMemo(() => groupTopics(topics, facts), [topics, facts]);
+      const all = React.useMemo(() => groupTopics(topics, facts), [topics, facts]);
+      const rows = React.useMemo(() => all.slice(0, WALL_MAX_TOPICS), [all]);
       const [open, setOpen] = React.useState(null);
+      const [showAll, setShowAll] = React.useState(false);
       const [expanded, setExpanded] = React.useState({});
       const factsOf = (label) => (Array.isArray(facts) ? facts : []).filter((fact) => fact.topic === label);
 
-      if (rows.length === 0) return h('div', { className: 'ad-card' }, h('div', { className: 'ad-hint' }, t.wallEmpty));
+      if (all.length === 0) return h('div', { className: 'ad-card' }, h('div', { className: 'ad-hint' }, t.wallEmpty));
+      const shown = showAll ? rows : rows.slice(0, WALL_FIRST_ROWS);
 
       return h('div', { className: 'ad-card' },
         h('div', { className: 'ad-row' },
@@ -881,7 +958,7 @@ window.__ModuleLoader__.load({
           h('span', { className: 'ad-hint' }, `${rows.length} ${t.wallTopics} · ${rows.reduce((sum, row) => sum + row.count, 0)} ${t.timelineFacts}`),
         ),
         h('div', { className: 'ad-wall' },
-          rows.map((row) => {
+          shown.map((row) => {
             const kinds = Object.keys(row.kinds).sort();
             const isOpen = open === row.id;
             return h('div', { key: row.id, className: `ad-wall-card${isOpen ? ' ad-wall-card-on' : ''}` },
@@ -919,6 +996,20 @@ window.__ModuleLoader__.load({
             );
           }),
         ),
+        rows.length > WALL_FIRST_ROWS
+          ? h('div', { className: 'ad-wall-foot' },
+            !showAll
+              ? h('button', {
+                  type: 'button',
+                  className: 'ad-btn ad-btn-ghost ad-btn-sm',
+                  onClick: () => setShowAll(true),
+                }, `${t.wallShowAll} ${rows.length}`)
+              : null,
+            all.length > rows.length
+              ? h('span', { className: 'ad-hint' }, `${t.wallCapped} ${all.length}`)
+              : null,
+          )
+          : null,
       );
     }
 
@@ -968,6 +1059,10 @@ window.__ModuleLoader__.load({
       const [retentionPlan, setRetentionPlan] = React.useState(null);
       const [retentionBusy, setRetentionBusy] = React.useState('');
       const [retentionNote, setRetentionNote] = React.useState('');
+      // session snapshots: one git chain per session, off unless enabled
+      const [snapshots, setSnapshots] = React.useState(null);
+      const [snapshotBusy, setSnapshotBusy] = React.useState('');
+      const [snapshotNote, setSnapshotNote] = React.useState('');
       // governance layer: rules / conflicts / adjudication
       const [ruleList, setRuleList] = React.useState([]);
       const [ruleConflicts, setRuleConflicts] = React.useState([]);
@@ -1073,6 +1168,12 @@ window.__ModuleLoader__.load({
           .catch(() => setRetentionPlan(null));
       }, []);
 
+      const loadSnapshots = React.useCallback(() => {
+        return fetchView(API.autocommit)
+          .then((data) => setSnapshots(data ?? null))
+          .catch(() => setSnapshots(null));
+      }, []);
+
 
       React.useEffect(() => {
         loadStatus();
@@ -1083,7 +1184,8 @@ window.__ModuleLoader__.load({
         loadLive();
         loadModels();
         loadRetention();
-      }, [loadStatus, loadSessions, loadMemories, loadSkills, loadMemoryLayer, loadLive, loadModels, loadRetention]);
+        loadSnapshots();
+      }, [loadStatus, loadSessions, loadMemories, loadSkills, loadMemoryLayer, loadLive, loadModels, loadRetention, loadSnapshots]);
 
 
       /**
@@ -1233,6 +1335,22 @@ window.__ModuleLoader__.load({
         }
       };
 
+
+      const runSnapshots = async (force) => {
+        setSnapshotBusy(force ? 'commit' : 'tick');
+        setError('');
+        try {
+          const result = await postJson(API.autocommit, { action: force ? 'commit' : 'tick' });
+          setSnapshots(result?.status ?? null);
+          const made = (result?.results ?? []).filter((row) => row.action === 'commit' || row.action === 'squash').length;
+          setSnapshotNote(force ? `${t.acSnapped}: ${made}` : `${t.acChecked}: ${made}`);
+          await loadSessions();
+        } catch (caught) {
+          setError(String(caught?.message ?? caught));
+        } finally {
+          setSnapshotBusy('');
+        }
+      };
 
       const runArchiveIdle = async () => {
         setArchiving(true);
@@ -1832,6 +1950,106 @@ window.__ModuleLoader__.load({
       const STRENGTH_LABEL = { must: t.ruleStrengthMust, must_not: t.ruleStrengthMustNot, prefer: t.ruleStrengthPrefer, suggest: t.ruleStrengthSuggest };
       const RESOLUTION_LABEL = { prefer_a: t.ruleResolveA, prefer_b: t.ruleResolveB, keep_both: t.ruleResolveBoth, disable_both: t.ruleResolveNone };
 
+      const recipeCool = (reason) => (reason === 'settling'
+        ? t.acCoolSettling
+        : reason === 'compile-failed'
+          ? t.acCoolCompile
+          : reason === 'no-changes'
+            ? t.acCoolUnchanged
+            : reason);
+
+      const snapshotsTab = h('div', { className: 'ad-card' },
+          h('div', { className: 'ad-card-title' }, t.acTitle),
+          h('div', { className: 'ad-fold-body' },
+            h('div', { className: 'ad-hint' }, t.acHint),
+            h(Switch, {
+              checked: snapshots?.enabled === true,
+              label: t.acEnable,
+              hint: t.acEnableHint,
+              onChange: (next) => saveSettings({ autocommitEnabled: next }).then(loadSnapshots),
+            }),
+            h(Switch, {
+              checked: snapshots?.dryRun === true,
+              label: t.acDryRun,
+              hint: t.acDryRunHint,
+              onChange: (next) => saveSettings({ autocommitDryRun: next }).then(loadSnapshots),
+            }),
+            h(Switch, {
+              checked: snapshots?.messageLlm !== false,
+              label: t.acLlm,
+              hint: t.acLlmHint,
+              onChange: (next) => saveSettings({ autocommitMessageLlm: next }).then(loadSnapshots),
+            }),
+            h('div', { className: 'ad-row' },
+              h('span', { className: 'ad-hint', style: { flex: '0 0 auto' } }, t.acActive),
+              h('input', {
+                className: 'ad-input ad-input-num',
+                type: 'number', min: 10, max: 1440,
+                value: snapshots?.activeMinutes ?? settings.autocommitActiveMinutes ?? 180,
+                onChange: (event) => setDraft({ ...settings, autocommitActiveMinutes: Number(event.target.value) || 180 }),
+                onBlur: (event) => saveSettings({ autocommitActiveMinutes: Number(event.target.value) || 180 }).then(loadSnapshots),
+              }),
+              h('span', { className: 'ad-hint', style: { flex: '0 0 auto' } }, t.acMax),
+              h('input', {
+                className: 'ad-input ad-input-num',
+                type: 'number', min: 1, max: 40,
+                value: snapshots?.maxSessions ?? settings.autocommitMaxSessions ?? 6,
+                onChange: (event) => setDraft({ ...settings, autocommitMaxSessions: Number(event.target.value) || 6 }),
+                onBlur: (event) => saveSettings({ autocommitMaxSessions: Number(event.target.value) || 6 }).then(loadSnapshots),
+              }),
+            ),
+            h(Switch, {
+              checked: snapshots?.compileEnabled === true,
+              label: t.acCompile,
+              hint: t.acCompileHint,
+              onChange: (next) => saveSettings({ autocommitCompileEnabled: next }).then(loadSnapshots),
+            }),
+            h('div', { className: 'ad-row' },
+              h('span', { className: 'ad-hint', style: { flex: '0 0 auto' } }, t.acCompileCommand),
+              h('input', {
+                className: 'ad-input',
+                type: 'text',
+                placeholder: 'dotnet build -nologo',
+                value: snapshots?.compileCommand ?? settings.autocommitCompileCommand ?? '',
+                onChange: (event) => setDraft({ ...settings, autocommitCompileCommand: event.target.value }),
+                onBlur: (event) => saveSettings({ autocommitCompileCommand: event.target.value }).then(loadSnapshots),
+              }),
+              h('span', { className: 'ad-hint', style: { flex: '0 0 auto' } }, t.acCompileTimeout),
+              h('input', {
+                className: 'ad-input ad-input-num',
+                type: 'number', min: 10, max: 1800,
+                value: snapshots?.compileTimeoutSeconds ?? settings.autocommitCompileTimeoutSeconds ?? 180,
+                onChange: (event) => setDraft({ ...settings, autocommitCompileTimeoutSeconds: Number(event.target.value) || 180 }),
+                onBlur: (event) => saveSettings({ autocommitCompileTimeoutSeconds: Number(event.target.value) || 180 }).then(loadSnapshots),
+              }),
+            ),
+            h('div', { className: 'ad-hint' }, t.acCompileCommandHint),
+            (snapshots?.sessions ?? []).slice(0, 8).map((row) => h('div', { className: 'ad-subcard', key: row.sessionId },
+              h('div', { className: 'ad-item-title' }, row.label || row.sessionId),
+              h('div', { className: 'ad-hint' }, row.repoRoot || '—'),
+              h('div', { className: 'ad-hint' }, `${t.acReason}: ${row.lastReason || t.acNone}`),
+              row.cooldownReason && Number(row.cooldownRemainingMs) > 0
+                ? h('div', { className: 'ad-hint' },
+                  `${t.acCool} · ${recipeCool(row.cooldownReason)} · ${Math.max(1, Math.ceil(Number(row.cooldownRemainingMs) / 60000))} ${t.acMinutesShort}`)
+                : null,
+            )),
+            (snapshots?.sessions ?? []).length === 0 ? h('div', { className: 'ad-hint' }, t.acEmpty) : null,
+            h('div', { className: 'ad-row' },
+              h('button', {
+                className: 'ad-btn',
+                disabled: snapshotBusy !== '',
+                onClick: () => runSnapshots(false),
+              }, snapshotBusy === 'tick' ? t.acWorking : t.acCheck),
+              h('button', {
+                className: 'ad-btn',
+                disabled: snapshotBusy !== '' || snapshots?.enabled !== true,
+                onClick: () => runSnapshots(true),
+              }, snapshotBusy === 'commit' ? t.acWorking : t.acCommit),
+            ),
+            snapshotNote ? h('div', { className: 'ad-hint' }, snapshotNote) : null,
+          ),
+        );
+
       const settingsTab = h('div', { className: 'ad-card' },
         h('div', { className: 'ad-card-title' }, t.settingsTitle),
         h(Switch, {
@@ -2099,7 +2317,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'ad-sub' }, t.subtitle),
         ),
         h('div', { className: 'ad-tabs' },
-          ['overview', 'sessions', 'memory', 'live', 'skills', 'settings'].map((key) => h('button', {
+          ['overview', 'sessions', 'memory', 'live', 'skills', 'snapshots', 'settings'].map((key) => h('button', {
             type: 'button',
             key,
             className: `ad-tab${tab === key ? ' ad-tab-on' : ''}`,
@@ -2110,6 +2328,7 @@ window.__ModuleLoader__.load({
             live: `${t.tabLive}${(liveStats?.pending ?? 0) > 0 ? ` (${liveStats.pending})` : ''}`,
             memory: `${t.tabMemory}${topicList.length + factList.length > 0 ? ` (${topicList.length + factList.length})` : ''}`,
             skills: `${t.tabSkills}${skillList.length > 0 ? ` (${skillList.length})` : ''}`,
+            snapshots: `${t.tabSnapshots}${(snapshots?.sessions ?? []).length > 0 ? ` (${(snapshots?.sessions ?? []).length})` : ''}`,
             settings: t.tabSettings,
           }[key])),
         ),
@@ -2121,6 +2340,7 @@ window.__ModuleLoader__.load({
         tab === 'memory' ? memoryTab : null,
         tab === 'live' ? liveTab : null,
         tab === 'skills' ? skillsTab : null,
+        tab === 'snapshots' ? snapshotsTab : null,
         tab === 'settings' ? settingsTab : null,
       );
     }

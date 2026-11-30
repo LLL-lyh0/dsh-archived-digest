@@ -19,6 +19,8 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { exec } from 'node:child_process';
+import { promisify } from 'node:util';
 import {
   paths,
   ensureStore,
@@ -30,6 +32,7 @@ import {
   unmirrorSkill,
   remirrorSkill,
   purgeTrash,
+  resolveDshHome,
 } from './lib/memory-store.js';
 import { readUsage, recordLoad, decideMirrorQuota } from './lib/skill-usage.js';
 import { applyCuration, planCuration, CURATION_MERGE_THRESHOLD } from './lib/skill-curate.js';
@@ -42,6 +45,7 @@ import {
   readRetention,
   writeRetention,
   tierOf,
+  isDurableStore,
 } from './lib/retention.js';
 import { packDir, unpackFile, packFileFor, countEntries } from './lib/session-pack.js';
 import { readState, writeState, pushRun } from './lib/state.js';
@@ -58,6 +62,8 @@ import { readCursors, getCursor, cursorStats, cursorLabel } from './lib/live-cur
 import { selfCheck, catalogCost, findRedundantSkills } from './lib/selfcheck.js';
 import { routeCandidates, modelCatalog, completeWithFallback, parseJsonReply } from './lib/llm.js';
 import { sharedRouteHealth } from './lib/route-health.js';
+import { readAutocommit, writeAutocommit, runAutocommitTick } from './lib/autocommit.js';
+import { createGit } from './lib/git.js';
 import {
   readFacts,
   writeFacts,
@@ -118,6 +124,11 @@ const INCREMENTAL_MIN_EVENTS = 40;
  * bounding the worst case once the store grows.
  */
 const DEEP_SCAN_CHAR_BUDGET = 4_000_000;
+/**
+ * A build command is a shell line the user wrote, so it runs through a shell with
+ * a timeout and a bounded buffer: a hung or chatty build must not wedge the timer.
+ */
+const execAsync = promisify(exec);
 const ROUTE_BASE = '/api/dsh-archived-digest';
 /**
  * Build stamp for the running instance. Exposed in /status so a stale host — one
@@ -264,6 +275,46 @@ const DEFAULT_SETTINGS = {
   /** Explicit route; empty = auto-pick among registered providers. */
   provider: '',
   model: '',
+  /**
+   * Snapshot the directory each session is working in.
+   *
+   * Off by default, because this writes commits into the user's own repositories:
+   * discovering that behaviour after the fact is not a switch, it is a surprise.
+   * Once on, the unit is the session — a conversation gets a repository in the
+   * directory it is working in, and the same conversation continues the same chain
+   * when it is resumed days later.
+   */
+  autocommitEnabled: false,
+  /** Report what would be committed without touching the repository. */
+  autocommitDryRun: false,
+  /** Let the distiller's model rewrite the subject line (the body is never rewritten). */
+  autocommitMessageLlm: true,
+  /** How often the snapshot pass looks at active sessions. */
+  autocommitTickSeconds: 30,
+  /**
+   * Create a repository when a session works in a plain directory.
+   *
+   * Scoped to the session's own `cwd` from `session_projcache.json`, never to
+   * "whatever is under the panel's projects": initialising a random directory
+   * because it happened to be open is not a recoverable mistake.
+   */
+  autocommitAutoInit: true,
+  /**
+   * A session still counts as active this long after its last prompt.
+   *
+   * Only active sessions are looked at, because checking `git status` in 411
+   * repositories every thirty seconds is the opposite of cheap — and a session that
+   * has not spoken for three hours has nothing new to snapshot.
+   */
+  autocommitActiveMinutes: 180,
+  /** How many sessions one pass may touch (a busy afternoon can have several). */
+  autocommitMaxSessions: 6,
+    // The build gate is off by default: running a compiler is a side effect on
+    // the user's machine, and the right command differs per project. Turning it on
+    // without a command does nothing, which is the safe reading of "enabled".
+    autocommitCompileEnabled: false,
+    autocommitCompileCommand: '',
+    autocommitCompileTimeoutSeconds: 180,
 };
 
 function settingsFile(storeRoot) {
@@ -1416,10 +1467,22 @@ function buildOps(ctx, storeRootRef) {
 
     let freedBytes = 0;
     let packedBytes = 0;
+    /**
+     * Packing deletes the source directory, so the archive has to outlive the
+     * record. A redirected store — a test fixture, a scratch copy — is removed
+     * by whoever made it, taking the tarball with it and leaving the sessions
+     * gone with no file to restore from. Refuse there; the cold, archive and
+     * digest steps never delete anything, so they still run.
+     */
+    const durableStore = isDurableStore(root, resolveDshHome());
     for (const row of plan.pack.slice(0, Math.min(budget, 20))) {
       const entry = rows.find((item) => item.sessionId === row.sessionId);
       if (!entry || typeof entry.dir !== 'string' || entry.digestedAt == null) {
         summary.results.pack.push({ sessionId: row.sessionId, ok: false, code: 'NOT_READY' });
+        continue;
+      }
+      if (!durableStore) {
+        summary.results.pack.push({ sessionId: row.sessionId, ok: false, code: 'STORE_NOT_DURABLE' });
         continue;
       }
       try {
@@ -1430,9 +1493,6 @@ function buildOps(ctx, storeRootRef) {
           summary.results.pack.push({ sessionId: row.sessionId, ok: false, code: 'ARCHIVE_UNVERIFIED', entries: packed.entries, verified });
           continue;
         }
-        await fs.rm(entry.dir, { recursive: true, force: true });
-        freedBytes += packed.sourceBytes;
-        packedBytes += packed.bytes;
         next.packed[row.sessionId] = {
           at: now.toISOString(),
           file: archiveFile,
@@ -1441,6 +1501,12 @@ function buildOps(ctx, storeRootRef) {
           sourceBytes: packed.sourceBytes,
           entries: packed.entries,
         };
+        // Record before deleting: a crash in between costs a duplicate archive
+        // (harmless), never a deleted session with nothing pointing at it.
+        await writeRetention(root, next);
+        await fs.rm(entry.dir, { recursive: true, force: true });
+        freedBytes += packed.sourceBytes;
+        packedBytes += packed.bytes;
         summary.results.pack.push({ sessionId: row.sessionId, ok: true, bytes: packed.bytes, sourceBytes: packed.sourceBytes, entries: packed.entries });
       } catch (error) {
         summary.results.pack.push({ sessionId: row.sessionId, ok: false, code: 'PACK_FAILED', error: String(error?.message ?? error) });
@@ -1941,13 +2007,341 @@ function buildOps(ctx, storeRootRef) {
   }
 
   /**
+   * Files that would be committed by accident in this kind of directory.
+   *
+   * A first snapshot of a Unity project without an ignore file is a multi-gigabyte
+   * commit of `Library/`; the ignore list is written by the same pass that creates
+   * the repository, and only when the directory has no `.gitignore` yet.
+   */
+  const IGNORE_LISTS = [
+    {
+      marker: (names) => names.has('Assets') && names.has('ProjectSettings'),
+      lines: ['/[Ll]ibrary/', '/[Tt]emp/', '/[Oo]bj/', '/[Bb]uild/', '/[Bb]uilds/', '/[Ll]ogs/', '/User[Ss]ettings/', '*.csproj', '*.sln', '*.user'],
+    },
+    {
+      marker: (names) => names.has('project.godot'),
+      lines: ['.godot/', '/build/', '*.import'],
+    },
+    {
+      marker: (names) => names.has('package.json'),
+      lines: ['node_modules/', 'dist/', '.env', '*.log'],
+    },
+  ];
+
+  async function writeIgnoreIfMissing(cwd) {
+    const file = path.join(cwd, '.gitignore');
+    if (await fs.stat(file).then(() => true).catch(() => false)) return { written: false };
+    let names = new Set();
+    try {
+      names = new Set(await fs.readdir(cwd));
+    } catch {
+      // unreadable directory: fall through to the generic list
+    }
+    const match = IGNORE_LISTS.find((row) => row.marker(names));
+    const lines = match ? match.lines : ['*.log', '.DS_Store', 'Thumbs.db'];
+    await fs.writeFile(file, `${lines.join('\n')}\n`, 'utf8');
+    return { written: true, lines };
+  }
+
+  /**
+   * The sessions worth looking at this pass.
+   *
+   * "Active" is the newest of three clocks, for the same reason the retention ladder
+   * uses four: opening a session without typing leaves its log untouched, so the
+   * mtime alone would call a session idle while it is on screen.
+   */
+  function activeSnapshots({ settings, state, meta, now = Date.now() }) {
+    const rows = listLiveSessions({ ...state, meta }).sessions;
+    const activeMs = Math.max(5, Number(settings.autocommitActiveMinutes) || 180) * 60_000;
+    const out = [];
+    for (const row of rows) {
+      const info = meta[row.sessionId] ?? null;
+      const cwd = String(info?.cwd ?? '');
+      if (cwd === '') continue;
+      const lastUsed = Math.max(
+        Number(row.mtimeMs) || 0,
+        Number(info?.lastPromptAt) || 0,
+        Number(info?.createdAt) || 0,
+      );
+      if (now - lastUsed > activeMs) continue;
+      out.push({
+        sessionId: row.sessionId,
+        cwd,
+        label: String(info?.title ?? '') || path.basename(cwd) || cwd,
+        lastUsed,
+      });
+    }
+    out.sort((a, b) => b.lastUsed - a.lastUsed);
+    return out;
+  }
+
+  /**
+   * Rewrite the subject with the distiller's own model.
+   *
+   * Deliberately the same route list the distiller uses: the user asked for one
+   * model choice, and a second picker would make "which model wrote this" two
+   * different answers. Any failure returns null and the drafted subject stands.
+   */
+  async function refineSnapshotMessage({ draft, changes, branch }) {
+    const settings = await readSettings(storeRoot());
+    const llm = await resolveLlm(ctx);
+    if (llm === null) return null;
+    const routes = await routeCandidates(llm, {
+      ctx,
+      provider: settings.provider,
+      model: settings.model,
+      limit: 3,
+    });
+    if (routes.length === 0) return null;
+    const system = [
+      'You name one commit for a workspace snapshot taken from a coding session.',
+      'Reply with JSON: {"subject": string, "bullets": string[]}.',
+      'The subject must be one line, at most 72 characters, and say what changed.',
+      'Never start the subject with a date or a time: the time is already recorded',
+      'elsewhere. Prefer the language of the change descriptions below.',
+      'Bullets: at most 3, each a short fact about the change. No praise, no plans.',
+    ].join(' ');
+    const stat = (changes.files ?? [])
+      .slice(0, 80)
+      .map((file) => `${file.path} +${file.inserted}/-${file.deleted}`)
+      .join('\n');
+    const user = [
+      `Branch: ${branch || '(none)'}`,
+      `Changed: +${changes.inserted}/-${changes.deleted} in ${(changes.files ?? []).length} files`,
+      '',
+      'Draft message (already correct; improve only the subject if you can):',
+      draft.trimEnd(),
+      '',
+      'Files:',
+      stat,
+    ].join('\n');
+    try {
+      const result = await completeWithFallback(llm, routes, {
+        system,
+        user,
+        maxTokens: 400,
+        purpose: 'autocommit-message',
+      });
+      if (!result || result.ok !== true) return null;
+      const parsed = parseJsonReply(result.text);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** The snapshot record, with each chain joined to the session it belongs to. */
+  async function autocommitStatus() {
+    const root = storeRoot();
+    const settings = await readSettings(root);
+    const state = await readState(root);
+    const meta = sessionUsageMeta();
+    const data = await readAutocommit(root);
+    const now = Date.now();
+    const active = activeSnapshots({ settings, state, meta, now });
+    const activeIds = new Set(active.map((row) => row.sessionId));
+    const rows = [];
+    for (const [sessionId, entry] of Object.entries(data.sessions ?? {})) {
+      const info = meta[sessionId] ?? null;
+      const repoRoot = String(entry.repoRoot ?? info?.cwd ?? '');
+      // Flat rows on purpose: the panel shows these directly, and a nested
+      // `entry` shape made it read `undefined` for the path and the last reason
+      // while the fixture in clienttest had the flat fields. A fixture that is
+      // nicer than the API is a test of the fixture.
+      rows.push({
+        sessionId,
+        cwd: repoRoot,
+        repoRoot,
+        label: String(info?.title ?? '') || path.basename(repoRoot) || sessionId,
+        active: activeIds.has(sessionId),
+        chainCount: Number(entry.chainCount) || 0,
+        lastAutoAt: Number(entry.lastAutoAt) || 0,
+        lastReason: String(entry.lastReason ?? ''),
+        lastMessage: String(entry.lastMessage ?? ''),
+        suspended: entry.suspended === true,
+        cooldownReason: String(entry.cooldownReason ?? ''),
+        cooldownUntil: Number(entry.cooldownUntil) || 0,
+        cooldownRemainingMs: Math.max(0, (Number(entry.cooldownUntil) || 0) - now),
+        lastCompile: entry.lastCompile ?? null,
+      });
+    }
+    rows.sort((a, b) => b.lastAutoAt - a.lastAutoAt);
+    return {
+      ok: true,
+      enabled: settings.autocommitEnabled === true,
+      dryRun: settings.autocommitDryRun === true,
+      messageLlm: settings.autocommitMessageLlm === true,
+      autoInit: settings.autocommitAutoInit === true,
+      activeMinutes: settings.autocommitActiveMinutes,
+      maxSessions: settings.autocommitMaxSessions,
+      tickSeconds: settings.autocommitTickSeconds,
+      compileEnabled: settings.autocommitCompileEnabled === true,
+      compileCommand: String(settings.autocommitCompileCommand ?? ''),
+      compileTimeoutSeconds: Number(settings.autocommitCompileTimeoutSeconds) || 180,
+      activeCount: active.length,
+      tracked: rows.length,
+      legacyProjects: data.legacyProjects ?? 0,
+      sessions: rows.slice(0, 40),
+      pending: active.slice(0, 20),
+      history: (data.history ?? []).slice(0, 20),
+    };
+  }
+
+  /**
+   * One snapshot pass over the active sessions (or just one, when named).
+   *
+   * `force` bypasses the interval — the "snapshot now" button — but never the
+   * safety gates: a merge in progress, staged files, or a dirty set larger than a
+   * snapshot still stops it.
+   */
+  /**
+   * The build gate, when the user asked for one.
+   *
+   * A failing build is the strongest signal that a snapshot would capture a
+   * broken tree, so the gate runs before the commit and turns a failure into a
+   * cooldown rather than a skip: the next tick must not try again immediately.
+   */
+  function autocommitCompileGate(settings) {
+    const command = String(settings.autocommitCompileCommand ?? '').trim();
+    if (settings.autocommitCompileEnabled !== true || command === '') return null;
+    const timeout = Math.max(10, Math.min(1800, Number(settings.autocommitCompileTimeoutSeconds) || 180)) * 1000;
+    return async ({ cwd }) => {
+      const started = Date.now();
+      try {
+        const result = await execAsync(command, { cwd, timeout, maxBuffer: 4 * 1024 * 1024, windowsHide: true });
+        return { ok: true, code: 0, output: String(result.stdout ?? '').slice(-600), ms: Date.now() - started };
+      } catch (error) {
+        const output = String(error?.stdout ?? '') + String(error?.stderr ?? '') + String(error?.message ?? '');
+        return { ok: false, code: Number(error?.code) || 1, output: output.slice(-600), ms: Date.now() - started };
+      }
+    };
+  }
+
+  async function autocommitTick({ session = '', dryRun = null, force = false } = {}) {
+    const root = storeRoot();
+    const settings = await readSettings(root);
+    const state = await readState(root);
+    const meta = sessionUsageMeta();
+    const data = await readAutocommit(root);
+    const now = Date.now();
+    const active = autocommitEnabledCandidates({ session, settings, state, meta, now });
+    const cap = Math.max(1, Math.min(20, Number(settings.autocommitMaxSessions) || 6));
+    let next = { ...data };
+    const results = [];
+    const apply = dryRun === true ? true : settings.autocommitDryRun !== true;
+    // A rehearsal must not compile either: the gate is only useful for the pass
+    // that could actually commit.
+    const compileGate = apply ? autocommitCompileGate(settings) : null;
+
+    for (const candidate of active.slice(0, session === '' ? cap : 1)) {
+      const git = createGit(candidate.cwd);
+      if (!(await git.isRepo())) {
+        if (settings.autocommitAutoInit !== true) {
+          results.push({ ...candidate, action: 'skip', reason: 'not-a-repo' });
+          continue;
+        }
+        // Creating a repository is a side effect on the user's filesystem, so it
+        // needs both switches: the feature on, and this pass actually applying.
+        // A rehearsal reports what it would do and touches nothing.
+        if (!apply) {
+          results.push({ ...candidate, action: 'skip', reason: 'would-init' });
+          continue;
+        }
+        if (settings.autocommitEnabled !== true) {
+          results.push({ ...candidate, action: 'skip', reason: 'disabled' });
+          continue;
+        }
+        try {
+          const made = await git.init();
+          const ignore = await writeIgnoreIfMissing(candidate.cwd);
+          results.push({
+            ...candidate,
+            action: 'init',
+            reason: 'created',
+            branch: made.branch,
+            sha: '',
+            subject: '',
+            ignore: ignore.written ? 'written' : 'kept',
+          });
+        } catch (error) {
+          results.push({ ...candidate, action: 'error', reason: stringifyError(error) });
+        }
+        continue;
+      }
+      try {
+        if (force) {
+          const entry = { ...(next.sessions[candidate.sessionId] ?? {}) };
+          // 1 means "due a very long time ago": the interval check passes without
+          // pretending the chain is fresh.
+          entry.nextDueAt = 1;
+          next = { ...next, sessions: { ...next.sessions, [candidate.sessionId]: entry } };
+        }
+        const outcome = await runAutocommitTick({
+          data: next,
+          session: candidate,
+          git,
+          now,
+          dryRun: !apply,
+          enabled: settings.autocommitEnabled === true,
+          refine: settings.autocommitMessageLlm === true ? refineSnapshotMessage : null,
+          compile: compileGate,
+        });
+        if (outcome.next) next = outcome.next;
+        results.push({
+          sessionId: candidate.sessionId,
+          cwd: candidate.cwd,
+          label: candidate.label,
+          action: outcome.action,
+          reason: outcome.reason,
+          branch: outcome.branch,
+          sha: outcome.sha,
+          subject: outcome.subject,
+          rewritten: outcome.rewritten,
+          dueAt: outcome.dueAt,
+          changes: outcome.changes,
+          cooldownReason: outcome.cooldownReason ?? '',
+          cooldownUntil: outcome.cooldownUntil ?? 0,
+          compile: outcome.compile ?? null,
+        });
+      } catch (error) {
+        results.push({ ...candidate, action: 'error', reason: stringifyError(error) });
+      }
+    }
+
+    const applied = apply && results.some((row) => row.action === 'commit' || row.action === 'squash' || row.action === 'init');
+    if (applied) await writeAutocommit(root, next);
+    return {
+      ok: true,
+      applied,
+      dryRun: !apply,
+      enabled: settings.autocommitEnabled === true,
+      results,
+      history: (next.history ?? []).slice(0, 5),
+    };
+  }
+
+  /** Candidates for one pass: the named session, or every active one. */
+  function autocommitEnabledCandidates({ session, settings, state, meta, now }) {
+    if (session !== '') {
+      const info = meta[session] ?? null;
+      const cwd = String(info?.cwd ?? '');
+      return [{
+        sessionId: session,
+        cwd,
+        label: String(info?.title ?? '') || path.basename(cwd) || cwd,
+        lastUsed: Number(info?.lastPromptAt) || 0,
+      }];
+    }
+    return activeSnapshots({ settings, state, meta, now });
+  }
+
+  /**
    * The catalogue the chat composer lists, plus what this plugin has pinned.
    *
    * Read on demand rather than cached: a provider can be added, signed in or
    * rate-limited between two panel loads, and a stale list would offer a model
    * that no longer routes.
    */
-
   async function modelOptions() {
     const llm = await resolveLlm(ctx);
     const catalog = await modelCatalog(ctx, llm);
@@ -1966,6 +2360,8 @@ function buildOps(ctx, storeRootRef) {
     compact, content,
     // overview 3D view + one-click tidy / archive
     archiveIdle, archiveSessions, retention, restorePacked,
+    // per-session git snapshots (off unless enabled)
+    autocommitStatus, autocommitTick,
     // incremental live capture + self-clean
     digestIncremental, liveCursors, selfCheckNow,
     // host services
@@ -2182,6 +2578,33 @@ function routeHandler(ops) {
           }
           sendJson(res, 200, await ops.retention({ apply: body?.apply === true, max: body?.max }));
           return;
+        case '/autocommit':
+          // GET is the report (chains, active sessions, history). POST is a pass:
+          // `action: 'tick'` looks, `action: 'commit'` bypasses the interval.
+          if (req.method === 'GET' || req.method === 'HEAD') {
+            sendJson(res, 200, await ops.autocommitStatus());
+            return;
+          }
+          if (body?.action === 'save') {
+            sendJson(res, 200, await ops.updateSettings({
+              autocommitEnabled: body?.enabled,
+              autocommitDryRun: body?.dryRun,
+              autocommitMessageLlm: body?.messageLlm,
+              autocommitAutoInit: body?.autoInit,
+              autocommitTickSeconds: body?.tickSeconds,
+            }));
+            return;
+          }
+          if (body?.action === 'tick' || body?.action === 'commit' || body?.action === undefined) {
+            sendJson(res, 200, await ops.autocommitTick({
+              session: typeof body?.session === 'string' ? body.session : '',
+              dryRun: body?.dryRun === true ? true : null,
+              force: body?.action === 'commit' || body?.force === true,
+            }));
+            return;
+          }
+          sendJson(res, 400, { ok: false, code: 'error.input.action', error: `unknown action: ${body?.action}` });
+          return;
         case '/rename':
           sendJson(res, 200, await ops.renameSession(body ?? {}));
           return;
@@ -2233,7 +2656,11 @@ function registerTools(ctx, ops) {
     output: { schema: { type: 'object' }, render: textRender },
     async execute(args) {
       const query = String(args?.query ?? '').trim();
-      if (query === '') return { ok: false, code: 'error.input.query', message: 'query is required' };
+      // An empty query is not "everything": it would return whatever happens to be
+      // first, which reads like an answer. Refuse it instead.
+      if (query === '') {
+        return { ok: false, code: 'error.input.query', message: 'query is required' };
+      }
       if (args?.mode === 'transcript') {
         return ops.content({
           sessionIds: typeof args?.sessionId === 'string' && args.sessionId.trim() !== '' ? [args.sessionId.trim()] : undefined,
@@ -2252,13 +2679,13 @@ function registerTools(ctx, ops) {
 
   ctx.effect(() => ctx.tools.register({
     name: 'working_memory',
-    description: 'Manage this machine\'s long-term working memory: the store grown by distilling past DSH conversations. status = overview + settings; sessions = archived list; digest = distil sessions into memories plus reusable skills and keep their full transcripts; memories/skills/topics/facts = read the store; remember = add a fact through the merge pipeline; compact = one-click tidy (re-cluster topics, merge duplicates, retire stale facts); cleanup = reclaim log disk space (refused unless the full transcript is archived); rules = the rule centre; archive-idle/archive = keep full transcripts of chosen sessions; retention = the graded ladder (cold 3d / archive 7d / digest 3d after archiving / pack 7d after archiving) that turns a huge active list into a small one, and unpacks sessions named in sessionIds; live/live-digest = incremental capture of running sessions. Reading memory is memory_recall\'s job — this tool writes and maintains it.',
+    description: 'Manage this machine\'s long-term working memory: the store grown by distilling past DSH conversations. status = overview + settings; sessions = archived list; digest = distil sessions into memories plus reusable skills and keep their full transcripts; memories/skills/topics/facts = read the store; remember = add a fact through the merge pipeline; compact = one-click tidy (re-cluster topics, merge duplicates, retire stale facts); cleanup = reclaim log disk space (refused unless the full transcript is archived); rules = the rule centre; archive-idle/archive = keep full transcripts of chosen sessions; retention = the graded ladder (cold 3d / archive 7d / digest 3d after archiving / pack 7d after archiving) that turns a huge active list into a small one, and unpacks sessions named in sessionIds; autocommit = report (or with apply, take) a git snapshot of the directory each active session is working in — one chain per session, off unless enabled; live/live-digest = incremental capture of running sessions. Reading memory is memory_recall\'s job — this tool writes and maintains it.',
     parameters: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['status', 'sessions', 'digest', 'cleanup', 'memories', 'skills', 'topics', 'facts', 'remember', 'rules', 'compact', 'organize', 'archive-idle', 'archive', 'retention', 'live', 'live-digest'],
+          enum: ['status', 'sessions', 'digest', 'cleanup', 'memories', 'skills', 'topics', 'facts', 'remember', 'rules', 'compact', 'organize', 'archive-idle', 'archive', 'retention', 'autocommit', 'live', 'live-digest'],
           description: 'status = overview + settings; sessions = archived list; digest = distill sessions into memories and archive their full transcripts; cleanup = reclaim log bytes (refused unless the full transcript is archived); memories/skills = read the store. Memory layer (coarse→fine): topics/facts = consolidated memory; remember = add one fact through the merge pipeline; compact = one-click tidy (re-cluster topics, merge duplicates, retire stale facts); archive-idle = archive full transcripts of sessions not opened for N days; archive = archive specific sessions. Incremental: live = progress of running sessions (read-only cursors); live-digest = digest only the events a running session accumulated since its last pass. Governance: rules = the rule centre (list/add/approve/withdraw/conflicts/resolve/context), where a `rule` object carries the detail. Searching the store is memory_recall, not this.',
         },
         sessionIds: { type: 'array', items: { type: 'string' }, description: 'Target session ids. Omit for digest=next-pending and cleanup=digested-only. live-digest: which running sessions to take.' },
@@ -2266,7 +2693,7 @@ function registerTools(ctx, ops) {
         mode: { type: 'string', enum: ['logs', 'dir', 'trash'], description: 'cleanup mode: logs deletes .zstd payloads only; dir removes the session directory; trash moves it to the store\'s trash.' },
         force: { type: 'boolean', description: 'digest: include already-cleaned sessions. cleanup: allow cleaning sessions with no stored memory (destructive).' },
         detail: { type: 'boolean', description: 'status: also return every digested session id and the full failure rows with attempt logs. Default false — the compact answer is counts plus failures grouped by code, which is what "is anything wrong" needs.' },
-        apply: { type: 'boolean', description: 'selfcheck: actually compact. Default false = report only. Facts are superseded (never deleted) when applied.' },
+        apply: { type: 'boolean', description: 'selfcheck/retention/autocommit: actually do it. Default false reports the plan (selfcheck), the ladder (retention) or the snapshot pass (autocommit) without touching anything.' },
         mergeSkills: { type: 'boolean', description: 'compact/organize: fold near-duplicate skills together. On by default in the background pass; pass false to leave the catalogue alone.' },
         curate: { type: 'boolean', description: 'compact: retire skills that only describe the delegation protocol itself, then fold near-duplicates. Skills that were ever loaded are never retired; removals are archived to skill-trash/.' },
         purgeTrash: { type: 'boolean', description: 'selfcheck: also delete everything in the store\'s trash directory.' },
@@ -2281,8 +2708,8 @@ function registerTools(ctx, ops) {
           type: 'object',
           description: 'rules: the payload. { action: list|add|approve|withdraw|conflicts|resolve|context, text?, type?, strength?, scope?, reason?, condition?, id?, key?, resolution?, maxChars? }. text is the rule body (not the operation); condition is a restricted tree over ontology fields, e.g. {op:"eq",path:"kind",value:"decision"}. resolution is prefer_a|prefer_b|keep_both|disable_both. Adjudicating never deletes a rule.',
         },
+        session: { type: 'string', description: 'autocommit: one session to snapshot, by id. Omit to look at every session active in the last few hours.' },
         days: { type: 'number', description: 'archive-idle: archive sessions not opened for this many days (default 30).' },
-        apply: { type: 'boolean', description: 'retention: actually move sessions down the ladder. Default false returns the plan only.' },
       },
       required: ['action'],
       additionalProperties: false,
@@ -2367,6 +2794,12 @@ function registerTools(ctx, ops) {
             return ops.restorePacked({ sessionIds: args.sessionIds });
           }
           return ops.retention({ apply: args?.apply === true, max: Number(args?.limit) > 0 ? Number(args.limit) : null });
+        case 'autocommit':
+          if (args?.apply !== true) return ops.autocommitStatus();
+          return ops.autocommitTick({
+            session: typeof args?.session === 'string' ? args.session : '',
+            force: true,
+          });
         default:
           return { ok: false, code: 'error.input.action', message: `unknown action: ${args?.action}` };
       }
@@ -2560,6 +2993,45 @@ function startScheduler(ctx, ops, storeRootRef) {
  * queue delay the archive pass — the pass whose entire job is to make the queue
  * smaller.
  */
+/**
+ * The snapshot pass, on its own timer.
+ *
+ * Separate from the digest scheduler for the same reason the ladder is: the digest
+ * queue is paced by model budget and can be busy for an hour, while this pass only
+ * reads status and occasionally writes a commit. Sharing one timer would let a busy
+ * digester delay the snapshots that make a crash cheap.
+ *
+ * The settings are re-read on every tick, so turning the switch off stops the
+ * commits without waiting for a restart.
+ */
+function startAutocommit(ctx, ops, storeRootRef) {
+  ctx.effect(() => {
+    let cancelled = false;
+    let handle = null;
+    const boot = async () => {
+      const settings = await readSettings(storeRootRef.value);
+      if (cancelled) return;
+      const seconds = Math.max(10, Number(settings.autocommitTickSeconds) || 30);
+      handle = setInterval(() => {
+        (async () => {
+          try {
+            const current = await readSettings(storeRootRef.value);
+            if (current.autocommitEnabled !== true) return;
+            await ops.autocommitTick({});
+          } catch (error) {
+            console.warn(`[${NS}] autocommit tick failed:`, error);
+          }
+        })().catch(() => {});
+      }, seconds * 1000);
+    };
+    boot().catch(() => {});
+    return () => {
+      cancelled = true;
+      if (handle !== null) clearInterval(handle);
+    };
+  }, `${NS}: autocommit timer`);
+}
+
 function startRetention(ctx, ops, storeRootRef) {
   ctx.effect(() => {
     let cancelled = false;
@@ -2651,6 +3123,8 @@ async function loadUserMessageFactory() {
 function registerHooks(ctx, ops, storeRootRef) {
   ctx.on('agent/pre-step', async (payload, next) => {
     const decision = await next();
+    // Anything that is not an "enter" decision is somebody else's turn to make —
+    // a halted turn must stay halted.
     if (!decision || decision.kind !== 'enter') return decision;
     if (payload?.signal?.aborted) return decision;
     if (Number.isFinite(payload?.step) && payload.step !== 1) return decision;
@@ -2773,6 +3247,7 @@ export function apply(ctx, config) {
   registerHooks(ctx, ops, storeRootRef);
   startScheduler(ctx, ops, storeRootRef);
   startRetention(ctx, ops, storeRootRef);
+  startAutocommit(ctx, ops, storeRootRef);
 
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
