@@ -128,11 +128,13 @@ check('the page component is a function', typeof pageSlot?.Component === 'functi
   check('the card slices by the cap', wallSource.includes('expanded[row.id] ? undefined : WALL_FACTS'), 'slice present');
   // A store with hundreds of topics turns the home page into a scroll bar, so the
   // wall is capped by weight and only the first rows are drawn until asked.
-  const wallMax = /WALL_MAX_TOPICS = ([0-9]+)/.exec(wallSource);
   const wallFirst = /WALL_FIRST_ROWS = ([0-9]+)/.exec(wallSource);
-  check('the wall is capped at thirty topics', wallMax !== null && Number(wallMax[1]) === 30, wallMax?.[1] ?? 'missing');
-  check('the wall starts with a short list', wallFirst !== null && Number(wallFirst[1]) >= 4 && Number(wallFirst[1]) <= 12, wallFirst?.[1] ?? 'missing');
-  check('the wall can be opened all the way', wallSource.includes('rows.slice(0, WALL_FIRST_ROWS)') && wallSource.includes('all.slice(0, WALL_MAX_TOPICS)') && wallSource.includes('t.wallShowAll'), 'fold wiring present');
+  const wallPage = /WALL_PAGE = ([0-9]+)/.exec(wallSource);
+  check('the wall opens with thirty topics', wallFirst !== null && Number(wallFirst[1]) === 30, wallFirst?.[1] ?? 'missing');
+  check('one click adds another thirty', wallPage !== null && Number(wallPage[1]) === 30, wallPage?.[1] ?? 'missing');
+  check('the wall draws only what is visible', wallSource.includes('all.slice(0, visible)'), 'slice present');
+  check('the wall asks for the next page', wallSource.includes('setVisible(visible + WALL_PAGE)'), 'paging wired');
+  check('the wall can be folded back', wallSource.includes('setVisible(WALL_FIRST_ROWS)') && wallSource.includes('t.wallCollapse'), 'collapse wired');
 }
 
 
@@ -277,6 +279,12 @@ const SNAPSHOT_VIEW = () => ({
   compileEnabled: false,
   compileCommand: '',
   compileTimeoutSeconds: 180,
+  minMinutes: 10,
+  maxMinutes: 60,
+  writingMinutes: 2,
+  compileMinutes: 15,
+  unchangedMinutes: 10,
+  snoozeMinutes: 30,
   sessions: [{
     sessionId: 'session-4f28e944-e024-46f5-9395-5a2abd5fa13c',
     label: 'First',
@@ -285,10 +293,28 @@ const SNAPSHOT_VIEW = () => ({
     cooldownReason: 'compile-failed',
     cooldownRemainingMs: 615000,
   }],
-  history: [],
+  history: [{
+    sha: 'old1',
+    sessionId: 'session-4f28e944-e024-46f5-9395-5a2abd5fa13c',
+    label: 'First',
+    subject: 'chore: 初始提交',
+  }],
+});
+const SNAPSHOT_AFTER_COMMIT = () => ({
+  ...SNAPSHOT_VIEW(),
+  history: [{
+    sha: 'new2',
+    sessionId: 'session-4f28e944-e024-46f5-9395-5a2abd5fa13c',
+    label: 'First',
+    subject: 'feat: 更新 Scripts（+3/−1）',
+  }, ...SNAPSHOT_VIEW().history],
 });
 setRoute('api/dsh-archived-digest/autocommit', ({ method, body }) => (method === 'POST'
-  ? { ok: true, status: SNAPSHOT_VIEW(), results: [{ action: body?.action === 'commit' ? 'commit' : 'scheduled' }] }
+  ? {
+    ok: true,
+    status: body?.action === 'commit' ? SNAPSHOT_AFTER_COMMIT() : SNAPSHOT_VIEW(),
+    results: [{ action: body?.action === 'commit' ? 'commit' : 'scheduled' }],
+  }
   : SNAPSHOT_VIEW()));
 setRoute('api/dsh-archived-digest/rules', ({ query, body }) => {
   if (body?.action && body.action !== 'list') return { ok: true, action: body.action, key: body.key, resolution: body.resolution };
@@ -721,6 +747,9 @@ check('the maintenance fold reports what a tidy changed', /→/.test(foldText) |
 // it names — not the same one twice.
 clickTab('快照');
 await flush();
+check('opening the tab does not re-announce old commits',
+  !MiniReact.textOf(current.tree).includes('已提交'),
+  MiniReact.textOf(current.tree).includes('已提交') ? 'stale notice' : 'quiet on open');
 check('the snapshot tab offers session snapshots',
   MiniReact.textOf(current.tree).includes('自动快照')
     && MiniReact.textOf(current.tree).includes('E:\\UnityHub\\First')
@@ -740,13 +769,50 @@ check('the snapshot button asks for a commit',
   snapshotPosts().some((body) => body.action === 'commit'),
   JSON.stringify(snapshotPosts()));
 const snapshotText = MiniReact.textOf(current.tree);
+check('a landed snapshot raises a notice',
+  snapshotText.includes('已提交') && snapshotText.includes('feat: 更新 Scripts（+3/−1）'),
+  snapshotText.includes('已提交') ? 'notice shown' : 'no notice');
+const laterButton = MiniReact.findAll(current.tree, (node) => node.tag === 'button'
+  && MiniReact.textOf(node).startsWith('延后'))[0];
+check('the notice offers to postpone the snapshot', laterButton !== undefined, 'later button present');
+laterButton?.props?.onClick();
+await flush();
+const snoozeCall = snapshotPosts().find((body) => body.action === 'snooze');
+check('postponing asks the host to wait',
+  Boolean(snoozeCall)
+  && snoozeCall.sessionId === undefined
+  && snoozeCall.session === 'session-4f28e944-e024-46f5-9395-5a2abd5fa13c'
+  && Number(snoozeCall.minutes) > 0,
+  JSON.stringify(snoozeCall ?? null));
 check('a cooling session says why it is not snapshotting',
   snapshotText.includes('冷却中') && snapshotText.includes('编译失败') && snapshotText.includes('11 分钟'),
   snapshotText.includes('冷却中') ? 'cooldown row present' : 'no cooldown row');
 check('the panel offers a build gate',
   snapshotText.includes('提交前先编译') && snapshotText.includes('编译命令'),
   'build gate present');
-const compileSwitch = MiniReact.findAll(current.tree, (node) => node.props.role === 'switch')[3];
+// Find the switch by what it says, not by its position: the panel grows switches.
+// The label is a sibling of the track, so look for the tightest wrapper that holds
+// both the words and a switch, then take the switch inside it.
+const cadenceWraps = MiniReact.findAll(current.tree, (node) => MiniReact.textOf(node).includes('最短间隔（分钟）')
+  && MiniReact.findAll(node, (inner) => inner.tag === 'input').length > 0);
+const cadenceWrap = cadenceWraps[cadenceWraps.length - 1];
+const cadenceInput = cadenceWrap
+  ? MiniReact.findAll(cadenceWrap, (node) => node.tag === 'input')[0]
+  : undefined;
+cadenceInput?.props?.onChange({ target: { value: '5' } });
+await flush();
+const cadenceCall = calls
+  .filter((call) => call.method === 'POST' && call.path === 'api/dsh-archived-digest/settings')
+  .map((call) => { try { return JSON.parse(call.body ?? '{}'); } catch { return {}; } })
+  .find((body) => body.autocommitMinMinutes === 5);
+check('the cadence is editable and saves its own key', Boolean(cadenceCall), JSON.stringify(cadenceCall ?? null));
+
+const compileWraps = MiniReact.findAll(current.tree, (node) => MiniReact.textOf(node).includes('提交前先编译')
+  && MiniReact.findAll(node, (inner) => inner.props && inner.props.role === 'switch').length > 0);
+const compileWrap = compileWraps[compileWraps.length - 1];
+const compileSwitch = compileWrap
+  ? MiniReact.findAll(compileWrap, (node) => node.props && node.props.role === 'switch')[0]
+  : undefined;
 compileSwitch?.props?.onClick();
 await flush();
 const compileCall = calls

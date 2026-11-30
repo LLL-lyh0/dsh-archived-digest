@@ -172,6 +172,26 @@ await check('a branch outside the list is left alone', () => {
 await check('files the user staged are theirs', () => {
   assert.equal(decideCommit({ session, head: 'abc', changes: changes(), staged: ['a.js'] }).reason, 'staged-by-user');
 });
+await check('a postponed session is left alone until the moment passes', () => {
+  const future = Date.now() + 30 * 60_000;
+  // deferredUntil lives in the journal entry (state), not in the session policy.
+  const out = decideCommit({ session, state: { deferredUntil: future }, head: 'abc', changes: changes() });
+  assert.equal(out.reason, 'deferred');
+  assert.equal(out.deferredUntil, future);
+});
+await check('once the postponement expires the ladder resumes', () => {
+  const now = Date.now();
+  const past = now - 60_000;
+  const out = decideCommit({
+    session,
+    state: { deferredUntil: past, nextDueAt: 1, ema: 0 },
+    head: 'abc',
+    changes: changes({ newest: now - 10 * MINUTE }),
+    now,
+  });
+  assert.equal(out.commit, true);
+  assert.equal(out.reason, 'due');
+});
 await check('an empty workspace has nothing to commit', () => {
   assert.equal(decideCommit({ session, head: 'abc', changes: changes({ files: 0, inserted: 0, deleted: 0 }) }).reason, 'no-changes');
 });

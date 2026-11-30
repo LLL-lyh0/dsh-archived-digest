@@ -560,6 +560,15 @@ try {
     'x-dsh-archived-digest': '1',
   });
   const offRows = offPass.json?.results ?? [];
+  // Postpone is a journal write issued by the panel's notice, so it has to be
+  // reachable over HTTP and it has to refuse an id it has never seen.
+  const snoozeUnknown = await call('POST', '/api/dsh-archived-digest/autocommit',
+    { action: 'snooze', session: 'session-never-seen' }, { 'x-dsh-archived-digest': '1' });
+  check('/autocommit refuses to postpone an unknown session',
+    snoozeUnknown.status === 200 && snoozeUnknown.json?.ok === false
+    && snoozeUnknown.json?.code === 'error.input.unknown',
+    JSON.stringify(snoozeUnknown.json ?? null));
+
   check('a disabled pass touches nothing',
     offPass.status === 200
       && offPass.json?.applied === false

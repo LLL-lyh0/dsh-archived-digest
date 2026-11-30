@@ -240,8 +240,9 @@ window.__ModuleLoader__.load({
         timelineFacts: '条事实',
         wallHint: '点击卡片展开这个主题下的事实；每个主题默认显示 5 条，其余折叠。',
         wallMore: '还有',
-        wallShowAll: '展开全部',
-        wallCapped: '按权重只显示前 30 个主题；共',
+        wallMoreTopics: '展开更多',
+        wallRemaining: '还有',
+        wallCollapse: '收起',
         organize: '一键整理',
         organizing: '整理中…',
         organizeDone: '整理完成，退休',
@@ -287,6 +288,17 @@ window.__ModuleLoader__.load({
         acCompileCommand: '编译命令',
         acCompileCommandHint: '在会话目录里执行的命令，例如 dotnet build -nologo。留空表示不启用。',
         acCompileTimeout: '编译超时（秒）',
+        acMin: '最短间隔（分钟）',
+        acMax: '最长间隔（分钟）',
+        acSnooze: '延后时长（分钟）',
+        acCoolWriting: '写入冷却（分钟）',
+        acCoolCompileMinutes: '编译冷却（分钟）',
+        acCoolUnchangedMinutes: '无改动冷却（分钟）',
+        acNotify: '提交后弹出提示',
+        acToasted: '已提交',
+        acLater: '延后',
+        acDeferred: '已延后',
+        acDismiss: '知道了',
         acNone: '尚未检查',
         archiveSelected: '归档所选原文',
         archiving: '归档中…',
@@ -350,8 +362,9 @@ window.__ModuleLoader__.load({
         timelineFacts: 'facts',
         wallHint: 'Click a card to see its facts; five are shown and the rest fold away.',
         wallMore: 'more',
-        wallShowAll: 'show all',
-        wallCapped: 'showing the 30 heaviest topics of',
+        wallMoreTopics: 'show more',
+        wallRemaining: 'remaining',
+        wallCollapse: 'collapse',
         organize: 'Tidy up',
         organizing: 'Tidying…',
         organizeDone: 'Tidied, retired',
@@ -397,6 +410,17 @@ window.__ModuleLoader__.load({
         acCompileCommand: 'Build command',
         acCompileCommandHint: 'Run in the session directory, e.g. dotnet build -nologo. Empty disables the gate.',
         acCompileTimeout: 'Build timeout (s)',
+        acMin: 'Shortest gap (min)',
+        acMax: 'Longest gap (min)',
+        acSnooze: 'Later button (min)',
+        acCoolWriting: 'Writing cooldown (min)',
+        acCoolCompileMinutes: 'Build cooldown (min)',
+        acCoolUnchangedMinutes: 'Unchanged cooldown (min)',
+        acNotify: 'Tell me when a snapshot lands',
+        acToasted: 'committed',
+        acLater: 'Later',
+        acDeferred: 'Postponed',
+        acDismiss: 'Got it',
         acNone: 'not checked yet',
         archiveSelected: 'Archive selected',
         archiving: 'Archiving…',
@@ -888,16 +912,17 @@ window.__ModuleLoader__.load({
     /** How many facts a topic card shows before folding the rest. */
     const WALL_FACTS = 5;
     /**
-     * How many topic cards the home page carries, and how many it shows before
-     * the list itself folds.
+     * How many topic cards the home page shows at first, and how many each
+     * "show more" adds.
      *
      * A store this size has hundreds of topics; drawing them all turned the home
      * page into a scroll and pushed everything else off screen. The list is
-     * sorted by weight already, so the cap keeps the topics that actually
-     * explain the store and hides the long tail behind one button.
+     * sorted by weight already, so the first screen carries the topics that
+     * explain the store and the tail waits behind a button -- thirty at a time,
+     * because one click that reveals everything still lands you in a scroll.
      */
-    const WALL_MAX_TOPICS = 30;
-    const WALL_FIRST_ROWS = 8;
+    const WALL_FIRST_ROWS = 30;
+    const WALL_PAGE = 30;
 
     function groupTopics(topics, facts) {
       const byTopic = new Map();
@@ -943,19 +968,18 @@ window.__ModuleLoader__.load({
      */
     function TopicWallView({ topics, facts, onPick }) {
       const all = React.useMemo(() => groupTopics(topics, facts), [topics, facts]);
-      const rows = React.useMemo(() => all.slice(0, WALL_MAX_TOPICS), [all]);
       const [open, setOpen] = React.useState(null);
-      const [showAll, setShowAll] = React.useState(false);
+      const [visible, setVisible] = React.useState(WALL_FIRST_ROWS);
       const [expanded, setExpanded] = React.useState({});
       const factsOf = (label) => (Array.isArray(facts) ? facts : []).filter((fact) => fact.topic === label);
 
       if (all.length === 0) return h('div', { className: 'ad-card' }, h('div', { className: 'ad-hint' }, t.wallEmpty));
-      const shown = showAll ? rows : rows.slice(0, WALL_FIRST_ROWS);
+      const shown = all.slice(0, visible);
 
       return h('div', { className: 'ad-card' },
         h('div', { className: 'ad-row' },
           h('div', { className: 'ad-card-title', style: { flex: '1 1 auto' } }, t.wallTitle),
-          h('span', { className: 'ad-hint' }, `${rows.length} ${t.wallTopics} · ${rows.reduce((sum, row) => sum + row.count, 0)} ${t.timelineFacts}`),
+          h('span', { className: 'ad-hint' }, `${all.length} ${t.wallTopics} · ${all.reduce((sum, row) => sum + row.count, 0)} ${t.timelineFacts}`),
         ),
         h('div', { className: 'ad-wall' },
           shown.map((row) => {
@@ -996,17 +1020,24 @@ window.__ModuleLoader__.load({
             );
           }),
         ),
-        rows.length > WALL_FIRST_ROWS
+        all.length > WALL_FIRST_ROWS
           ? h('div', { className: 'ad-wall-foot' },
-            !showAll
+            all.length > visible
               ? h('button', {
                   type: 'button',
                   className: 'ad-btn ad-btn-ghost ad-btn-sm',
-                  onClick: () => setShowAll(true),
-                }, `${t.wallShowAll} ${rows.length}`)
+                  onClick: () => setVisible(visible + WALL_PAGE),
+                }, `${t.wallMoreTopics} · ${Math.min(all.length - visible, WALL_PAGE)}`)
               : null,
-            all.length > rows.length
-              ? h('span', { className: 'ad-hint' }, `${t.wallCapped} ${all.length}`)
+            all.length > visible
+              ? h('span', { className: 'ad-hint' }, `${t.wallRemaining} ${all.length - visible}`)
+              : null,
+            visible > WALL_FIRST_ROWS
+              ? h('button', {
+                  type: 'button',
+                  className: 'ad-btn ad-btn-ghost ad-btn-sm',
+                  onClick: () => setVisible(WALL_FIRST_ROWS),
+                }, t.wallCollapse)
               : null,
           )
           : null,
@@ -1063,6 +1094,10 @@ window.__ModuleLoader__.load({
       const [snapshots, setSnapshots] = React.useState(null);
       const [snapshotBusy, setSnapshotBusy] = React.useState('');
       const [snapshotNote, setSnapshotNote] = React.useState('');
+      const [toast, setToast] = React.useState(null);
+      // The sha the notice has already spoken for. A poll must not re-announce a
+      // commit the user has already seen (or dismissed).
+      const seenSha = React.useRef('');
       // governance layer: rules / conflicts / adjudication
       const [ruleList, setRuleList] = React.useState([]);
       const [ruleConflicts, setRuleConflicts] = React.useState([]);
@@ -1168,11 +1203,30 @@ window.__ModuleLoader__.load({
           .catch(() => setRetentionPlan(null));
       }, []);
 
+      /**
+       * Say something when a snapshot lands that the user has not seen.
+       *
+       * Called from the poll and from a manual run: a commit is news either way.
+       * The first sight of history only records what was already there, so opening
+       * the panel never re-announces old commits.
+       */
+      const announce = React.useCallback((data) => {
+        const latest = (data?.history ?? [])[0];
+        if (!latest || !latest.sha || latest.sha === seenSha.current) return;
+        const first = seenSha.current === '';
+        seenSha.current = latest.sha;
+        if (!first && data?.notify !== false) setToast(latest);
+      }, []);
+
       const loadSnapshots = React.useCallback(() => {
         return fetchView(API.autocommit)
-          .then((data) => setSnapshots(data ?? null))
+          .then((data) => {
+            setSnapshots(data ?? null);
+            announce(data);
+            return data;
+          })
           .catch(() => setSnapshots(null));
-      }, []);
+      }, [announce]);
 
 
       React.useEffect(() => {
@@ -1186,6 +1240,16 @@ window.__ModuleLoader__.load({
         loadRetention();
         loadSnapshots();
       }, [loadStatus, loadSessions, loadMemories, loadSkills, loadMemoryLayer, loadLive, loadModels, loadRetention, loadSnapshots]);
+
+      // Yet another interval, on purpose: the host commits on its own timer, and a
+      // panel that only refreshes when clicked would hide the thing it is for.
+      React.useEffect(() => {
+        const handle = setInterval(() => { loadSnapshots().catch(() => {}); }, 15000);
+        // A panel that is gone must not keep the process alive (the test harness runs
+        // in node, where a live timer is a hang, not a background refresh).
+        if (handle && typeof handle.unref === 'function') handle.unref();
+        return () => clearInterval(handle);
+      }, [loadSnapshots]);
 
 
       /**
@@ -1336,12 +1400,31 @@ window.__ModuleLoader__.load({
       };
 
 
+      /**
+       * Postpone this session's next snapshot.
+       *
+       * The notice exists because a snapshot can arrive at a bad moment; the button
+       * has to move the moment, not just dismiss the notice.
+       */
+      const snoozeToast = async (minutes) => {
+        if (!toast?.sessionId) { setToast(null); return; }
+        try {
+          await postJson(API.autocommit, { action: 'snooze', session: toast.sessionId, minutes });
+          setSnapshotNote(`${t.acDeferred}: ${minutes} ${t.acMinutesShort}`);
+          setToast(null);
+          await loadSnapshots();
+        } catch (caught) {
+          setError(String(caught?.message ?? caught));
+        }
+      };
+
       const runSnapshots = async (force) => {
         setSnapshotBusy(force ? 'commit' : 'tick');
         setError('');
         try {
           const result = await postJson(API.autocommit, { action: force ? 'commit' : 'tick' });
           setSnapshots(result?.status ?? null);
+          announce(result?.status ?? null);
           const made = (result?.results ?? []).filter((row) => row.action === 'commit' || row.action === 'squash').length;
           setSnapshotNote(force ? `${t.acSnapped}: ${made}` : `${t.acChecked}: ${made}`);
           await loadSessions();
@@ -1998,6 +2081,57 @@ window.__ModuleLoader__.load({
                 onBlur: (event) => saveSettings({ autocommitMaxSessions: Number(event.target.value) || 6 }).then(loadSnapshots),
               }),
             ),
+            h('div', { className: 'ad-row' },
+              h('span', { className: 'ad-hint', style: { flex: '0 0 auto' } }, t.acMin),
+              h('input', {
+                className: 'ad-input ad-input-num',
+                type: 'number', min: 1, max: 240,
+                value: snapshots?.minMinutes ?? 10,
+                onChange: (event) => saveSettings({ autocommitMinMinutes: Number(event.target.value) || 10 }).then(loadSnapshots),
+              }),
+              h('span', { className: 'ad-hint', style: { flex: '0 0 auto' } }, t.acMax),
+              h('input', {
+                className: 'ad-input ad-input-num',
+                type: 'number', min: 1, max: 1440,
+                value: snapshots?.maxMinutes ?? 60,
+                onChange: (event) => saveSettings({ autocommitMaxMinutes: Number(event.target.value) || 60 }).then(loadSnapshots),
+              }),
+              h('span', { className: 'ad-hint', style: { flex: '0 0 auto' } }, t.acSnooze),
+              h('input', {
+                className: 'ad-input ad-input-num',
+                type: 'number', min: 1, max: 1440,
+                value: snapshots?.snoozeMinutes ?? 30,
+                onChange: (event) => saveSettings({ autocommitSnoozeMinutes: Number(event.target.value) || 30 }).then(loadSnapshots),
+              }),
+            ),
+            h('div', { className: 'ad-row' },
+              h('span', { className: 'ad-hint', style: { flex: '0 0 auto' } }, t.acCoolWriting),
+              h('input', {
+                className: 'ad-input ad-input-num',
+                type: 'number', min: 0, max: 120,
+                value: snapshots?.writingMinutes ?? 2,
+                onChange: (event) => saveSettings({ autocommitWritingMinutes: Number(event.target.value) || 0 }).then(loadSnapshots),
+              }),
+              h('span', { className: 'ad-hint', style: { flex: '0 0 auto' } }, t.acCoolCompileMinutes),
+              h('input', {
+                className: 'ad-input ad-input-num',
+                type: 'number', min: 0, max: 720,
+                value: snapshots?.compileMinutes ?? 15,
+                onChange: (event) => saveSettings({ autocommitCompileMinutes: Number(event.target.value) || 0 }).then(loadSnapshots),
+              }),
+              h('span', { className: 'ad-hint', style: { flex: '0 0 auto' } }, t.acCoolUnchangedMinutes),
+              h('input', {
+                className: 'ad-input ad-input-num',
+                type: 'number', min: 0, max: 720,
+                value: snapshots?.unchangedMinutes ?? 10,
+                onChange: (event) => saveSettings({ autocommitUnchangedMinutes: Number(event.target.value) || 0 }).then(loadSnapshots),
+              }),
+            ),
+            h(Switch, {
+              checked: snapshots?.notify !== false,
+              label: t.acNotify,
+              onChange: (next) => saveSettings({ autocommitNotify: next }).then(loadSnapshots),
+            }),
             h(Switch, {
               checked: snapshots?.compileEnabled === true,
               label: t.acCompile,
@@ -2342,6 +2476,29 @@ window.__ModuleLoader__.load({
         tab === 'skills' ? skillsTab : null,
         tab === 'snapshots' ? snapshotsTab : null,
         tab === 'settings' ? settingsTab : null,
+        // The notice is deliberately outside the tab switch: a snapshot that lands
+        // while the user is on another tab is exactly the case it exists for.
+        toast ? h('div', {
+          key: 'snapshot-toast',
+          className: 'ad-toast',
+          style: {
+            position: 'fixed', right: '16px', bottom: '16px', width: '320px', zIndex: 40,
+            border: '1px solid rgba(120,160,200,0.45)', borderRadius: '10px',
+            background: 'rgba(20,26,34,0.96)', padding: '10px 12px',
+            boxShadow: '0 8px 24px rgba(0,0,0,0.45)',
+          },
+        },
+          h('div', { className: 'ad-item-title' }, `${toast.label || toast.cwd || toast.sessionId} · ${t.acToasted}`),
+          h('div', { className: 'ad-hint', style: { margin: '4px 0 8px' } }, toast.subject ?? ''),
+          h('div', { className: 'ad-row' },
+            h('button', {
+              type: 'button',
+              className: 'ad-btn ad-btn-ghost ad-btn-sm',
+              onClick: () => snoozeToast(Number(snapshots?.snoozeMinutes) || 30),
+            }, `${t.acLater} · ${Number(snapshots?.snoozeMinutes) || 30} ${t.acMinutesShort}`),
+            h('button', { type: 'button', className: 'ad-btn ad-btn-sm', onClick: () => setToast(null) }, t.acDismiss),
+          ),
+        ) : null,
       );
     }
 

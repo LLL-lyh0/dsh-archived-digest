@@ -108,6 +108,13 @@ $DSH_HOME/archived-digest/
 | `autocommitCompileEnabled` | `false` | 提交前先编译：跑编译器是对用户机器的副作用，默认关 |
 | `autocommitCompileCommand` | `''` | 编译命令（在会话目录里执行），留空时即使开关打开也不跑 |
 | `autocommitCompileTimeoutSeconds` | `180` | 编译超时，夹在 10–1800 秒；超时按失败处理并进入冷却 |
+| `autocommitMinMinutes` | `10` | 间隔下限：改动很密时会收缩到这里 |
+| `autocommitMaxMinutes` | `60` | 间隔上限：闲着的时候最多等这么久 |
+| `autocommitWritingMinutes` | `2` | 写入冷却：还在写文件的会话先不动 |
+| `autocommitCompileMinutes` | `15` | 编译失败冷却：只有开发者能修好它，到点再试 |
+| `autocommitUnchangedMinutes` | `10` | 无改动冷却：树一变就醒，不靠钟 |
+| `autocommitSnoozeMinutes` | `30` | 弹窗里「延后」一次推后多久 |
+| `autocommitNotify` | `true` | 提交落地时在面板右下角弹一次提示（一次提交只弹一次） |
 | `selfCheckPurgeTrash` | `false` | 整理时是否清空回收站 |
 | `maxSourceChars` | `14000` | 送给模型的原始转录上限（从尾部往前截，结论在尾部） |
 | `maxTokens` | `2400` | 模型输出上限 |
@@ -272,7 +279,11 @@ autosave: dsh-archived-digest · session session-4f28e944-… · 2026-11-29T14:0
 
 **共用模型**意味着没有第二份 `provider`/`model` 设置：面板里只有设置页的那个「提炼模型」下拉，快照的改写请求就走它。
 
-**真仓库验收**：`scripts/autocommit-test.mjs` 在临时目录里 `git init`，走完「空库不写 → 第一次快照 → 第二次折并（`status` 为空、文件进 HEAD）→ 演练不动 HEAD → 用户提交断链并把下一次推后一个间隔 → 另一个会话开自己的链 → 静默窗口挂起与恢复」，46 项；`scripts/autocommit-mutate.mjs` 的 11 个变异全部转红。
+**提交落地时会弹一次提示，而且可以延后**。快照是后台发生的，所以它必须自己出声：面板每 15 秒轮询一次 journal，看到 `history[0].sha` 变了就弹一张固定右下角的卡片，写明哪个项目、哪条提交信息，并给两个按钮——「知道了」和「延后 · 30 分钟」。延后不是关掉提示：它把 `deferredUntil` 写进 journal，决策里 `deferred` 排在安全门之后、冷却之前（merge 正在进行比「等一会」更重要），到点自动恢复，下一次快照成功时把它清零。首次打开面板只记录已有历史，不会把旧提交当成新闻重播。
+
+**节奏是设置，不是常量**：最短/最长间隔、三种冷却、延后时长、是否弹窗都在快照页可改，宿主的 `autocommitTick` 每次 tick 重读并夹取（`clampMinutes`，越界回落默认），策略层只接收一个已经夹好的 `interval`/`cooldown` 对象。
+
+**真仓库验收**：`scripts/autocommit-test.mjs` 在临时目录里 `git init`，走完「空库不写 → 第一次快照 → 第二次折并（`status` 为空、文件进 HEAD）→ 演练不动 HEAD → 用户提交断链并把下一次推后一个间隔 → 另一个会话开自己的链 → 静默窗口挂起与恢复」，53 项；`scripts/autocommit-mutate.mjs` 的 15 个、`scripts/snapshot-mutate.mjs` 的 5 个变异全部转红（后者专门盯「延后不生效」「打开面板重播旧提交」「节奏存错键」「延后按钮不延后」「路由缺分支」）。
 
 ## 实时会话：为什么「刚聊完的」原来不在范围内
 
@@ -548,8 +559,8 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:58902/api/dsh-archived
 
 ```bash
 node scripts/selftest.mjs      # 解码 / 提炼 / 清理 / JSON 修复 / 截断收缩 / 去噪，23 项
-node scripts/hosttest.mjs      # 假 ctx 挂载整个 Host（含两个工具、自动召回钩子、治理层、整理开关、技能折入、目录配额路由与加载计数、status 精简与 detail、排空批次策略、模型目录与路由顺序、分级回收预览与净释放口径、会话快照的开关/定时器/编译门默认值），127 项
-node scripts/clienttest.mjs    # 迷你 React 渲染面板（含 7 个 tab）+ 主题卡片墙的折叠 + 目录配额读数 + 模型下拉 + 分级回收卡 + 快照 tab（冷却说明与编译门），128 项
+node scripts/hosttest.mjs      # 假 ctx 挂载整个 Host（含两个工具、自动召回钩子、治理层、整理开关、技能折入、目录配额路由与加载计数、status 精简与 detail、排空批次策略、模型目录与路由顺序、分级回收预览与净释放口径、会话快照的开关/定时器/编译门默认值/延后路由），128 项
+node scripts/clienttest.mjs    # 迷你 React 渲染面板（含 7 个 tab）+ 主题卡片墙的折叠 + 目录配额读数 + 模型下拉 + 分级回收卡 + 快照 tab（冷却说明、编译门、落地弹窗与延后按钮、节奏输入），135 项
 node scripts/memorytest.mjs    # 事实合并 / 时效 / 主题 / 检索 / 单一相关性下限 / 台账缓存，33 项
 node scripts/tiers-test.mjs    # 四层召回 / 原文扫描 / 一键整理 / 归档闲置，18 项
 node scripts/livetest.mjs      # 实时会话范围 / 静默窗口 / 清理不变式，21 项
@@ -577,8 +588,9 @@ node scripts/turnbudget-mutate.mjs  # 注入块预算与台账缓存的 5 个反
 node scripts/scheduler-mutate.mjs    # 排空策略（阔批 / 免等 / 续跑）的 8 个反向验证
 node scripts/catalog-mutate.mjs      # 模型目录来源 / 去重键 / pinned 优先 / 退化路径的 8 个反向验证
 node scripts/retention-mutate.mjs    # 分级回收的 11 个反向验证（含「未提炼就打包」「打包不校验条目」「改写列表不备份」）
-node scripts/autocommit-test.mjs     # 会话快照：间隔曲线 / 消息不是日期 / 会话链与折并 / 安全门 / 三类冷却与唤醒 / 编译门 / 真仓库 commit-amend 与断链，51 项
+node scripts/autocommit-test.mjs     # 会话快照：间隔曲线 / 消息不是日期 / 会话链与折并 / 安全门 / 三类冷却与唤醒 / 延后与恢复 / 编译门 / 真仓库 commit-amend 与断链，53 项
 node scripts/autocommit-mutate.mjs   # 会话快照的 15 个反向验证（含「别的会话折进我的链」「折并只改消息不暂存」「演练也提交」「冷却永远不生效」「编译失败照样提交」）
+node scripts/snapshot-mutate.mjs     # 弹窗与延后的 5 个反向验证（延后无效 / 重播旧提交 / 存错键 / 按钮不延后 / 路由缺分支）
 node scripts/e2e.mjs          # 真实归档会话（63.6 MB / 4063 轮）走完提炼 → 事实 → 主题
 node scripts/livee2e.mjs      # 真实未归档会话（27 MB / 501 轮）同样走完整条路
 node scripts/seqprobe.mjs <session-id>  # 打印该会话的 seq 水位线与 compaction 取证
@@ -608,7 +620,10 @@ node scripts/reopen-truncated.mjs # 把「其实是被截断」的 PARSE_FAILED 
 
 权威加权也验过。`recall` 给 `searchFacts` 传 `authorityWeight: 2`，让「用户确认过的话」压过「模型猜的、但恰好词更像的一条」。这条测试刻意让低权威的那条**更贴题**：于是不加权时它以 `relevance` 领先，加权后必须被反超。把 `lib/facts.js` 里那行 `score += (authorityRank(factAuthority(fact)) / 6) * authorityWeight;` 注释掉，用例立刻报「the user-stated fact should lead once authority is weighted」；恢复后转绿。权重为 0 时必须与旧行为逐字节一致，这一条也一并断言，免得默认调用方被悄悄改排序。
 
-## 四十八个实现上的坑（都已在代码里处理）
+## 四十九个实现上的坑（都已在代码里处理）
+
+**一个 15 秒的刷新定时器会让无头测试永远不退出。** 面板加了轮询之后，
+`node scripts/clienttest.mjs` 从 6 秒变成 240 秒超时：定时器让 node 的事件循环一直有活干，脚本跑完也不退出。修法不是删轮询，而是 `if (handle && typeof handle.unref === 'function') handle.unref();` —— 浏览器里 `setInterval` 返回数字、没有 `unref`，所以这行只在 node 里生效，正好是需要的方向。同类问题还有「测试里 `await` 一个永不 resolve 的 promise」和「忘了 `clearInterval`」，判断方法一样：看进程是「还在跑」还是「已经跑完但不退出」。
 
 **zstd 日志是多帧追加的。** `zstdDecompressSync(整个文件)` 和流式解码都**只吐出第一帧**——一个 16703 字节的文件只解出 211 字节，看起来像"日志是空的"。正确做法是按 magic bytes `28 b5 2f fd` 切帧逐段解压（`lib/session-log.js` 的 `decodeZstdFrames`）。
 

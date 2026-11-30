@@ -62,7 +62,7 @@ import { readCursors, getCursor, cursorStats, cursorLabel } from './lib/live-cur
 import { selfCheck, catalogCost, findRedundantSkills } from './lib/selfcheck.js';
 import { routeCandidates, modelCatalog, completeWithFallback, parseJsonReply } from './lib/llm.js';
 import { sharedRouteHealth } from './lib/route-health.js';
-import { readAutocommit, writeAutocommit, runAutocommitTick } from './lib/autocommit.js';
+import { DEFAULT_COOLDOWN, DEFAULT_INTERVAL, readAutocommit, writeAutocommit, runAutocommitTick } from './lib/autocommit.js';
 import { createGit } from './lib/git.js';
 import {
   readFacts,
@@ -309,6 +309,22 @@ const DEFAULT_SETTINGS = {
   autocommitActiveMinutes: 180,
   /** How many sessions one pass may touch (a busy afternoon can have several). */
   autocommitMaxSessions: 6,
+  /**
+   * The cadence the panel owns.
+   *
+   * Measured lines decide where in [min, max] the next snapshot sits; the numbers
+   * being settings means the panel and the policy can never disagree.
+   */
+  autocommitMinMinutes: 10,
+  autocommitMaxMinutes: 60,
+  /** How long each kind of "not now" holds a session. */
+  autocommitWritingMinutes: 2,
+  autocommitCompileMinutes: 15,
+  autocommitUnchangedMinutes: 10,
+  /** How long the notice's "later" button defers a session. */
+  autocommitSnoozeMinutes: 30,
+  /** Tell the user when a snapshot lands, instead of leaving it to be discovered. */
+  autocommitNotify: true,
     // The build gate is off by default: running a compiler is a side effect on
     // the user's machine, and the right command differs per project. Turning it on
     // without a command does nothing, which is the safe reading of "enabled".
@@ -2162,6 +2178,8 @@ function buildOps(ctx, storeRootRef) {
         cooldownReason: String(entry.cooldownReason ?? ''),
         cooldownUntil: Number(entry.cooldownUntil) || 0,
         cooldownRemainingMs: Math.max(0, (Number(entry.cooldownUntil) || 0) - now),
+        deferredUntil: Number(entry.deferredUntil) || 0,
+        deferredRemainingMs: Math.max(0, (Number(entry.deferredUntil) || 0) - now),
         lastCompile: entry.lastCompile ?? null,
       });
     }
@@ -2178,6 +2196,13 @@ function buildOps(ctx, storeRootRef) {
       compileEnabled: settings.autocommitCompileEnabled === true,
       compileCommand: String(settings.autocommitCompileCommand ?? ''),
       compileTimeoutSeconds: Number(settings.autocommitCompileTimeoutSeconds) || 180,
+      minMinutes: Number(settings.autocommitMinMinutes) || 10,
+      maxMinutes: Number(settings.autocommitMaxMinutes) || 60,
+      writingMinutes: Number(settings.autocommitWritingMinutes) || 2,
+      compileMinutes: Number(settings.autocommitCompileMinutes) || 15,
+      unchangedMinutes: Number(settings.autocommitUnchangedMinutes) || 10,
+      snoozeMinutes: Number(settings.autocommitSnoozeMinutes) || 30,
+      notify: settings.autocommitNotify !== false,
       activeCount: active.length,
       tracked: rows.length,
       legacyProjects: data.legacyProjects ?? 0,
@@ -2201,6 +2226,38 @@ function buildOps(ctx, storeRootRef) {
    * broken tree, so the gate runs before the commit and turns a failure into a
    * cooldown rather than a skip: the next tick must not try again immediately.
    */
+  /** One number from settings, held inside a range the policy can live with. */
+  function clampMinutes(value, low, high, fallback) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return fallback;
+    return Math.max(low, Math.min(high, Math.round(number)));
+  }
+
+  /**
+   * Push one session's next snapshot back without touching its chain.
+   *
+   * The notice's "later" button: the snapshot is not wrong, it is in the way.
+   * Recorded in the journal so the decision survives a restart; cleared by the
+   * next snapshot.
+   */
+  async function autocommitSnooze({ session = '', minutes = 0 } = {}) {
+    const root = storeRoot();
+    const id = String(session ?? '');
+    if (id === '') return { ok: false, code: 'error.input.session', message: 'session is required' };
+    const settings = await readSettings(root);
+    const data = await readAutocommit(root);
+    const entry = data.sessions?.[id];
+    if (!entry) return { ok: false, code: 'error.input.unknown', message: `no snapshot record for ${id}` };
+    const span = clampMinutes(minutes || settings.autocommitSnoozeMinutes, 1, 1440, 30);
+    const now = Date.now();
+    const next = {
+      ...data,
+      sessions: { ...data.sessions, [id]: { ...entry, deferredUntil: now + span * 60_000, deferredAt: now, deferredMinutes: span } },
+    };
+    await writeAutocommit(root, next);
+    return { ok: true, sessionId: id, minutes: span, deferredUntil: next.sessions[id].deferredUntil };
+  }
+
   function autocommitCompileGate(settings) {
     const command = String(settings.autocommitCompileCommand ?? '').trim();
     if (settings.autocommitCompileEnabled !== true || command === '') return null;
@@ -2232,8 +2289,18 @@ function buildOps(ctx, storeRootRef) {
     // A rehearsal must not compile either: the gate is only useful for the pass
     // that could actually commit.
     const compileGate = apply ? autocommitCompileGate(settings) : null;
+    // The panel's numbers, not this file's defaults: the cadence and the cooldowns
+    // are settings, so what the panel shows is what the policy uses.
+    const interval = { ...DEFAULT_INTERVAL, minMinutes: clampMinutes(settings.autocommitMinMinutes, 1, 240, DEFAULT_INTERVAL.minMinutes), maxMinutes: clampMinutes(settings.autocommitMaxMinutes, 1, 1440, DEFAULT_INTERVAL.maxMinutes) };
+    if (interval.maxMinutes < interval.minMinutes) interval.maxMinutes = interval.minMinutes;
+    const cooldown = {
+      writingMinutes: clampMinutes(settings.autocommitWritingMinutes, 0, 120, DEFAULT_COOLDOWN.writingMinutes),
+      compileMinutes: clampMinutes(settings.autocommitCompileMinutes, 0, 720, DEFAULT_COOLDOWN.compileMinutes),
+      unchangedMinutes: clampMinutes(settings.autocommitUnchangedMinutes, 0, 720, DEFAULT_COOLDOWN.unchangedMinutes),
+    };
 
     for (const candidate of active.slice(0, session === '' ? cap : 1)) {
+      const target = { ...candidate, interval, cooldown };
       const git = createGit(candidate.cwd);
       if (!(await git.isRepo())) {
         if (settings.autocommitAutoInit !== true) {
@@ -2278,7 +2345,7 @@ function buildOps(ctx, storeRootRef) {
         }
         const outcome = await runAutocommitTick({
           data: next,
-          session: candidate,
+          session: target,
           git,
           now,
           dryRun: !apply,
@@ -2361,7 +2428,7 @@ function buildOps(ctx, storeRootRef) {
     // overview 3D view + one-click tidy / archive
     archiveIdle, archiveSessions, retention, restorePacked,
     // per-session git snapshots (off unless enabled)
-    autocommitStatus, autocommitTick,
+    autocommitStatus, autocommitTick, autocommitSnooze,
     // incremental live capture + self-clean
     digestIncremental, liveCursors, selfCheckNow,
     // host services
@@ -2592,6 +2659,13 @@ function routeHandler(ops) {
               autocommitMessageLlm: body?.messageLlm,
               autocommitAutoInit: body?.autoInit,
               autocommitTickSeconds: body?.tickSeconds,
+            }));
+            return;
+          }
+          if (body?.action === 'snooze') {
+            sendJson(res, 200, await ops.autocommitSnooze({
+              session: typeof body?.session === 'string' ? body.session : '',
+              minutes: body?.minutes,
             }));
             return;
           }
