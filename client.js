@@ -2213,7 +2213,11 @@ window.__ModuleLoader__.load({
                       ? `${t.acCool} · ${recipeCool(session.cooldownReason)} · ${Math.max(1, Math.ceil(Number(session.cooldownRemainingMs) / 60000))} ${t.acMinutesShort}`
                       : (Number(session.deferredRemainingMs) > 0
                         ? t.acDeferred
-                        : (session.active ? t.acLive : (session.lastReason ? recipeReason(session.lastReason) : '')))),
+                        : (session.active
+                          ? t.acLive
+                          : (session.lastReason
+                            ? recipeReason(session.lastReason)
+                            : (session.lastUsed ? relativeDate(new Date(session.lastUsed).toISOString()) : ''))))),
                   )),
                 ),
                 project.sessions.length > 3

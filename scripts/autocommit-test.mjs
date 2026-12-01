@@ -27,6 +27,7 @@ import {
   isOurCommit,
   mergeIntoChain,
   nextIntervalMinutes,
+  projectCandidate,
   readAutocommit,
   runAutocommitTick,
   sessionOf,
@@ -279,6 +280,40 @@ await check('a corrupt record is empty, not fatal', async () => {
   await writeFile(join(store, 'autocommit.json'), '{oops');
   const back = await readAutocommit(store);
   assert.equal(Object.keys(back.sessions).length, 0);
+});
+
+// ── the project wall ────────────────────────────────────────────────────────
+
+await check('a session with no directory is not a project', () => {
+  assert.strictEqual(projectCandidate({ sessionId: 'session-a', mtimeMs: 5 }, null), null);
+  assert.strictEqual(projectCandidate({ sessionId: 'session-a' }, { cwd: '   ' }), null);
+});
+
+await check('a session that names a directory becomes a card', () => {
+  const card = projectCandidate(
+    { sessionId: 'session-a', mtimeMs: 5 },
+    { cwd: 'E:\\UnityHub\\First', title: 'First', lastPromptAt: 9, createdAt: 3 },
+    { now: 100 },
+  );
+  assert.strictEqual(card.cwd, 'E:\\UnityHub\\First');
+  assert.strictEqual(card.label, 'First');
+  assert.strictEqual(card.lastUsed, 9);
+  assert.strictEqual(card.active, false);
+});
+
+await check('an untitled session is labelled by its directory name', () => {
+  const card = projectCandidate(
+    { sessionId: 'session-b' },
+    { cwd: 'E:\\Godot\\Project\\ModularWarShip3D', title: '   ' },
+  );
+  assert.strictEqual(card.label, 'ModularWarShip3D');
+});
+
+await check('the newest of the three clocks is the one that counts', () => {
+  const created = projectCandidate({ sessionId: 's', mtimeMs: 1 }, { cwd: 'D:\\a', createdAt: 7, lastPromptAt: 2 });
+  const prompted = projectCandidate({ sessionId: 's', mtimeMs: 40 }, { cwd: 'D:\\a', createdAt: 7, lastPromptAt: 41 });
+  assert.strictEqual(created.lastUsed, 7);
+  assert.strictEqual(prompted.lastUsed, 41);
 });
 
 // ── a real repository ───────────────────────────────────────────────────────

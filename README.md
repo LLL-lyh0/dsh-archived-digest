@@ -281,13 +281,15 @@ autosave: dsh-archived-digest · session session-4f28e944-… · 2026-11-29T14:0
 
 **面板第一眼看到的是「它在维护哪些目录」，不是开关。** 快照页顶部是一排项目卡片，一格一个工作目录：目录名、完整路径、几条链（`提交 4`）、几个活跃会话（`活跃 2`），以及最近一条快照的主题；某个会话在冷却或被延后时，卡上直接写明「冷却中 · 编译失败 · 11 分钟」。一个目录下会话多于三个时折叠成「还有 N」，点开再看——和主题卡片墙同一套折叠方式。
 
+**静默时段也列**：卡片来自「最近活跃的会话」和「journal 里已有链的会话」的并集，但只按活跃度筛会把一个开着、今晚没干活的目录也漏掉——面板于是又变回空的。所以只要会话元数据里有工作目录，它就进墙，只是不标「活跃」、改成显示「3 天前」。
+
 **为什么是「目录」而不是「会话」**：原来的列表一行一个会话，同一个仓库出现好几次，而真正要回答的问题（「它在维护哪些项目」）反而看不见；更糟的是它只列 journal 里**已经提交过**的会话，于是第一次打开时整块是空的——这正是「我无从得知它在维护什么」的来由。现在卡片来自和调度器同一份候选清单（`activeSnapshots`：最近活跃、且元数据里有 `identity.cwd` 的会话），再加上 journal 里已有链的会话，两者取并集再按目录归组。
 
 **提交落地时会弹一次提示，而且可以延后**。快照是后台发生的，所以它必须自己出声：面板每 15 秒轮询一次 journal，看到 `history[0].sha` 变了就弹一张固定右下角的卡片，写明哪个项目、哪条提交信息，并给两个按钮——「知道了」和「延后 · 30 分钟」。延后不是关掉提示：它把 `deferredUntil` 写进 journal，决策里 `deferred` 排在安全门之后、冷却之前（merge 正在进行比「等一会」更重要），到点自动恢复，下一次快照成功时把它清零。首次打开面板只记录已有历史，不会把旧提交当成新闻重播。
 
 **节奏是设置，不是常量**：最短/最长间隔、三种冷却、延后时长、是否弹窗都在快照页可改，宿主的 `autocommitTick` 每次 tick 重读并夹取（`clampMinutes`，越界回落默认），策略层只接收一个已经夹好的 `interval`/`cooldown` 对象。
 
-**真仓库验收**：`scripts/autocommit-test.mjs` 在临时目录里 `git init`，走完「空库不写 → 第一次快照 → 第二次折并（`status` 为空、文件进 HEAD）→ 演练不动 HEAD → 用户提交断链并把下一次推后一个间隔 → 另一个会话开自己的链 → 静默窗口挂起与恢复」，53 项；`scripts/autocommit-mutate.mjs` 的 15 个、`scripts/snapshot-mutate.mjs` 的 5 个变异全部转红（后者专门盯「延后不生效」「打开面板重播旧提交」「节奏存错键」「延后按钮不延后」「路由缺分支」）。
+**真仓库验收**：`scripts/autocommit-test.mjs` 在临时目录里 `git init`，走完「空库不写 → 第一次快照 → 第二次折并（`status` 为空、文件进 HEAD）→ 演练不动 HEAD → 用户提交断链并把下一次推后一个间隔 → 另一个会话开自己的链 → 静默窗口挂起与恢复」，57 项；`scripts/autocommit-mutate.mjs` 的 18 个、`scripts/snapshot-mutate.mjs` 的 5 个变异全部转红（后者专门盯「延后不生效」「打开面板重播旧提交」「节奏存错键」「延后按钮不延后」「路由缺分支」）。
 
 ## 实时会话：为什么「刚聊完的」原来不在范围内
 
@@ -564,7 +566,7 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:58902/api/dsh-archived
 ```bash
 node scripts/selftest.mjs      # 解码 / 提炼 / 清理 / JSON 修复 / 截断收缩 / 去噪，23 项
 node scripts/hosttest.mjs      # 假 ctx 挂载整个 Host（含两个工具、自动召回钩子、治理层、整理开关、技能折入、目录配额路由与加载计数、status 精简与 detail、排空批次策略、模型目录与路由顺序、分级回收预览与净释放口径、会话快照的开关/定时器/编译门默认值/延后路由/按目录归组的项目墙），131 项
-node scripts/clienttest.mjs    # 迷你 React 渲染面板（含 7 个 tab）+ 主题卡片墙的折叠 + 目录配额读数 + 模型下拉 + 分级回收卡 + 快照 tab（项目卡片墙与折叠、冷却说明、编译门、落地弹窗与延后按钮、节奏输入），140 项
+node scripts/clienttest.mjs    # 迷你 React 渲染面板（含 7 个 tab）+ 主题卡片墙的折叠 + 目录配额读数 + 模型下拉 + 分级回收卡 + 快照 tab（项目卡片墙与折叠、冷却说明、编译门、落地弹窗与延后按钮、节奏输入），142 项
 node scripts/memorytest.mjs    # 事实合并 / 时效 / 主题 / 检索 / 单一相关性下限 / 台账缓存，33 项
 node scripts/tiers-test.mjs    # 四层召回 / 原文扫描 / 一键整理 / 归档闲置，18 项
 node scripts/livetest.mjs      # 实时会话范围 / 静默窗口 / 清理不变式，21 项
@@ -592,8 +594,8 @@ node scripts/turnbudget-mutate.mjs  # 注入块预算与台账缓存的 5 个反
 node scripts/scheduler-mutate.mjs    # 排空策略（阔批 / 免等 / 续跑）的 8 个反向验证
 node scripts/catalog-mutate.mjs      # 模型目录来源 / 去重键 / pinned 优先 / 退化路径的 8 个反向验证
 node scripts/retention-mutate.mjs    # 分级回收的 11 个反向验证（含「未提炼就打包」「打包不校验条目」「改写列表不备份」）
-node scripts/autocommit-test.mjs     # 会话快照：间隔曲线 / 消息不是日期 / 会话链与折并 / 安全门 / 三类冷却与唤醒 / 延后与恢复 / 编译门 / 真仓库 commit-amend 与断链，53 项
-node scripts/autocommit-mutate.mjs   # 会话快照的 15 个反向验证（含「别的会话折进我的链」「折并只改消息不暂存」「演练也提交」「冷却永远不生效」「编译失败照样提交」）
+node scripts/autocommit-test.mjs     # 会话快照：间隔曲线 / 消息不是日期 / 会话链与折并 / 安全门 / 三类冷却与唤醒 / 延后与恢复 / 编译门 / 项目卡片的资格与三钟取新 / 真仓库 commit-amend 与断链，57 项
+node scripts/autocommit-mutate.mjs   # 会话快照的 18 个反向验证（含「别的会话折进我的链」「折并只改消息不暂存」「演练也提交」「冷却永远不生效」「编译失败照样提交」「无目录也算项目」「取单一时钟」）
 node scripts/snapshot-mutate.mjs     # 弹窗、延后与项目墙的 8 个反向验证（延后无效 / 重播旧提交 / 存错键 / 按钮不延后 / 路由缺分支 / 不按目录归组 / 新库空白 / 卡片折不回去）
 node scripts/e2e.mjs          # 真实归档会话（63.6 MB / 4063 轮）走完提炼 → 事实 → 主题
 node scripts/livee2e.mjs      # 真实未归档会话（27 MB / 501 轮）同样走完整条路

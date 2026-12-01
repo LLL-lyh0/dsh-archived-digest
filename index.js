@@ -62,7 +62,7 @@ import { readCursors, getCursor, cursorStats, cursorLabel } from './lib/live-cur
 import { selfCheck, catalogCost, findRedundantSkills } from './lib/selfcheck.js';
 import { routeCandidates, modelCatalog, completeWithFallback, parseJsonReply } from './lib/llm.js';
 import { sharedRouteHealth } from './lib/route-health.js';
-import { DEFAULT_COOLDOWN, DEFAULT_INTERVAL, readAutocommit, writeAutocommit, runAutocommitTick } from './lib/autocommit.js';
+import { DEFAULT_COOLDOWN, DEFAULT_INTERVAL, projectCandidate, readAutocommit, writeAutocommit, runAutocommitTick } from './lib/autocommit.js';
 import { createGit } from './lib/git.js';
 import {
   readFacts,
@@ -2195,26 +2195,50 @@ function buildOps(ctx, storeRootRef) {
      */
     const known = new Map(rows.map((row) => [row.sessionId, row]));
     const wall = [...rows];
+    const blank = (candidate, isActive) => ({
+      sessionId: candidate.sessionId,
+      cwd: candidate.cwd,
+      repoRoot: candidate.cwd,
+      label: candidate.label,
+      active: isActive,
+      lastUsed: Number(candidate.lastUsed) || 0,
+      chainCount: 0,
+      lastAutoAt: 0,
+      lastReason: '',
+      lastMessage: '',
+      suspended: false,
+      cooldownReason: '',
+      cooldownUntil: 0,
+      cooldownRemainingMs: 0,
+      deferredUntil: 0,
+      deferredRemainingMs: 0,
+      lastCompile: null,
+    });
     for (const candidate of active) {
       if (known.has(candidate.sessionId)) continue;
-      wall.push({
-        sessionId: candidate.sessionId,
-        cwd: candidate.cwd,
-        repoRoot: candidate.cwd,
-        label: candidate.label,
-        active: true,
-        chainCount: 0,
-        lastAutoAt: 0,
-        lastReason: '',
-        lastMessage: '',
-        suspended: false,
-        cooldownReason: '',
-        cooldownUntil: 0,
-        cooldownRemainingMs: 0,
-        deferredUntil: 0,
-        deferredRemainingMs: 0,
-        lastCompile: null,
-      });
+      wall.push(blank(candidate, true));
+    }
+    /**
+     * Quiet hours still need an answer.
+     *
+     * "Active" means "would be snapshotted this tick", and on an evening with no
+     * recent work that is nobody — which made the wall look like the feature was
+     * off. The sessions that carry a working directory are the projects this is
+     * in charge of, whether or not anything changed tonight, so they are listed
+     * too, marked inactive and capped so the panel stays readable.
+     */
+    const seenRoots = new Set(wall.map((row) => row.repoRoot));
+    let stale = 0;
+    for (const row of listLiveSessions({ ...state, meta }).sessions) {
+      if (stale >= 40) break;
+      if (known.has(row.sessionId)) continue;
+      if (wall.some((entry) => entry.sessionId === row.sessionId)) continue;
+      const info = meta[row.sessionId] ?? null;
+      const candidate = projectCandidate(row, info, { now });
+      if (candidate === null) continue;
+      wall.push(blank(candidate, false));
+      seenRoots.add(candidate.cwd);
+      stale += 1;
     }
     const groups = new Map();
     for (const row of wall) {
@@ -2235,6 +2259,7 @@ function buildOps(ctx, storeRootRef) {
         sessionId: row.sessionId,
         label: row.label,
         active: row.active === true,
+        lastUsed: Number(row.lastUsed) || 0,
         chainCount: row.chainCount,
         lastAutoAt: row.lastAutoAt,
         lastReason: row.lastReason,

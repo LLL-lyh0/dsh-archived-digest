@@ -105,6 +105,28 @@ const MUTATIONS = [
     from: '  const due = Number(state.nextDueAt) || 0;',
     to: '  const due = 1;',
   },
+  {
+    name: 'a session with no directory still becomes a card',
+    expect: 'a session with no directory is not a project',
+    from: "  if (cwd === '') return null;",
+    to: '  if (false) return null;',
+  },
+  {
+    name: 'an untitled session keeps the blank title',
+    expect: 'an untitled session is labelled by its directory name',
+    from: "    label: String(meta?.title ?? '').trim() || basename(cwd) || cwd,",
+    to: "    label: String(meta?.title ?? ''),",
+  },
+  {
+    name: 'the age of a card is taken from one clock only',
+    expect: 'the newest of the three clocks is the one that counts',
+    from: '  const lastUsed = Math.max('
+      + String.fromCharCode(10) + '    Number(row?.mtimeMs) || 0,'
+      + String.fromCharCode(10) + '    Number(meta?.lastPromptAt) || 0,'
+      + String.fromCharCode(10) + '    Number(meta?.createdAt) || 0,'
+      + String.fromCharCode(10) + '  );',
+    to: '  const lastUsed = Number(meta?.createdAt) || 0;',
+  },
 ];
 
 const original = readFileSync(target, 'utf8');
