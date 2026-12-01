@@ -8,10 +8,11 @@
  * alone only rewrites the message.
  */
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createGit, runGit } from '../lib/git.js';
+import { sessionDirectories } from '../lib/inventory.js';
 import {
   DEFAULT_COOLDOWN,
   DEFAULT_SQUASH,
@@ -28,6 +29,7 @@ import {
   mergeIntoChain,
   nextIntervalMinutes,
   projectCandidate,
+  slugOf,
   readAutocommit,
   runAutocommitTick,
   sessionOf,
@@ -280,6 +282,34 @@ await check('a corrupt record is empty, not fatal', async () => {
   await writeFile(join(store, 'autocommit.json'), '{oops');
   const back = await readAutocommit(store);
   assert.equal(Object.keys(back.sessions).length, 0);
+});
+
+await check('a workspace path has exactly one slug', () => {
+  assert.strictEqual(slugOf('C:\\Users\\TGL\\Desktop\\FKTool'), '--C-Users-TGL-Desktop-FKTool--');
+  assert.strictEqual(slugOf('D:\\DeepSeekHarness'), '--D-DeepSeekHarness--');
+  assert.strictEqual(slugOf('E:/UnityHub/First/'), '--E-UnityHub-First--');
+  assert.strictEqual(slugOf(''), '');
+});
+
+await check('a stale cache is not the only source of directories', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'ac-dsh-'));
+  await mkdir(join(home, 'storages'), { recursive: true });
+  await writeFile(join(home, 'storages', 'workspace.json'), JSON.stringify({
+    tables: { workspaces: { w1: { path: 'E:\\UnityHub\\First', title: 'First', sessionIds: ['session-a', 'session-b'] } } },
+  }), 'utf8');
+  const previous = process.env.DSH_HOME;
+  process.env.DSH_HOME = home;
+  try {
+    const seen = sessionDirectories({});
+    assert.strictEqual(seen.bySession.get('session-a')?.cwd, 'E:\\UnityHub\\First');
+    assert.strictEqual(seen.bySession.get('session-b')?.title, 'First');
+    assert.strictEqual(seen.bySlug.get('--E-UnityHub-First--')?.cwd, 'E:\\UnityHub\\First');
+    assert.strictEqual(seen.bySession.size, 2);
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = previous;
+    await rm(home, { recursive: true, force: true });
+  }
 });
 
 // ── the project wall ────────────────────────────────────────────────────────

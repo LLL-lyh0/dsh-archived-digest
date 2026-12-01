@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, '..');
-const target = join(root, 'lib', 'autocommit.js');
+const defaultTarget = join(root, 'lib', 'autocommit.js');
 
 const MUTATIONS = [
   {
@@ -127,11 +127,29 @@ const MUTATIONS = [
       + String.fromCharCode(10) + '  );',
     to: '  const lastUsed = Number(meta?.createdAt) || 0;',
   },
+  {
+    name: 'a trailing separator leaves a doubled dash',
+    expect: 'a workspace path has exactly one slug',
+    from: ".replace(/-+$/, '')}--`;",
+    to: '}--`;',
+  },
+  {
+    name: 'the workspace tables are ignored',
+    expect: 'a stale cache is not the only source of directories',
+    file: 'lib/inventory.js',
+    from: '  for (const row of Object.values(tables)) {',
+    to: '  for (const row of []) {',
+  },
 ];
 
-const original = readFileSync(target, 'utf8');
-const backup = `${target}.bak-mutate`;
-writeFileSync(backup, original, 'utf8');
+const originals = new Map();
+function originalOf(mutation) {
+  const file = mutation.file ? join(root, mutation.file) : defaultTarget;
+  if (!originals.has(file)) originals.set(file, readFileSync(file, 'utf8'));
+  return { file, text: originals.get(file) };
+}
+const backup = `${defaultTarget}.bak-mutate`;
+writeFileSync(backup, readFileSync(defaultTarget, 'utf8'), 'utf8');
 
 function runSuite() {
   try {
@@ -152,18 +170,19 @@ function summaryOf(output) {
 
 let missed = 0;
 for (const mutation of MUTATIONS) {
-  const hits = original.split(mutation.from).length - 1;
+  const { file, text } = originalOf(mutation);
+  const hits = text.split(mutation.from).length - 1;
   if (hits !== 1) {
     console.log(` MISS ${mutation.name} — anchor matched ${hits} times`);
     missed += 1;
     continue;
   }
-  writeFileSync(target, original.split(mutation.from).join(mutation.to), 'utf8');
+  writeFileSync(file, text.split(mutation.from).join(mutation.to), 'utf8');
   let output = '';
   try {
     output = runSuite();
   } finally {
-    writeFileSync(target, original, 'utf8');
+    writeFileSync(file, text, 'utf8');
   }
   const summary = summaryOf(output);
   if (summary.includes(mutation.expect)) {

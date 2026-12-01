@@ -36,7 +36,7 @@ import {
 } from './lib/memory-store.js';
 import { readUsage, recordLoad, decideMirrorQuota } from './lib/skill-usage.js';
 import { applyCuration, planCuration, CURATION_MERGE_THRESHOLD } from './lib/skill-curate.js';
-import { listArchivedSessions, listLiveSessions, totalLogBytes, findSessionDir, sessionUsageMeta, rewriteArchivedIds } from './lib/inventory.js';
+import { listArchivedSessions, listLiveSessions, totalLogBytes, findSessionDir, sessionDirectories, sessionUsageMeta, rewriteArchivedIds } from './lib/inventory.js';
 import {
   DEFAULT_RETENTION,
   emptyRetention,
@@ -2152,6 +2152,14 @@ function buildOps(ctx, storeRootRef) {
     const settings = await readSettings(root);
     const state = await readState(root);
     const meta = sessionUsageMeta();
+    // `session_projcache.json` is a cache the host rewrites on its own schedule,
+    // and on this machine it had gone two months stale — which left the wall empty
+    // even though the sessions were right there. The workspace tables name both the
+    // path and the sessions that lived in it, so they get the final word.
+    for (const [sessionId, hit] of sessionDirectories(meta).bySession) {
+      const prior = meta[sessionId] ?? { createdAt: 0, lastPromptAt: 0, title: null, cwd: '' };
+      meta[sessionId] = { ...prior, cwd: prior.cwd || hit.cwd, title: prior.title ?? hit.title };
+    }
     const data = await readAutocommit(root);
     const now = Date.now();
     const active = activeSnapshots({ settings, state, meta, now });

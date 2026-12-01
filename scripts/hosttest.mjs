@@ -577,12 +577,17 @@ try {
   }), 'utf8');
   const wallStatus = await call('GET', '/api/dsh-archived-digest/autocommit');
   const wallProjects = wallStatus.json?.projects ?? [];
+  // The store this test seeds is not the only project on the wall — discovery
+  // also reads the real home, exactly as it does on the user's machine. So the
+  // assertion names the group it seeded instead of assuming it is alone.
+  const seededRepo = join(storeRoot, 'repo');
+  const seededProject = wallProjects.find((project) => project.repoRoot === seededRepo);
   check('/autocommit groups sessions into projects',
-    wallProjects.length === 1 && (wallProjects[0]?.sessions ?? []).length === 2,
+    (seededProject?.sessions ?? []).length === 2,
     JSON.stringify(wallProjects.map((project) => [project.label, project.sessions.length])));
   check('a project card counts its chains',
-    wallProjects[0]?.chainCount === 3 && wallProjects[0]?.activeCount >= 0,
-    JSON.stringify(wallProjects[0]?.chainCount ?? null));
+    seededProject?.chainCount === 3 && seededProject?.activeCount >= 0,
+    JSON.stringify(seededProject?.chainCount ?? null));
   // Discovery is what keeps a fresh store from being an empty panel: the journal
   // only knows sessions that already committed.
   const wallSource = await readFile(new URL('../index.js', import.meta.url), 'utf8');
