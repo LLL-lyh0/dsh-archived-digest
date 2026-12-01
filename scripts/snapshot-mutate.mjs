@@ -31,6 +31,24 @@ const cases = [
     to: `          if (false) {`,
     run: 'scripts/hosttest.mjs', expect: '/autocommit refuses to postpone an unknown session',
   },
+  {
+    name: 'projects are not grouped by directory', file: 'index.js',
+    from: '      const key = row.repoRoot || row.sessionId;',
+    to: '      const key = row.sessionId;',
+    run: 'scripts/hosttest.mjs', expect: '/autocommit groups sessions into projects',
+  },
+  {
+    name: 'a fresh store shows no projects', file: 'index.js',
+    from: '    for (const candidate of active) {',
+    to: '    for (const candidate of []) {',
+    run: 'scripts/hosttest.mjs', expect: 'the wall also lists sessions with no journal entry',
+  },
+  {
+    name: 'a crowded project card cannot be unfolded', file: 'client.js',
+    from: '              const sessions = open ? project.sessions : project.sessions.slice(0, 3);',
+    to: '              const sessions = project.sessions;',
+    run: 'scripts/clienttest.mjs', expect: 'a crowded project folds the rest of its sessions',
+  },
 ];
 
 let bad = 0;

@@ -296,6 +296,10 @@ window.__ModuleLoader__.load({
         acCoolUnchangedMinutes: '无改动冷却（分钟）',
         acNotify: '提交后弹出提示',
         acToasted: '已提交',
+        acLive: '活跃',
+        acChain: '提交',
+        acMore: '还有',
+        acCollapse: '收起',
         acLater: '延后',
         acDeferred: '已延后',
         acDismiss: '知道了',
@@ -418,6 +422,10 @@ window.__ModuleLoader__.load({
         acCoolUnchangedMinutes: 'Unchanged cooldown (min)',
         acNotify: 'Tell me when a snapshot lands',
         acToasted: 'committed',
+        acLive: 'active',
+        acChain: 'commits',
+        acMore: 'more',
+        acCollapse: 'collapse',
         acLater: 'Later',
         acDeferred: 'Postponed',
         acDismiss: 'Got it',
@@ -684,6 +692,15 @@ window.__ModuleLoader__.load({
 .ad-stat-label{font-size:10.5px;color:var(--dsw-alias-label-tertiary,#a0a0a0)}
 .ad-subcard{margin-top:12px;padding:11px 12px;border-radius:9px;background:var(--dsw-alias-bg-l2,#141414);border:0.5px solid var(--dsw-alias-border-l1,#3a3a3a);display:flex;flex-direction:column;gap:9px}
 .ad-subcard-title{font-size:12px;font-weight:600;color:var(--dsw-alias-label-primary,#eee)}
+.ad-snap-wall{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px;margin:12px 0}
+.ad-snap-card{padding:11px 12px;border-radius:9px;background:var(--dsw-alias-bg-l2,#141414);border:0.5px solid var(--dsw-alias-border-l1,#3a3a3a);display:flex;flex-direction:column;gap:6px;min-width:0}
+.ad-snap-head{display:flex;align-items:baseline;gap:7px;flex-wrap:wrap}
+.ad-snap-title{font-size:12.5px;font-weight:600;color:var(--dsw-alias-label-primary,#eee);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+.ad-snap-tags{display:flex;gap:4px;flex-wrap:wrap}
+.ad-snap-path{font-size:10.5px;color:var(--dsw-alias-label-tertiary,#a0a0a0);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,Menlo,Consolas,monospace}
+.ad-snap-subject{font-size:11.5px;color:var(--dsw-alias-label-secondary,#c8c8c8);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ad-snap-sessions{display:flex;flex-direction:column;gap:3px;margin-top:2px}
+.ad-snap-session{font-size:10.5px;color:var(--dsw-alias-label-tertiary,#a0a0a0);display:flex;justify-content:space-between;gap:8px}
 .ad-check-row{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--dsw-alias-label-secondary,#c8c8c8);cursor:pointer;padding:5px 0}
 .ad-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:10px 0}
 .ad-kv{display:grid;grid-template-columns:auto 1fr;gap:5px 12px;font-size:11.5px;align-items:baseline}
@@ -1094,6 +1111,7 @@ window.__ModuleLoader__.load({
       const [snapshots, setSnapshots] = React.useState(null);
       const [snapshotBusy, setSnapshotBusy] = React.useState('');
       const [snapshotNote, setSnapshotNote] = React.useState('');
+      const [openProjects, setOpenProjects] = React.useState({});
       const [toast, setToast] = React.useState(null);
       // The sha the notice has already spoken for. A poll must not re-announce a
       // commit the user has already seen (or dismissed).
@@ -2041,6 +2059,10 @@ window.__ModuleLoader__.load({
             ? t.acCoolUnchanged
             : reason);
 
+      // One place that turns a decision code into words, so a new reason does not
+      // have to be spelled out at every call site.
+      const recipeReason = (reason) => (reason === 'deferred' ? t.acDeferred : recipeCool(reason));
+
       const snapshotsTab = h('div', { className: 'ad-card' },
           h('div', { className: 'ad-card-title' }, t.acTitle),
           h('div', { className: 'ad-fold-body' },
@@ -2158,16 +2180,50 @@ window.__ModuleLoader__.load({
               }),
             ),
             h('div', { className: 'ad-hint' }, t.acCompileCommandHint),
-            (snapshots?.sessions ?? []).slice(0, 8).map((row) => h('div', { className: 'ad-subcard', key: row.sessionId },
-              h('div', { className: 'ad-item-title' }, row.label || row.sessionId),
-              h('div', { className: 'ad-hint' }, row.repoRoot || '—'),
-              h('div', { className: 'ad-hint' }, `${t.acReason}: ${row.lastReason || t.acNone}`),
-              row.cooldownReason && Number(row.cooldownRemainingMs) > 0
-                ? h('div', { className: 'ad-hint' },
-                  `${t.acCool} · ${recipeCool(row.cooldownReason)} · ${Math.max(1, Math.ceil(Number(row.cooldownRemainingMs) / 60000))} ${t.acMinutesShort}`)
-                : null,
-            )),
-            (snapshots?.sessions ?? []).length === 0 ? h('div', { className: 'ad-hint' }, t.acEmpty) : null,
+            // One card per directory, because the question is "which projects is
+            // this maintaining" — a flat session list made the same project appear
+            // once per session and hid the ones that had not committed yet.
+            (snapshots?.projects ?? []).length === 0 ? h('div', { className: 'ad-hint' }, t.acEmpty) : null,
+            h('div', { className: 'ad-snap-wall' }, (snapshots?.projects ?? []).map((project) => {
+              const key = project.repoRoot || project.label;
+              const open = openProjects[key] === true;
+              const sessions = open ? project.sessions : project.sessions.slice(0, 3);
+              return h('div', { className: 'ad-snap-card', key },
+                h('div', { className: 'ad-snap-head' },
+                  h('div', { className: 'ad-snap-title', title: project.repoRoot }, project.label || project.repoRoot),
+                  h('div', { className: 'ad-snap-tags' },
+                    project.activeCount > 0 ? h('span', { className: 'ad-tag' }, `${t.acLive} ${project.activeCount}`) : null,
+                    project.chainCount > 0 ? h('span', { className: 'ad-tag' }, `${t.acChain} ${project.chainCount}`) : null,
+                    project.deferredCount > 0 ? h('span', { className: 'ad-tag' }, t.acDeferred) : null,
+                    project.coolingCount > 0 ? h('span', { className: 'ad-tag' }, t.acCool) : null,
+                  ),
+                ),
+                h('div', { className: 'ad-snap-path', title: project.repoRoot }, project.repoRoot || '—'),
+                project.lastReason
+                  ? h('div', { className: 'ad-hint' }, `${t.acReason}: ${recipeReason(project.lastReason)}`)
+                  : null,
+                project.lastMessage
+                  ? h('div', { className: 'ad-snap-subject', title: project.lastMessage },
+                    String(project.lastMessage).split(String.fromCharCode(10))[0])
+                  : null,
+                h('div', { className: 'ad-snap-sessions' },
+                  sessions.map((session) => h('div', { className: 'ad-snap-session', key: session.sessionId },
+                    h('span', null, session.label || session.sessionId),
+                    h('span', null, Number(session.cooldownRemainingMs) > 0
+                      ? `${t.acCool} · ${recipeCool(session.cooldownReason)} · ${Math.max(1, Math.ceil(Number(session.cooldownRemainingMs) / 60000))} ${t.acMinutesShort}`
+                      : (Number(session.deferredRemainingMs) > 0
+                        ? t.acDeferred
+                        : (session.active ? t.acLive : (session.lastReason ? recipeReason(session.lastReason) : '')))),
+                  )),
+                ),
+                project.sessions.length > 3
+                  ? h('button', {
+                    className: 'ad-btn ad-btn-ghost ad-btn-sm',
+                    onClick: () => setOpenProjects({ ...openProjects, [key]: !open }),
+                  }, open ? t.acCollapse : `${t.acMore} ${project.sessions.length - 3}`)
+                  : null,
+              );
+            })),
             h('div', { className: 'ad-row' },
               h('button', {
                 className: 'ad-btn',

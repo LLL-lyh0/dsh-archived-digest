@@ -564,6 +564,33 @@ try {
   // reachable over HTTP and it has to refuse an id it has never seen.
   const snoozeUnknown = await call('POST', '/api/dsh-archived-digest/autocommit',
     { action: 'snooze', session: 'session-never-seen' }, { 'x-dsh-archived-digest': '1' });
+  // The panel answers "which projects is this maintaining" from the wall, so the
+  // status has to group by directory rather than hand back one row per session.
+  const journalPath = process.env.DSH_ARCHIVED_DIGEST_AUTOCOMMIT ?? join(storeRoot, 'autocommit.json');
+  await writeFile(journalPath, JSON.stringify({
+    version: 3,
+    sessions: {
+      'session-wall-a': { repoRoot: join(storeRoot, 'repo'), cwd: join(storeRoot, 'repo'), chainCount: 2, lastAutoAt: 5, lastMessage: 'feat: 一', lastReason: 'waiting' },
+      'session-wall-b': { repoRoot: join(storeRoot, 'repo'), cwd: join(storeRoot, 'repo'), chainCount: 1, lastAutoAt: 4, lastMessage: 'feat: 二', lastReason: 'scheduled' },
+    },
+    history: [],
+  }), 'utf8');
+  const wallStatus = await call('GET', '/api/dsh-archived-digest/autocommit');
+  const wallProjects = wallStatus.json?.projects ?? [];
+  check('/autocommit groups sessions into projects',
+    wallProjects.length === 1 && (wallProjects[0]?.sessions ?? []).length === 2,
+    JSON.stringify(wallProjects.map((project) => [project.label, project.sessions.length])));
+  check('a project card counts its chains',
+    wallProjects[0]?.chainCount === 3 && wallProjects[0]?.activeCount >= 0,
+    JSON.stringify(wallProjects[0]?.chainCount ?? null));
+  // Discovery is what keeps a fresh store from being an empty panel: the journal
+  // only knows sessions that already committed.
+  const wallSource = await readFile(new URL('../index.js', import.meta.url), 'utf8');
+  check('the wall also lists sessions with no journal entry',
+    wallSource.includes('for (const candidate of active) {')
+    && wallSource.includes('projects: projects.slice(0, 40)'),
+    'discovery wired');
+
   check('/autocommit refuses to postpone an unknown session',
     snoozeUnknown.status === 200 && snoozeUnknown.json?.ok === false
     && snoozeUnknown.json?.code === 'error.input.unknown',

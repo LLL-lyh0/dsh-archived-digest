@@ -293,6 +293,23 @@ const SNAPSHOT_VIEW = () => ({
     cooldownReason: 'compile-failed',
     cooldownRemainingMs: 615000,
   }],
+  projects: [{
+    repoRoot: 'E:\\UnityHub\\First',
+    label: 'First',
+    chainCount: 4,
+    lastAutoAt: 1,
+    lastMessage: 'feat: 更新 Scripts（+3/−1）',
+    lastReason: 'waiting',
+    activeCount: 2,
+    deferredCount: 1,
+    coolingCount: 0,
+    sessions: [
+      { sessionId: 'session-a', label: 'First', active: true, chainCount: 4, lastAutoAt: 1, lastReason: 'waiting', deferredRemainingMs: 0, cooldownRemainingMs: 0 },
+      { sessionId: 'session-b', label: '调制器', active: true, chainCount: 0, lastAutoAt: 0, lastReason: '', deferredRemainingMs: 600000, cooldownRemainingMs: 0 },
+      { sessionId: 'session-c', label: '存档', active: false, chainCount: 0, lastAutoAt: 0, lastReason: 'scheduled', deferredRemainingMs: 0, cooldownReason: 'compile-failed', cooldownRemainingMs: 615000 },
+      { sessionId: 'session-d', label: '第四', active: false, chainCount: 0, lastAutoAt: 0, lastReason: '', deferredRemainingMs: 0, cooldownRemainingMs: 0 },
+    ],
+  }],
   history: [{
     sha: 'old1',
     sessionId: 'session-4f28e944-e024-46f5-9395-5a2abd5fa13c',
@@ -755,6 +772,25 @@ check('the snapshot tab offers session snapshots',
     && MiniReact.textOf(current.tree).includes('E:\\UnityHub\\First')
     && MiniReact.textOf(current.tree).includes('waiting'),
   'snapshot card present');
+const snapshotWallText = MiniReact.textOf(current.tree);
+check('the snapshot tab names the projects it maintains',
+  snapshotWallText.includes('First') && snapshotWallText.includes('E:\\UnityHub\\First'),
+  snapshotWallText.includes('First') ? 'project card present' : 'no project card');
+check('a project card counts the sessions it holds',
+  snapshotWallText.includes('活跃 2') && snapshotWallText.includes('提交 4'),
+  snapshotWallText.includes('活跃') ? 'tags present' : 'no tags');
+const snapSessions = () => MiniReact.findAll(current.tree, (node) => node.props && node.props.className === 'ad-snap-session');
+check('a crowded project folds the rest of its sessions',
+  snapSessions().length === 3,
+  `${snapSessions().length} session rows`);
+const projectMore = MiniReact.findAll(current.tree, (node) => node.tag === 'button'
+  && MiniReact.textOf(node).includes('还有 1'))[0];
+check('the folded sessions are reachable', projectMore !== undefined, 'more button present');
+projectMore?.props?.onClick();
+await flush();
+check('opening a project card shows every session',
+  snapSessions().length === 4,
+  `${snapSessions().length} session rows`);
 const snapshotPosts = () => calls
   .filter((call) => call.path === 'api/dsh-archived-digest/autocommit' && call.method === 'POST')
   .map((call) => { try { return JSON.parse(call.body ?? '{}'); } catch { return {}; } });

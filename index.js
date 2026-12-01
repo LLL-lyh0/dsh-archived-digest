@@ -2184,6 +2184,77 @@ function buildOps(ctx, storeRootRef) {
       });
     }
     rows.sort((a, b) => b.lastAutoAt - a.lastAutoAt);
+    /**
+     * Every session this feature would touch, snapshotted or not.
+     *
+     * The journal only knows sessions that already produced a commit, so a fresh
+     * store listed nothing at all — and "I cannot tell which projects this is
+     * maintaining" is exactly that bug. Discovery fills the gap with the same
+     * candidate list the tick uses, so the panel and the scheduler agree on what
+     * is in scope.
+     */
+    const known = new Map(rows.map((row) => [row.sessionId, row]));
+    const wall = [...rows];
+    for (const candidate of active) {
+      if (known.has(candidate.sessionId)) continue;
+      wall.push({
+        sessionId: candidate.sessionId,
+        cwd: candidate.cwd,
+        repoRoot: candidate.cwd,
+        label: candidate.label,
+        active: true,
+        chainCount: 0,
+        lastAutoAt: 0,
+        lastReason: '',
+        lastMessage: '',
+        suspended: false,
+        cooldownReason: '',
+        cooldownUntil: 0,
+        cooldownRemainingMs: 0,
+        deferredUntil: 0,
+        deferredRemainingMs: 0,
+        lastCompile: null,
+      });
+    }
+    const groups = new Map();
+    for (const row of wall) {
+      const key = row.repoRoot || row.sessionId;
+      const group = groups.get(key) ?? {
+        repoRoot: row.repoRoot,
+        label: path.basename(row.repoRoot) || row.label,
+        sessions: [],
+        chainCount: 0,
+        lastAutoAt: 0,
+        lastMessage: '',
+        lastReason: '',
+        activeCount: 0,
+        deferredCount: 0,
+        coolingCount: 0,
+      };
+      group.sessions.push({
+        sessionId: row.sessionId,
+        label: row.label,
+        active: row.active === true,
+        chainCount: row.chainCount,
+        lastAutoAt: row.lastAutoAt,
+        lastReason: row.lastReason,
+        deferredRemainingMs: row.deferredRemainingMs,
+        cooldownReason: row.cooldownReason,
+        cooldownRemainingMs: row.cooldownRemainingMs,
+      });
+      group.chainCount += row.chainCount;
+      if (row.active === true) group.activeCount += 1;
+      if (Number(row.deferredRemainingMs) > 0) group.deferredCount += 1;
+      if (Number(row.cooldownRemainingMs) > 0) group.coolingCount += 1;
+      if (row.lastAutoAt > group.lastAutoAt) {
+        group.lastAutoAt = row.lastAutoAt;
+        group.lastMessage = row.lastMessage;
+        group.lastReason = row.lastReason;
+      }
+      groups.set(key, group);
+    }
+    const projects = [...groups.values()].sort((a, b) => b.lastAutoAt - a.lastAutoAt
+      || String(a.label).localeCompare(String(b.label)));
     return {
       ok: true,
       enabled: settings.autocommitEnabled === true,
@@ -2204,9 +2275,10 @@ function buildOps(ctx, storeRootRef) {
       snoozeMinutes: Number(settings.autocommitSnoozeMinutes) || 30,
       notify: settings.autocommitNotify !== false,
       activeCount: active.length,
-      tracked: rows.length,
+      tracked: wall.length,
+      projects: projects.slice(0, 40),
       legacyProjects: data.legacyProjects ?? 0,
-      sessions: rows.slice(0, 40),
+      sessions: wall.slice(0, 40),
       pending: active.slice(0, 20),
       history: (data.history ?? []).slice(0, 20),
     };
