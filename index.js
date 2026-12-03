@@ -100,6 +100,7 @@ import {
 } from './lib/rules-store.js';
 import { compileRulesContext } from './lib/rules.js';
 import { RECALL_KIND, RECALL_PLUGIN, promptTextOf, shouldRecall, composeRecallBlock, buildRecallMessage } from './lib/auto-recall.js';
+import { readStanding, STANDING_HEADER, STANDING_REANCHOR_HEADER } from './lib/standing.js';
 
 export const inject = ['webServer', 'tools'];
 
@@ -254,6 +255,17 @@ const DEFAULT_SETTINGS = {
   autoRecallTopics: 3,
   autoRecallFacts: 6,
   autoRecallMemories: 3,
+  /**
+   * Re-state the session's standing constraints on every turn.
+   *
+   * The auto-recall block only fires when a topical tier matches, which is right
+   * for answers and wrong for rules: "继续" matches nothing, and that is exactly
+   * the turn where a constraint set 40 turns ago has to survive. Measured on a
+   * public design thread: adherence 75% -> 15-28% after compaction, 42-50% with
+   * verbatim re-injection.
+   */
+  standingInject: true,
+  standingMaxChars: 700,
   /**
    * Keep the *visible* catalogue small, whatever the store holds.
    *
@@ -3215,6 +3227,7 @@ function startRetention(ctx, ops, storeRootRef) {
   ctx.effect(() => {
     let cancelled = false;
     let handle = null;
+    let first = null;
     const pass = async () => {
       try {
         const settings = await readSettings(storeRootRef.value);
@@ -3231,11 +3244,15 @@ function startRetention(ctx, ops, storeRootRef) {
       handle = setInterval(() => { void pass(); }, minutes * 60000);
       // A first pass shortly after activation: a machine that has been running
       // the old code for months should not wait six hours to shrink its list.
-      setTimeout(() => { void pass(); }, 45000);
+      // The handle is kept: a timer that outlives the plugin would still move
+      // sessions after unload, and in a test it holds the process open for the
+      // full 45 seconds (measured — it was the only reason the suite took 45s).
+      first = setTimeout(() => { void pass(); }, 45000);
     }).catch(() => {});
     return () => {
       cancelled = true;
       if (handle) clearInterval(handle);
+      if (first) clearTimeout(first);
     };
   }, NS + ': retention timer');
 }
@@ -3299,7 +3316,33 @@ async function loadUserMessageFactory() {
  * Every failure path returns `decision` untouched: a memory plugin that can
  * break a turn is worse than one that stays quiet.
  */
+function sessionIdOf(payload) {
+  return String(payload?.agent?.session?.id ?? payload?.agent?.session?.header?.id ?? payload?.sessionId ?? '');
+}
+
 function registerHooks(ctx, ops, storeRootRef) {
+  /**
+   * Sessions whose transcript was just compacted.
+   *
+   * Compaction is the moment the constraints are most likely to have fallen out
+   * of the window, and the moment a summary has replaced the words that stated
+   * them. The next turn therefore gets the constraints back *verbatim*, not as a
+   * second-hand summary. The map is time-boxed: a session that dies mid-turn
+   * must not leave a flag that fires days later.
+   */
+  const reanchor = new Map();
+  const REANCHOR_TTL_MS = 10 * 60 * 1000;
+  ctx.on('session/event', (session, event) => {
+    try {
+      if (String(event?.type ?? '') !== 'compaction/end') return;
+      const id = String(session?.id ?? session?.header?.id ?? '');
+      if (id === '') return;
+      reanchor.set(id, Date.now());
+    } catch {
+      /* a listener that throws would abort the compaction itself */
+    }
+  });
+
   ctx.on('agent/pre-step', async (payload, next) => {
     const decision = await next();
     // Anything that is not an "enter" decision is somebody else's turn to make —
@@ -3309,31 +3352,56 @@ function registerHooks(ctx, ops, storeRootRef) {
     if (Number.isFinite(payload?.step) && payload.step !== 1) return decision;
     try {
       const settings = await readSettings(storeRootRef.value);
-      if (settings.autoRecall !== true) return decision;
+
+      // The standing block is not a search result: it goes in even when the
+      // prompt is two characters long, because "继续" is exactly the turn where
+      // a constraint has to still be there.
+      const standing = settings.standingInject === false
+        ? { text: '' }
+        : await readStanding(storeRootRef.value, { maxChars: settings.standingMaxChars });
+
+      const sessionId = sessionIdOf(payload);
+      let reanchoring = false;
+      if (sessionId !== '' && reanchor.has(sessionId)) {
+        const at = reanchor.get(sessionId);
+        reanchor.delete(sessionId);
+        reanchoring = Date.now() - at <= REANCHOR_TTL_MS;
+      }
+
       const prompt = promptTextOf(decision.messages);
-      if (!shouldRecall(prompt, { minChars: settings.autoRecallMinChars })) return decision;
-      const found = await ops.recall(prompt, {
-        topicLimit: settings.autoRecallTopics,
-        factLimit: settings.autoRecallFacts,
-        memoryLimit: settings.autoRecallMemories,
-        // Excerpts are the expensive tier and the one most likely to be wrong
-        // out of context; the tool is one call away when a window is needed.
-        excerptLimit: 0,
-        // The deep sweep reads every archive. Fine for an explicit query, never
-        // for one that fired by itself on every turn.
-        deepSweep: false,
-      });
-      const block = composeRecallBlock(found?.block ?? '', { maxChars: settings.autoRecallMaxChars });
-      // Only push when a topical tier actually matched. The block is composed from
-      // four sections and used to carry an empty rules heading even when nothing
-      // was found, so "non-empty string" was never evidence of an answer. Global
-      // rules belong in the system prompt, which is paid for once rather than
-      // repeated per turn.
+      const wantsRecall = settings.autoRecall === true
+        && shouldRecall(prompt, { minChars: settings.autoRecallMinChars });
+      const found = wantsRecall
+        ? await ops.recall(prompt, {
+          topicLimit: settings.autoRecallTopics,
+          factLimit: settings.autoRecallFacts,
+          memoryLimit: settings.autoRecallMemories,
+          // Excerpts are the expensive tier and the one most likely to be wrong
+          // out of context; the tool is one call away when a window is needed.
+          excerptLimit: 0,
+          // The deep sweep reads every archive. Fine for an explicit query, never
+          // for one that fired by itself on every turn.
+          deepSweep: false,
+        })
+        : null;
+      // Only a topical hit is worth the recall block. It used to carry an empty
+      // rules heading even when nothing matched, so "non-empty string" was never
+      // evidence of an answer.
       const topical = (found?.topics?.length ?? 0) + (found?.facts?.length ?? 0)
         + (found?.memories?.length ?? 0) + (found?.excerpts?.length ?? 0);
-      if (topical === 0) return decision;
-      if (block === '') return decision;
-      const message = buildRecallMessage(block, { createUserMessage: await loadUserMessageFactory() });
+
+      const parts = [];
+      if (typeof standing?.text === 'string' && standing.text !== '') {
+        parts.push(reanchoring
+          ? standing.text.replace(STANDING_HEADER, STANDING_REANCHOR_HEADER)
+          : standing.text);
+      }
+      if (topical > 0) {
+        const block = composeRecallBlock(found?.block ?? '', { maxChars: settings.autoRecallMaxChars });
+        if (block !== '') parts.push(block);
+      }
+      if (parts.length === 0) return decision;
+      const message = buildRecallMessage(parts.join('\n\n'), { createUserMessage: await loadUserMessageFactory() });
       return { kind: 'enter', messages: [...decision.messages, message] };
     } catch {
       return decision;

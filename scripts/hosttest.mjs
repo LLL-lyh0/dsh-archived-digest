@@ -538,6 +538,25 @@ try {
   check('the snapshot timer is registered',
     registered.effects.join(' | ').includes('autocommit timer'),
     registered.effects.join(' | '));
+  // The ladder's first pass used to fire from an unowned setTimeout: it outlived
+  // the plugin (still moving sessions after unload) and held every test run for
+  // 45 seconds. Both halves are pinned because either one alone is silent.
+  const ladderTimerSource = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+  check('the ladder keeps the handle of its first pass',
+    ladderTimerSource.includes('first = setTimeout(() => { void pass(); }, 45000);')
+      && ladderTimerSource.includes('if (first) clearTimeout(first);'),
+    'index.js');
+  check('the compaction hook is registered',
+    registered.listeners.map((entry) => entry.name).join(',').includes('session/event'),
+    registered.listeners.map((entry) => entry.name).join(','));
+  const standingSettings = await call('GET', '/api/dsh-archived-digest/settings');
+  check('the standing block is on by default with a budget',
+    standingSettings.json?.settings?.standingInject === true
+      && Number(standingSettings.json?.settings?.standingMaxChars) === 700,
+    JSON.stringify({
+      inject: standingSettings.json?.settings?.standingInject,
+      max: standingSettings.json?.settings?.standingMaxChars,
+    }));
   check('the tool can reach the snapshot queue',
     manageActions.includes('autocommit') && ladderProps.session?.type === 'string',
     `autocommit=${manageActions.includes('autocommit')} session=${ladderProps.session?.type}`);

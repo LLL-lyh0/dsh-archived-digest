@@ -90,6 +90,8 @@ $DSH_HOME/archived-digest/
 | `autoRecall` | `true` | 每轮按当前提问自动检索并注入历史结论（见「自动召回」一节） |
 | `autoRecallMinChars` | `6` | 提问短于这个长度就不自动检索（「继续」「好」这类不需要翻历史） |
 | `autoRecallMaxChars` | `1400` | 注入块的字符预算，超出按行边界截断 |
+| `standingInject` | `true` | 每轮把「用户说过的规范」作为常驻段注入（见「常驻规范」一节）。**默认开启**：这就是「规范不随压缩消失」的那一半 |
+| `standingMaxChars` | `700` | 常驻段的字符预算，超出先丢软约束并明写「还有 N 条未列出」 |
 | `retentionEnabled` | `true` | 分级回收总开关（见「分级回收」一节）。**默认开启**：它只改列表和本地文件，不花模型额度 |
 | `retentionColdDays` | `3` | 闲置这么多天先打「冷会话」标记（只做记录，不动任何东西） |
 | `retentionArchiveDays` | `7` | 闲置这么多天自动归档（从侧边栏的活跃列表里退到归档） |
@@ -453,6 +455,21 @@ action: autocommit   # 会话快照：默认只回报（apply: true 才提交；
 
 **为什么这次拆开就成立了？** 上面「工具签名也要省」那节记过一次失败：拆成两个工具反而更贵，因为工具按注册计费。那次拆失败的原因是拆错了方向——两个工具**都在做管理**，一次调用还是要在 19 个 action 里挑。这次拆的是**调用频率**：读（`memory_recall`，4 个参数，是模型真正会在任务中途自发调用的那个）与管理（`working_memory`，写和维护）。新工具必须同时在 profile 的 `toolTrim.allow` 里登记，否则会被 token-optimizer 直接裁掉——这一步漏了，工具注册成功但模型看不见。
 
+### 常驻规范：让「开头说的规矩」活过压缩
+
+自动召回是按**相似度**取东西。它解决不了一类问题：用户在做之前就把规矩说了——「别用 sed 改文件」「提交前先跑门禁」「面板里的字必须是中文」——然后过了两小时、压缩了三次，模型在新的一轮里对着满屏代码却忘了这些。
+
+这不是猜测。一份公开的长对话实测（20 轮，含多次压缩）给出的数字是：**没有任何记忆时，压缩后规范遵守率从 75% 掉到 15–28%；把规范逐字重注入能维持在 42–50%**。同一份记录里，全量注入 36,552 token，按相关性选 3,957 token，省 89%。两条结论直接决定了这里的做法：**必须有常驻层**，而且**必须是逐字原文，不能是再摘要一遍**。
+
+四个动作，缺一个都不成立：
+
+1. **提炼时自动产出约束**。蒸馏的 JSON 多一个 `constraints` 数组（`action` / `strength` / `evidence`），证据要求抄用户原话；规则段明确写着「只记 USER 说的工作方式要求，`[]` 是常态，绝不把自己的建议升级成规则」。落库走治理层（`authority: user_stated`、`reviewMode: auto`），所以它在面板里、在规则中心里、和手动写的规则是同一类东西——**约束进规则台账，不进事实台账**：事实描述世界，规则描述做法，混在一起就再也说不清「这条该不该每轮都出现」。
+2. **每轮常驻注入，不等相似度**。`agent/pre-step` 现在先放 `## 常驻规范（archived-digest）` 段，再放按相似度召回的块。硬约束在前、软约束按权威链排序，逐行累加字符直到 `standingMaxChars`（默认 700）；超出的行不是静默丢掉，而是写「还有 N 条未列出」。**原来的注入条件是「四个层里至少命中一条」，于是「继续」这两个字永远拿不到规范**——这条门槛已经删掉，现在只要台账里有约束就注入。
+3. **压缩之后逐字重锚**。监听 `session/event` 的 `compaction/end`，把会话 id 记进一个 10 分钟 TTL 的 `Map`；下一轮的常驻段标题换成 `## 压缩前你要求的规范（原文）`，内容仍是原文，用完即删——只重锚一次，不刷屏。这里刻意不做「把规范再摘要一遍」：摘要是模型对模型说的话，两层之后就只剩语气了。
+4. **可度量**。`node scripts/standing-test.mjs` 里除了 19 条行为断言，还固定了「块里的规则与台账逐字一致」「重锚只发生一次」「standing 排在相似度召回之前」这三条不变量；`scripts/standing-mutate.mjs` 用 11 个反向变异证明它们真的会咬人。
+
+一个必须交代的边界：常驻段只值 700 字符。写得越多，每轮都在付钱，而且真正重要的那条会被稀释。所以它默认只收「用户亲口说过的、关于工作方式的要求」，模型自己总结的经验仍然走相似度召回。
+
 ### 自动召回：把记忆推给模型，而不是等它来拿
 
 这是本轮最重要的一条，因为它是被**用数据**逼出来的。全库 524 个会话、74,779 次工具调用里，`working_memory` 只出现 **34 次（0.045%）**，分布在 8 个会话；其中 **19 次是我自己开发期的探针**，真实业务写入只有 9 次，**真实工作里的检索只有 1 次**（2026-11-25 的一次建模复盘）。同期 `mnemon_*` 13 次、`hindsight_*` 4 次——不是这个插件特别不受欢迎，而是**没有任何一个记忆工具会被主动打开**。
@@ -567,8 +584,8 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:58902/api/dsh-archived
 
 ```bash
 node scripts/selftest.mjs      # 解码 / 提炼 / 清理 / JSON 修复 / 截断收缩 / 去噪，23 项
-node scripts/hosttest.mjs      # 假 ctx 挂载整个 Host（含两个工具、自动召回钩子、治理层、整理开关、技能折入、目录配额路由与加载计数、status 精简与 detail、排空批次策略、模型目录与路由顺序、分级回收预览与净释放口径、会话快照的开关/定时器/编译门默认值/延后路由/按目录归组的项目墙），131 项
-node scripts/clienttest.mjs    # 迷你 React 渲染面板（含 7 个 tab）+ 主题卡片墙的折叠 + 目录配额读数 + 模型下拉 + 分级回收卡 + 快照 tab（项目卡片墙与折叠、冷却说明、编译门、落地弹窗与延后按钮、节奏输入），142 项
+node scripts/hosttest.mjs      # 假 ctx 挂载整个 Host（含两个工具、自动召回钩子、治理层、整理开关、技能折入、目录配额路由与加载计数、status 精简与 detail、排空批次策略、模型目录与路由顺序、分级回收预览与净释放口径、会话快照的开关/定时器/编译门默认值/延后路由/按目录归组的项目墙、常驻规范的默认值与压缩钩子），134 项
+node scripts/clienttest.mjs    # 迷你 React 渲染面板（含 7 个 tab）+ 主题卡片墙的折叠 + 目录配额读数 + 模型下拉 + 分级回收卡 + 快照 tab（项目卡片墙与折叠、冷却说明、编译门、落地弹窗与延后按钮、节奏输入），140 项
 node scripts/memorytest.mjs    # 事实合并 / 时效 / 主题 / 检索 / 单一相关性下限 / 台账缓存，33 项
 node scripts/tiers-test.mjs    # 四层召回 / 原文扫描 / 一键整理 / 归档闲置，18 项
 node scripts/livetest.mjs      # 实时会话范围 / 静默窗口 / 清理不变式，21 项
@@ -585,6 +602,8 @@ node scripts/curatetest.mjs   # 元技能撤下 / 中位数幸存者 / 程序地
 node scripts/retrytest.mjs    # 失败分类 / 退避 / 余额与限流分开 / 截断不退休 / 5xx 不退休 / runs 与 attempts 分离，17 项
 node scripts/routehealthtest.mjs # 路由健康：排序 / 余额暂停 / 429 短暂停 / 5xx 两分钟 / 成功清除 / 不丢路由，10 项
 node scripts/retention-test.mjs  # 分级回收：四个时钟取最新 / 冷与归档 / 钉住豁免 / 静默窗口 / 提炼后打包 / 打包前回读校验 / tar 往返与路径穿越 / workspace 备份，27 项
+node scripts/standing-test.mjs   # 常驻规范：硬约束排前 / 预算与 dropped / 不发明规则 / 相似度合并与升级 / 压缩后逐字重锚一次 / 开关生效，19 项
+node scripts/standing-mutate.mjs # 常驻规范的 11 个反向验证（含「重锚不换标题」「开关被忽略」「预算不生效」）
 node scripts/autorecall-mutate.mjs # 自动召回的 15 个反向验证（每个变异必须让对应用例变红）
 node scripts/distill-mutate.mjs    # 目录提示的 7 个反向验证
 node scripts/skillusage-mutate.mjs # 目录配额的 11 个反向验证
@@ -628,7 +647,7 @@ node scripts/reopen-truncated.mjs # 把「其实是被截断」的 PARSE_FAILED 
 
 权威加权也验过。`recall` 给 `searchFacts` 传 `authorityWeight: 2`，让「用户确认过的话」压过「模型猜的、但恰好词更像的一条」。这条测试刻意让低权威的那条**更贴题**：于是不加权时它以 `relevance` 领先，加权后必须被反超。把 `lib/facts.js` 里那行 `score += (authorityRank(factAuthority(fact)) / 6) * authorityWeight;` 注释掉，用例立刻报「the user-stated fact should lead once authority is weighted」；恢复后转绿。权重为 0 时必须与旧行为逐字节一致，这一条也一并断言，免得默认调用方被悄悄改排序。
 
-## 四十九个实现上的坑（都已在代码里处理）
+## 五十二个实现上的坑（都已在代码里处理）
 
 **一个 15 秒的刷新定时器会让无头测试永远不退出。** 面板加了轮询之后，
 `node scripts/clienttest.mjs` 从 6 秒变成 240 秒超时：定时器让 node 的事件循环一直有活干，脚本跑完也不退出。修法不是删轮询，而是 `if (handle && typeof handle.unref === 'function') handle.unref();` —— 浏览器里 `setInterval` 返回数字、没有 `unref`，所以这行只在 node 里生效，正好是需要的方向。同类问题还有「测试里 `await` 一个永不 resolve 的 promise」和「忘了 `clearInterval`」，判断方法一样：看进程是「还在跑」还是「已经跑完但不退出」。
@@ -738,6 +757,12 @@ node scripts/reopen-truncated.mjs # 把「其实是被截断」的 PARSE_FAILED 
 **`git commit --amend` 不暂存，就只是改了最后一条消息。** 折并分支最初写的是「读旧消息 → 合并 → amend」，看起来对：`amend` 确实把旧提交换成了新的。但被折的那次改动**还在工作区里**，于是提交消息描述的东西并不在提交里。测试第一版只数提交条数，也就一路绿。现在折并前先 `git add -A`，断言同时查 `git status --porcelain` 为空和 `b.js` 真的出现在 `HEAD` 的树里。
 
 **「会话在哪个目录工作」不能从会话目录名反推。** `sessions/<slug>/<sessionId>` 里的 slug 是把路径拍平后的结果（`--D-DeepSeekHarness--`），逆不回去；`workspace.json` 里按 uuid 存着路径，但会话到 uuid 的映射不在那里。唯一可信来源是 `$DSH_HOME/storages/session_projcache.json` 的 `tables.sessions[<id>].identity.cwd`。这也是为什么快照在拿不到 cwd 时返回 `unknown-workspace` 而不是猜一个目录——猜错就是把提交写进别人的仓库。
+
+**约束不是事实，所以它不该待在事实台账里。** 提炼原本只产出 `facts` 与 `skills`，于是「别用 sed 改文件」这种话被存成一条 `decision` 事实，和「这个仓库用 pnpm」躺在一起。结果是个死结：事实靠相似度取，而用户说「继续」时相似度是 0，规范就永远不出现。改法是把「做法」单独放进规则台账（`rules.json`），它有权威链、有硬/软之分、有预算——**两类东西混在一起时，你甚至无法表达「这条每轮都要出现」**。
+
+**注入块不能只由相似度触发。** `if (topical === 0) return decision;` 这行看起来是「没命中就别打扰」，实际效果是「短指令永远拿不到长期记忆」——而短指令（「继续」「做完它」）恰恰是最需要知道上下文的时候。现在常驻段独立于召回判断：有规范就注入，召回为空只是少一段。附带一条：`recall()` 的 block 在无规则时也会返回 `## 规则约束` 标题，所以「block 非空」从来不是「有内容」。
+
+**没有托管句柄的 `setTimeout` 会在插件卸载后照样跑一趟。** `startRetention` 的首跑定时器写在 `ctx.effect` 里却没有保存返回值，于是卸载时清不掉：每个 `apply()` 挂载的测试都要多等 45 秒（`node scripts/standing-test.mjs` 实测 45.159s → 改后 0.175s），真机上则是「插件已经禁用，四十五秒后仍然动了一次你的会话列表」。凡是在 effect 里起定时器，句柄必须存下来并在清理函数里清掉。
 
 ## 许可
 
