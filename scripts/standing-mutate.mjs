@@ -86,6 +86,27 @@ const cases = [
     to: '    constraints: [],',
     expect: 'distillation passes constraints through instead of dropping them',
   },
+  {
+    name: 'a bare string is dropped again',
+    file: 'lib/standing.js',
+    from: "  const shape = typeof raw === 'string' ? { action: raw } : (raw ?? {});",
+    to: '  const shape = (raw ?? {});',
+    expect: 'a bare string from the model still becomes a rule',
+  },
+  {
+    name: 'the two halves disagree on what a session is called',
+    file: 'index.js',
+    from: "  return String(session?.header?.id ?? session?.id ?? '');",
+    to: "  return String(session?.header ?? session?.id ?? '');",
+    expect: 'the hook and the turn agree on the session name',
+  },
+  {
+    name: 'the rules are paid for twice',
+    file: 'index.js',
+    from: '          dropRules: parts.length > 0,',
+    to: '          dropRules: false,',
+    expect: 'the rules are not paid for twice when recall also matches',
+  },
 ];
 
 let failures = 0;

@@ -81,12 +81,16 @@ try {
   const sessionEvent = registered.listeners.find((entry) => entry.name === 'session/event')?.listener;
 
   /** Drive one turn the way the host does: a waterfall with a prompt to answer. */
-  async function turn(text, { sessionId = 'session-s1', step = 1, signal = { aborted: false } } = {}) {
+  async function turn(text, { sessionId = 'session-s1', step = 1, signal = { aborted: false }, headerOnly = false } = {}) {
     const next = async () => ({
       kind: 'enter',
       messages: [{ id: 'u1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] }],
     });
-    return preStep({ step, signal, agent: { session: { id: sessionId } } }, next);
+    // The real host labels the session `agent.session.header.id`; `{ id }` is
+    // the friendlier shape and the one a hand-written harness reaches for.
+    // Both must resolve to the same string, or the re-anchor never matches.
+    const session = headerOnly ? { header: { id: sessionId } } : { id: sessionId };
+    return preStep({ step, signal, agent: { session } }, next);
   }
   function injectedText(decision) {
     const message = decision?.messages?.[decision.messages.length - 1];
@@ -134,6 +138,16 @@ try {
       && normalizeConstraint({ action: '   ' }) === null
       && normalizeConstraint({ action: '提交前先跑门禁。', strength: 'must' })?.strength === 'must',
   }));
+  await check('a bare string from the model still becomes a rule', async () => {
+    // The schema asks for objects, but models routinely answer
+    // `["提交前跑门禁"]`. Accepting only `{ action }` dropped every entry in
+    // silence: the rule centre stayed empty while the transcript above it
+    // plainly contained the rule.
+    const before = (await readRules(storeRoot)).rules.length;
+    const written = await applyConstraints(storeRoot, ['任何新文件都要先写一个会失败的测试。']);
+    const after = (await readRules(storeRoot)).rules.length;
+    return { ok: written.added === 1 && after === before + 1, detail: `${before} -> ${after}` };
+  });
   await check('a paraphrase is merged, not added as a second rule', async () => {
     const before = (await readRules(storeRoot)).rules.length;
     const again = await applyConstraints(storeRoot, [
@@ -192,6 +206,14 @@ try {
     const other = injectedText(await turn('继续', { sessionId: 'session-s2' }));
     return { ok: other.includes(STANDING_HEADER) && !other.includes(STANDING_REANCHOR_HEADER) };
   });
+  await check('the hook and the turn agree on the session name', async () => {
+    // `session/event` hands us a session object, `agent/pre-step` hands us an
+    // agent. If one reads `.id` and the other reads `.header.id`, the map keys
+    // differ and the re-anchor silently never fires. Drive both shapes.
+    sessionEvent?.({ header: { id: 'session-hdr' } }, { type: 'compaction/end' });
+    const rean = injectedText(await turn('继续', { sessionId: 'session-hdr', headerOnly: true }));
+    return { ok: rean.includes(STANDING_REANCHOR_HEADER), detail: rean.slice(0, 24) };
+  });
 
   // ── 5. it can be turned off, and it does not swallow recall ──────────────
   await writeMemory(storeRoot, {
@@ -211,6 +233,12 @@ try {
   await check('the standing block comes before the recalled history', () => ({
     ok: bothText.includes('常驻规范') && bothText.indexOf('常驻规范') < bothText.indexOf('自动召回'),
     detail: `${bothText.length} chars`,
+  }));
+  await check('the rules are not paid for twice when recall also matches', () => ({
+    // `recall()` embeds its own `## 规则约束` section. With the standing block
+    // above it, the model read the same rules twice in two formats.
+    ok: bothText.includes('【必须】') && !bothText.includes('## 规则约束'),
+    detail: `${bothText.length} chars, 规则约束=${bothText.includes('## 规则约束')}`,
   }));
 
   await writeFile(join(storeRoot, 'settings.json'), JSON.stringify({

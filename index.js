@@ -3316,8 +3316,13 @@ async function loadUserMessageFactory() {
  * Every failure path returns `decision` untouched: a memory plugin that can
  * break a turn is worse than one that stays quiet.
  */
+/** The one place that decides what a session is called. */
+function sessionKeyOf(session) {
+  return String(session?.header?.id ?? session?.id ?? '');
+}
+
 function sessionIdOf(payload) {
-  return String(payload?.agent?.session?.id ?? payload?.agent?.session?.header?.id ?? payload?.sessionId ?? '');
+  return sessionKeyOf(payload?.agent?.session) || String(payload?.sessionId ?? '');
 }
 
 function registerHooks(ctx, ops, storeRootRef) {
@@ -3335,7 +3340,7 @@ function registerHooks(ctx, ops, storeRootRef) {
   ctx.on('session/event', (session, event) => {
     try {
       if (String(event?.type ?? '') !== 'compaction/end') return;
-      const id = String(session?.id ?? session?.header?.id ?? '');
+      const id = sessionKeyOf(session);
       if (id === '') return;
       reanchor.set(id, Date.now());
     } catch {
@@ -3397,7 +3402,12 @@ function registerHooks(ctx, ops, storeRootRef) {
           : standing.text);
       }
       if (topical > 0) {
-        const block = composeRecallBlock(found?.block ?? '', { maxChars: settings.autoRecallMaxChars });
+        const block = composeRecallBlock(found?.block ?? '', {
+          maxChars: settings.autoRecallMaxChars,
+          // The standing block above already lists the rules, in the shorter
+          // form. A second copy here costs budget and reads as a different set.
+          dropRules: parts.length > 0,
+        });
         if (block !== '') parts.push(block);
       }
       if (parts.length === 0) return decision;
