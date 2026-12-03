@@ -468,6 +468,10 @@ action: autocommit   # 会话快照：默认只回报（apply: true 才提交；
 3. **压缩之后逐字重锚**。监听 `session/event` 的 `compaction/end`，把会话 id 记进一个 10 分钟 TTL 的 `Map`；下一轮的常驻段标题换成 `## 压缩前你要求的规范（原文）`，内容仍是原文，用完即删——只重锚一次，不刷屏。这里刻意不做「把规范再摘要一遍」：摘要是模型对模型说的话，两层之后就只剩语气了。
 4. **可度量**。`node scripts/standing-test.mjs` 里除了 19 条行为断言，还固定了「块里的规则与台账逐字一致」「重锚只发生一次」「standing 排在相似度召回之前」这三条不变量；`scripts/standing-mutate.mjs` 用 11 个反向变异证明它们真的会咬人。
 
+**这一层现在测出来是什么样**（`node scripts/standing-metrics.mjs`，真库 20 个最近会话）：台账是空的（0 条规则），常驻块 0 字符，最近 307 条用户消息里 74 条带祈使语气（24%，上界，混着任务请求），其中**自称长期有效的只有 3 条（1%）**，而这 3 条一条都没进台账。这不是实现坏了——是提炼还没跑过一轮：`rules.json` 在新代码上线前根本不存在。这个空台账就是 D 那一步的意义：**下一次再讨论「规范有没有守住」时，不用凭感觉，跑一条命令。**
+
+度量脚本刻意给两个数：上界（带祈使语气，混任务请求）和下界（自称「每次/一律/始终」，且短到像一句指令）。只报上界会把自己的判断吹成 24%，只报下界会漏掉「你先别改，先分析」这类没说「每次」但确实是规矩的话。两个都印出来，读的人自己决定信哪个。
+
 一个必须交代的边界：常驻段只值 700 字符。写得越多，每轮都在付钱，而且真正重要的那条会被稀释。所以它默认只收「用户亲口说过的、关于工作方式的要求」，模型自己总结的经验仍然走相似度召回。
 
 ### 自动召回：把记忆推给模型，而不是等它来拿
@@ -604,6 +608,7 @@ node scripts/routehealthtest.mjs # 路由健康：排序 / 余额暂停 / 429 �
 node scripts/retention-test.mjs  # 分级回收：四个时钟取最新 / 冷与归档 / 钉住豁免 / 静默窗口 / 提炼后打包 / 打包前回读校验 / tar 往返与路径穿越 / workspace 备份，27 项
 node scripts/standing-test.mjs   # 常驻规范：硬约束排前 / 预算与 dropped / 不发明规则 / 相似度合并与升级 / 压缩后逐字重锚一次 / 开关生效，19 项
 node scripts/standing-mutate.mjs # 常驻规范的 11 个反向验证（含「重锚不换标题」「开关被忽略」「预算不生效」）
+node scripts/standing-metrics.mjs # 常驻规范的可复跑度量：台账构成 / 预算占用与每轮 token / 去重阈值敏感度 / 提炼覆盖率（上下界）
 node scripts/autorecall-mutate.mjs # 自动召回的 15 个反向验证（每个变异必须让对应用例变红）
 node scripts/distill-mutate.mjs    # 目录提示的 7 个反向验证
 node scripts/skillusage-mutate.mjs # 目录配额的 11 个反向验证
@@ -647,7 +652,7 @@ node scripts/reopen-truncated.mjs # 把「其实是被截断」的 PARSE_FAILED 
 
 权威加权也验过。`recall` 给 `searchFacts` 传 `authorityWeight: 2`，让「用户确认过的话」压过「模型猜的、但恰好词更像的一条」。这条测试刻意让低权威的那条**更贴题**：于是不加权时它以 `relevance` 领先，加权后必须被反超。把 `lib/facts.js` 里那行 `score += (authorityRank(factAuthority(fact)) / 6) * authorityWeight;` 注释掉，用例立刻报「the user-stated fact should lead once authority is weighted」；恢复后转绿。权重为 0 时必须与旧行为逐字节一致，这一条也一并断言，免得默认调用方被悄悄改排序。
 
-## 五十二个实现上的坑（都已在代码里处理）
+## 五十三个实现上的坑（都已在代码里处理）
 
 **一个 15 秒的刷新定时器会让无头测试永远不退出。** 面板加了轮询之后，
 `node scripts/clienttest.mjs` 从 6 秒变成 240 秒超时：定时器让 node 的事件循环一直有活干，脚本跑完也不退出。修法不是删轮询，而是 `if (handle && typeof handle.unref === 'function') handle.unref();` —— 浏览器里 `setInterval` 返回数字、没有 `unref`，所以这行只在 node 里生效，正好是需要的方向。同类问题还有「测试里 `await` 一个永不 resolve 的 promise」和「忘了 `clearInterval`」，判断方法一样：看进程是「还在跑」还是「已经跑完但不退出」。
@@ -763,6 +768,8 @@ node scripts/reopen-truncated.mjs # 把「其实是被截断」的 PARSE_FAILED 
 **注入块不能只由相似度触发。** `if (topical === 0) return decision;` 这行看起来是「没命中就别打扰」，实际效果是「短指令永远拿不到长期记忆」——而短指令（「继续」「做完它」）恰恰是最需要知道上下文的时候。现在常驻段独立于召回判断：有规范就注入，召回为空只是少一段。附带一条：`recall()` 的 block 在无规则时也会返回 `## 规则约束` 标题，所以「block 非空」从来不是「有内容」。
 
 **没有托管句柄的 `setTimeout` 会在插件卸载后照样跑一趟。** `startRetention` 的首跑定时器写在 `ctx.effect` 里却没有保存返回值，于是卸载时清不掉：每个 `apply()` 挂载的测试都要多等 45 秒（`node scripts/standing-test.mjs` 实测 45.159s → 改后 0.175s），真机上则是「插件已经禁用，四十五秒后仍然动了一次你的会话列表」。凡是在 effect 里起定时器，句柄必须存下来并在清理函数里清掉。
+
+**测量脚本必须和提炼用同一套去噪，否则量出来的是注入文本。** 第一次跑 `standing-metrics.mjs` 得到「33% 的用户消息像规矩」——因为系统提醒、技能目录、后台作业通知、子代理回执全都以 `user/message` 到达，还带着「必须」「每次」这类词。同一份去噪逻辑（`lib/session-log.js` 的 `stripInjectedText`）必须被提炼和测量共用：两边各写一份，就会出现「提炼很干净、测量很吓人」这种谁也解释不了的分裂。改完降到 24%（上界）/ 1%（下界）。
 
 ## 许可
 
