@@ -79,6 +79,8 @@ import {
   MIN_RELEVANCE,
 } from './lib/facts.js';
 import { relevanceOf, AUTHORITY_WEIGHT } from './lib/relevance.js';
+import { queryUnits, corpusStats, scoreAgainst } from './lib/retrieval.js';
+import { ensureIndex, indexStatus } from './lib/search-index.js';
 import {
   buildTopics,
   findTopics,
@@ -125,6 +127,63 @@ const INCREMENTAL_MIN_EVENTS = 40;
  * bounding the worst case once the store grows.
  */
 const DEEP_SCAN_CHAR_BUDGET = 4_000_000;
+
+/**
+ * How much raw transcript the recall block may carry, in total.
+ *
+ * The excerpt tier is the last one and the most expensive to read: it is
+ * conversation, not conclusions. It used to be capped per entry (600 chars)
+ * while a session can yield several windows, so one query injected 4.4 KB of
+ * old transcript behind semantic tiers that had returned nothing. A shared
+ * budget ends that: the first window gets the room, the rest are counted out.
+ */
+/**
+ * Rank session memories for a query.
+ *
+ * The memory tier and the panel's list share one scorer so they cannot disagree
+ * about "this answer is about your question". Rarity weighting (lib/retrieval)
+ * replaced the coverage floor here too: a sentence used to match nothing while a
+ * four-character keyword matched everything, and both looked like policy.
+ * @param {Array<{title?: string, summary?: string, tags?: string[], digestedAt?: string}>} entries
+ * @param {string} query
+ */
+function rankMemories(entries, query) {
+  const haystacks = entries.map((entry) => `${entry.title ?? ''} ${entry.summary ?? ''} ${(entry.tags ?? []).join(' ')}`);
+  const units = queryUnits(query);
+  const stats = corpusStats(haystacks);
+  return entries
+    .map((entry, i) => ({ entry, ...scoreAgainst(units, stats, haystacks[i]) }))
+    .filter((row) => row.passes)
+    .sort((a, b) => (b.score !== a.score
+      ? b.score - a.score
+      : String(b.entry.digestedAt ?? '').localeCompare(String(a.entry.digestedAt ?? ''))));
+}
+
+const EXCERPT_BLOCK_BUDGET = 600;
+
+/**
+ * Render the excerpt section under one shared character budget.
+ * @param {Array<{sessionId: string, title?: string|null, text?: string}>} excerpts
+ * @param {(value: unknown, max: number) => string} clipBlock
+ */
+function renderExcerpts(excerpts, clipBlock) {
+  const lines = [];
+  let used = 0;
+  for (const entry of excerpts) {
+    if (used >= EXCERPT_BLOCK_BUDGET) break;
+    const head = `- **${entry.title ?? entry.sessionId}** (${entry.sessionId}):\n\n`;
+    const room = EXCERPT_BLOCK_BUDGET - used - head.length;
+    if (room < 120) break;
+    const text = clipBlock(entry.text, Math.min(600, room));
+    const line = `${head}${text}`;
+    lines.push(line);
+    used += line.length;
+  }
+  if (lines.length < excerpts.length) {
+    lines.push(`- …${excerpts.length - lines.length} more excerpts not shown (ask for one session)`);
+  }
+  return lines.join('\n\n');
+}
 /**
  * A build command is a shell line the user wrote, so it runs through a shell with
  * a timeout and a bounded buffer: a hung or chatty build must not wedge the timer.
@@ -139,7 +198,7 @@ const ROUTE_BASE = '/api/dsh-archived-digest';
 // Bumped whenever the plugin's own behaviour changes. The panel shows it, and
 // scripts/reload.sh asserts it, so "the fix did not help" can never secretly mean
 // "the host is still executing the previous module graph".
-const BUILD = 'render-contract-13';
+const BUILD = 'facts-index-14';
 /** Mutating requests must carry this header (client marker, CSRF fence). */
 const CLIENT_MARKER_HEADER = 'x-dsh-archived-digest';
 const MAX_BODY_BYTES = 1 << 20;
@@ -573,7 +632,7 @@ function buildOps(ctx, storeRootRef) {
       build: BUILD,
       settings,
       llm: { ready: llmReady, note: llmNote, health: sharedRouteHealth.snapshot() },
-      store: { ...stats, root },
+      store: { ...stats, root, factsIndex: indexStatus() },
       memory,
       live: cursors,
       counts: {
@@ -653,14 +712,10 @@ function buildOps(ctx, storeRootRef) {
     const q = String(query ?? '').trim();
     let list = all;
     if (q !== '') {
-      // Same scorer and the same floor as the recall memory tier. This listing
-      // used to rank by hits/tokens — a ratio with no absolute floor — so any
-      // query returned something and the shortest memory won: a query about
-      // bread baking matched a Unity font-licensing session.
-      const scored = all.map((entry) => {
-        const haystack = `${entry.title ?? ''} ${entry.summary ?? ''} ${(entry.tags ?? []).join(' ')}`;
-        return { entry, score: relevanceOf(q, haystack) };
-      }).filter((row) => row.score >= MIN_RELEVANCE);
+      // Same scorer and the same gate as the recall memory tier: rarity-weighted
+      // units, not a share of the query's bigrams. The old rule returned nothing
+      // for a question and everything for a keyword.
+      const scored = rankMemories(all, q);
       scored.sort((a, b) => {
         if (b.score !== a.score) return b.score - a.score;
         return String(b.entry.digestedAt ?? '').localeCompare(String(a.entry.digestedAt ?? ''));
@@ -943,6 +998,11 @@ function buildOps(ctx, storeRootRef) {
   async function recall(query, options = {}) {
     const root = storeRoot();
     const ledger = await readFacts(root);
+    // Persisted document frequencies (`lib/search-index.js`): the first query
+    // after every digest write used to re-tokenize all 6,962 facts (~118 ms).
+    // `null` means the index was unusable, and `searchFacts` falls back to the
+    // in-memory corpus on its own.
+    const factsIndex = await ensureIndex(root, ledger);
     const q = String(query ?? '').trim();
     const topics = findTopics(ledger, q, { limit: options.topicLimit ?? 5 });
     // Facts are ranked with the authority chain ahead of relevance: a
@@ -952,6 +1012,7 @@ function buildOps(ctx, storeRootRef) {
       limit: options.factLimit ?? 20,
       kind: options.kind ?? null,
       authorityWeight: AUTHORITY_WEIGHT,
+      index: factsIndex,
     });
 
     const memoryIndex = await readMemoryIndex(root);
@@ -971,15 +1032,7 @@ function buildOps(ctx, storeRootRef) {
       // every query returned five rows whether or not any of them were about
       // the question. Measured on the real store, 技能合并 matched 8 memories
       // at ratios of 0.009 and below — no floor could separate those.
-      const scored = Object.values(memoryIndex.entries ?? {}).map((entry) => {
-        const haystack = `${entry.title ?? ''} ${entry.summary ?? ''} ${(entry.tags ?? []).join(' ')}`;
-        return { entry, score: relevanceOf(q, haystack) };
-      }).filter((row) => row.score >= MIN_RELEVANCE);
-      scored.sort((a, b) => {
-        if (b.score !== a.score) return b.score - a.score;
-        // Equal relevance: the more recent digest is the better bet.
-        return String(b.entry.digestedAt ?? '').localeCompare(String(a.entry.digestedAt ?? ''));
-      });
+      const scored = rankMemories(Object.values(memoryIndex.entries ?? {}), q);
       memories.push(...scored.slice(0, options.memoryLimit ?? 5).map((row) => row.entry));
     }
 
@@ -1099,7 +1152,7 @@ function buildOps(ctx, storeRootRef) {
         ? `## Session memories\n${memories.map((entry) => `- **${entry.title ?? entry.sessionId}** (${entry.sessionId}): ${clipLine(entry.summary, 220)}`).join('\n')}`
         : '',
       excerpts.length > 0
-        ? `## Original transcript excerpts\n${excerpts.map((entry) => `- **${entry.title ?? entry.sessionId}** (${entry.sessionId}):\n\n${clipBlock(entry.text, 600)}`).join('\n\n')}`
+        ? `## Original transcript excerpts\n${renderExcerpts(excerpts, clipBlock)}`
         : '',
     ].filter(Boolean).join('\n\n');
 
@@ -1719,10 +1772,99 @@ function buildOps(ctx, storeRootRef) {
     return { ok: true, ...result, topics: topicsNext.length, stats: factStats(ledger) };
   }
 
+  /**
+   * Page of live facts for the panel.
+   *
+   * The full export is 3.5 MB / 6,100 facts on this machine and was fetched,
+   * parsed and rendered as one unit, which is what froze the panel: the whole
+   * payload had to arrive before the first row could, and the main thread then
+   * spent the next seconds building 6,100 nodes. A page lets the panel paint the
+   * strongest facts immediately and pull the rest on demand. The unpaged shape
+   * is unchanged for callers that ask for it (the agent tool does).
+   * @param {{offset?: number, limit?: number}} page
+   */
+  async function listFactsPage({ offset = 0, limit = 200 } = {}) {
+    const root = storeRoot();
+    const ledger = await readFacts(root);
+    const live = ledger.facts
+      .filter((fact) => !fact.validUntil)
+      .map((fact) => ({ ...fact, strength: Number(strengthOf(fact).toFixed(3)) }))
+      .sort((a, b) => b.strength - a.strength);
+    const safeLimit = Math.min(1000, Math.max(1, Number(limit) || 200));
+    const start = Math.min(Math.max(0, Number(offset) || 0), live.length);
+    const end = Math.min(live.length, start + safeLimit);
+    return {
+      ok: true,
+      page: true,
+      facts: live.slice(start, end),
+      offset: start,
+      limit: safeLimit,
+      total: live.length,
+      nextOffset: end < live.length ? end : null,
+      // Superseded rows are only needed when the user opens that fold; sending
+      // them with every page would double the payload for a hidden list.
+      ...start === 0 ? {
+        invalidated: ledger.facts.filter((fact) => fact.validUntil).map((fact) => ({
+          id: fact.id,
+          text: fact.text,
+          kind: fact.kind,
+          validUntil: fact.validUntil,
+          supersededBy: fact.supersededBy ?? null,
+        })),
+        stats: factStats(ledger),
+      } : {},
+    };
+  }
+
   async function topics() {
     const root = storeRoot();
     const ledger = await readFacts(root);
     return { ok: true, topics: ledger.topics, stats: factStats(ledger) };
+  }
+
+  /**
+   * Topics without their bodies.
+   *
+   * 354 topics carry ~823 KB of markdown bodies; the panel only renders one
+   * body per card and the user reads a handful, so the list ships labels and
+   * counts (57 KB) and the body arrives when a card is opened. Same reason as
+   * {@link listFactsPage}: nothing waits for text it will not display.
+   */
+  async function topicsLight() {
+    const root = storeRoot();
+    const ledger = await readFacts(root);
+    return {
+      ok: true,
+      light: true,
+      topics: ledger.topics.map((topic) => ({
+        id: topic.id,
+        label: topic.label,
+        strength: topic.strength,
+        kinds: topic.kinds ?? [],
+        sources: topic.sources ?? [],
+        factCount: Array.isArray(topic.factIds) ? topic.factIds.length : 0,
+        createdAt: topic.createdAt ?? null,
+        updatedAt: topic.updatedAt ?? null,
+      })),
+      stats: factStats(ledger),
+    };
+  }
+
+  /** One topic body, for the card the user actually opened. */
+  async function topicBody({ id = '' } = {}) {
+    const root = storeRoot();
+    const ledger = await readFacts(root);
+    const topic = ledger.topics.find((row) => String(row.id) === String(id));
+    if (!topic) return { ok: false, code: 'NOT_FOUND', message: 'no topic with that id' };
+    return {
+      ok: true,
+      topic: {
+        id: topic.id,
+        label: topic.label,
+        body: topic.body ?? '',
+        factCount: Array.isArray(topic.factIds) ? topic.factIds.length : 0,
+      },
+    };
   }
 
   /**
@@ -2538,7 +2680,7 @@ function buildOps(ctx, storeRootRef) {
     // the chat composer's own model catalogue (Settings picker + route order)
     modelOptions,
     // memory layer
-    recall, remember, listFacts, forgetFactById, topics,
+    recall, remember, listFacts, listFactsPage, topics, topicsLight, topicBody, forgetFactById,
     // governance layer: rules / conflicts / adjudication
     rules,
     compact, content,
@@ -2621,11 +2763,21 @@ function routeHandler(ops) {
     let pathname = '/';
     let search = '';
     let wantDetail = false;
+    // Paging/light parameters for the panel's progressive load. Absent means
+    // "the old full payload", so every existing caller keeps its shape.
+    let limitParam = null;
+    let offsetParam = 0;
+    let lightMode = false;
+    let rowId = '';
     try {
       const url = new URL(req.url, 'http://localhost');
       pathname = url.pathname.replace(/\/+$/, '') || '/';
       search = url.searchParams.get('q') ?? url.searchParams.get('sessionId') ?? url.searchParams.get('name') ?? '';
       wantDetail = url.searchParams.get('detail') === '1';
+      limitParam = url.searchParams.get('limit');
+      offsetParam = Number(url.searchParams.get('offset') ?? 0) || 0;
+      lightMode = url.searchParams.get('light') === '1';
+      rowId = url.searchParams.get('id') ?? '';
       if (pathname.startsWith(ROUTE_BASE)) pathname = pathname.slice(ROUTE_BASE.length) || '/';
     } catch {
       sendJson(res, 400, { ok: false, code: 'error.proto.url', error: 'bad url' });
@@ -2704,10 +2856,17 @@ function routeHandler(ops) {
           return;
         // ── memory layer ──
         case '/topics':
-          sendJson(res, 200, await ops.topics());
+          // `light=1` drops the markdown bodies; the panel opens one on demand.
+          sendJson(res, 200, lightMode ? await ops.topicsLight() : await ops.topics());
+          return;
+        case '/topic':
+          sendJson(res, 200, await ops.topicBody({ id: rowId || search }));
           return;
         case '/facts':
-          sendJson(res, 200, await ops.listFacts());
+          // A limit turns this into a page; omitting it keeps the full export.
+          sendJson(res, 200, limitParam === null
+            ? await ops.listFacts()
+            : await ops.listFactsPage({ offset: offsetParam, limit: Number(limitParam) }));
           return;
         case '/recall':
           sendJson(res, 200, await ops.recall(search));

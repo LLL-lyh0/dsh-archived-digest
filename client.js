@@ -44,6 +44,7 @@ window.__ModuleLoader__.load({
       stop: 'api/dsh-archived-digest/run/stop',
       facts: 'api/dsh-archived-digest/facts',
       topics: 'api/dsh-archived-digest/topics',
+      topic: 'api/dsh-archived-digest/topic',
       recall: 'api/dsh-archived-digest/recall',
       forgetFact: 'api/dsh-archived-digest/fact/forget',
       live: 'api/dsh-archived-digest/live',
@@ -142,6 +143,9 @@ window.__ModuleLoader__.load({
         forgerFact: '忘记',
         confirmForgetFact: '确定删除这条事实？删除后不会保留历史。',
         topicFacts: '条事实',
+        topicOpen: '展开正文',
+        loadMore: '加载更多',
+        loading: '加载中…',
         setExtractFacts: '提炼时抽取事实',
         setExtractFactsHint: '把每个会话的结论拆成可去重、可被取代的事实行。',
         setAutoConsolidate: '提炼后自动整合主题',
@@ -466,6 +470,9 @@ window.__ModuleLoader__.load({
         forgerFact: 'Forget',
         confirmForgetFact: 'Delete this fact? Its history will not be kept.',
         topicFacts: 'facts',
+        topicOpen: 'Show text',
+        loadMore: 'Load more',
+        loading: 'Loading…',
         setExtractFacts: 'Extract facts when digesting',
         setExtractFactsHint: 'Split each session\'s conclusions into fact rows that can be deduplicated and superseded.',
         setAutoConsolidate: 'Consolidate topics after digesting',
@@ -940,6 +947,14 @@ window.__ModuleLoader__.load({
      */
     const WALL_FIRST_ROWS = 30;
     const WALL_PAGE = 30;
+    /**
+     * Facts per page in the memory tab.
+     *
+     * 200 rows is roughly 100 KB — big enough that the common "browse the top
+     * of the ledger" case never pages, small enough that the first paint is
+     * immediate instead of waiting on a 3.5 MB export.
+     */
+    const FACT_PAGE = 200;
 
     function groupTopics(topics, facts) {
       const byTopic = new Map();
@@ -1085,6 +1100,12 @@ window.__ModuleLoader__.load({
       // memory layer
       const [topicList, setTopicList] = React.useState([]);
       const [factList, setFactList] = React.useState([]);
+      const [factTotal, setFactTotal] = React.useState(0);
+      const [factNext, setFactNext] = React.useState(null);
+      const [factBusy, setFactBusy] = React.useState(false);
+      // Bodies are fetched per card, keyed by topic id, so the topic list can
+      // paint before 800 KB of markdown arrives.
+      const [topicBodies, setTopicBodies] = React.useState({});
       const [invalidated, setInvalidated] = React.useState([]);
       const [factStats, setFactStats] = React.useState(null);
       const [showInvalidated, setShowInvalidated] = React.useState(false);
@@ -1188,16 +1209,63 @@ window.__ModuleLoader__.load({
         }
       }, [loadSkills, t]);
 
-      const loadMemoryLayer = React.useCallback(() => {
-        return fetchView(API.facts)
-          .then((data) => {
-            setTopicList(Array.isArray(data?.topics) ? data.topics : []);
-            setFactList(Array.isArray(data?.facts) ? data.facts : []);
-            setInvalidated(Array.isArray(data?.invalidated) ? data.invalidated : []);
-            setFactStats(data?.stats ?? null);
-          })
-          .catch((caught) => setError(String(caught?.message ?? caught)));
+      /**
+       * Load the memory tab in the order the user actually reads it.
+       *
+       * This used to fetch one `/facts` document holding every topic body and
+       * every fact (3.5 MB / 6,100 rows here) and then build all of it in one
+       * render. The tab showed nothing until the last byte arrived, and the
+       * render that followed blocked the main thread long enough that typing in
+       * the recall box queued behind it — measured symptom: search felt "stuck
+       * behind loading". Now the light topic list (57 KB) and the first fact
+       * page land in parallel and paint immediately; the rest is paged.
+       */
+      const loadMemoryLayer = React.useCallback(async () => {
+        try {
+          const [topicData, factPage] = await Promise.all([
+            fetchView(`${API.topics}?light=1`),
+            fetchView(`${API.facts}?offset=0&limit=${FACT_PAGE}`),
+          ]);
+          setTopicList(Array.isArray(topicData?.topics) ? topicData.topics : []);
+          setFactList(Array.isArray(factPage?.facts) ? factPage.facts : []);
+          setFactTotal(Number(factPage?.total) || 0);
+          setFactNext(factPage?.nextOffset ?? null);
+          setInvalidated(Array.isArray(factPage?.invalidated) ? factPage.invalidated : []);
+          setFactStats(factPage?.stats ?? topicData?.stats ?? null);
+        } catch (caught) {
+          setError(String(caught?.message ?? caught));
+        }
       }, []);
+
+      /** Append the next fact page; the list keeps what it already painted. */
+      const loadMoreFacts = React.useCallback(async () => {
+        if (factBusy || factNext === null) return;
+        setFactBusy(true);
+        try {
+          const page = await fetchView(`${API.facts}?offset=${factNext}&limit=${FACT_PAGE}`);
+          const more = Array.isArray(page?.facts) ? page.facts : [];
+          setFactList((current) => [...current, ...more]);
+          setFactNext(page?.nextOffset ?? null);
+          if (Number(page?.total) > 0) setFactTotal(Number(page.total));
+        } catch (caught) {
+          setError(String(caught?.message ?? caught));
+        } finally {
+          setFactBusy(false);
+        }
+      }, [factBusy, factNext]);
+
+      /** Fetch one topic's markdown body the first time its card is opened. */
+      const loadTopicBody = React.useCallback(async (id) => {
+        if (topicBodies[id] !== undefined) return;
+        setTopicBodies((current) => ({ ...current, [id]: null }));
+        try {
+          const data = await fetchView(`${API.topic}?id=${encodeURIComponent(String(id))}`);
+          setTopicBodies((current) => ({ ...current, [id]: String(data?.topic?.body ?? '') }));
+        } catch (caught) {
+          setTopicBodies((current) => ({ ...current, [id]: '' }));
+          setError(String(caught?.message ?? caught));
+        }
+      }, [topicBodies]);
 
       const loadLive = React.useCallback(() => {
         return fetchView(API.live)
@@ -1821,7 +1889,7 @@ window.__ModuleLoader__.load({
             onClick: () => setMemoryView(view),
           }, {
             topics: `${t.tabTopics} (${topicList.length})`,
-            facts: `${t.tabFacts} (${factList.length})`,
+            facts: `${t.tabFacts} (${factTotal || factList.length})`,
             memories: `${t.tabMemories} (${memoryList.length})`,
           }[view])),
         ),
@@ -1853,16 +1921,29 @@ window.__ModuleLoader__.load({
                 : null,
               topicList.length === 0
                 ? h('div', { className: 'ad-hint' }, t.topicsEmpty)
-                : topicList.map((topic) => h('div', { className: 'ad-item', key: topic.id },
+                : topicList.map((topic) => {
+                  // A light topic carries no body; it arrives when the card is
+                  // opened (`null` while in flight, `''` when it failed).
+                  const body = topicBodies[topic.id] ?? topic.body ?? '';
+                  const opening = topicBodies[topic.id] === null;
+                  return h('div', { className: 'ad-item', key: topic.id },
                     h('div', { className: 'ad-item-title' }, topic.label),
                     h('div', { className: 'ad-session-facts' },
-                      h('span', { className: 'ad-tag ad-tag-ok' }, `${topic.factIds?.length ?? 0} ${t.topicFacts}`),
+                      h('span', { className: 'ad-tag ad-tag-ok' }, `${topic.factCount ?? topic.factIds?.length ?? 0} ${t.topicFacts}`),
                       h('span', { className: 'ad-tag' }, `${t.strength} ${topic.strength}`),
                       (topic.kinds ?? []).map((kind) => h('span', { className: 'ad-tag ad-tag-mute', key: kind }, kind)),
                       h('span', null, relativeDate(topic.updatedAt)),
+                      body === ''
+                        ? h('button', {
+                            type: 'button',
+                            className: 'ad-btn ad-btn-ghost ad-btn-sm',
+                            onClick: () => loadTopicBody(topic.id),
+                          }, opening ? t.loading : t.topicOpen)
+                        : null,
                     ),
-                    h('div', { className: 'ad-pre' }, topic.body ?? ''),
-                  )),
+                    h('div', { className: 'ad-pre' }, body),
+                  );
+                }),
             )
           : null,
         memoryView === 'facts'
@@ -1896,6 +1977,18 @@ window.__ModuleLoader__.load({
                       }, t.forgerFact),
                     ),
                   )),
+              // Paging affordance: only present while the server says there is a
+              // next page, and it keeps the rows already painted.
+              factNext !== null
+                ? h('div', { className: 'ad-row' },
+                    h('button', {
+                      type: 'button',
+                      className: 'ad-btn ad-btn-ghost',
+                      disabled: factBusy,
+                      onClick: loadMoreFacts,
+                    }, factBusy ? t.loading : `${t.loadMore} (${factList.length}/${factTotal})`),
+                  )
+                : null,
               showInvalidated
                 ? h('div', { className: 'ad-subcard' },
                     h('div', { className: 'ad-subcard-title' }, `${t.invalidated} (${invalidated.length})`),
