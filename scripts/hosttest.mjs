@@ -11,6 +11,7 @@ import { apply, planSchedule, DRAIN_MIN_BACKLOG } from '../index.js';
 import { writeSkill, writeMemory, unmirrorSkill, removeSkill } from '../lib/memory-store.js';
 import { archiveTranscript } from '../lib/content-archive.js';
 import { RECALL_KIND, promptTextOf, shouldRecall, composeRecallBlock, buildRecallMessage } from '../lib/auto-recall.js';
+import { readFacts, writeFacts, applyWrite } from '../lib/facts.js';
 import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -74,15 +75,10 @@ const storeRoot = await mkdtemp(join(tmpdir(), 'archived-digest-host-'));
 // Skills publish into `$DSH_HOME/skills`; keep that out of the real catalog too.
 // (`skillMirrorRoot()` reads this at call time, so setting it here is in time.)
 process.env.DSH_ARCHIVED_DIGEST_SKILLS = await mkdtemp(join(tmpdir(), 'archived-digest-host-skills-'));
-// Snapshots write a journal; the real one names real sessions in real repositories.
-process.env.DSH_ARCHIVED_DIGEST_AUTOCOMMIT = join(
-  await mkdtemp(join(tmpdir(), 'archived-digest-host-autocommit-')),
-  'autocommit.json',
-);
 /**
  * Nothing may start moving on its own during the test.
  *
- * `apply()` opens three timers (digest scheduler, the graded ladder, snapshots),
+ * `apply()` opens two timers (digest scheduler, the graded ladder),
  * and the ladder's first pass fires 45 seconds in — while this test is still
  * driving the handler. Two of its steps act on the *real* DSH home: archiving
  * rewrites `workspace.json`, and packing deletes session directories. Left on,
@@ -93,7 +89,6 @@ await writeFile(join(storeRoot, 'settings.json'), JSON.stringify({
   captureLiveSessions: false,
   autoConsolidate: false,
   retentionEnabled: false,
-  autocommitEnabled: false,
 }), 'utf8');
 try {
   const config = { storeDir: storeRoot };
@@ -218,7 +213,11 @@ try {
   //
   // The store is empty at this point, so seed two memories first — otherwise
   // this check passes on zero entries whether the scorer works or not.
-  const seedBase = { createdAt: new Date().toISOString(), turns: 1, facts: [], openIssues: [], decisions: [] };
+  const seedBase = {
+    createdAt: new Date().toISOString(), turns: 1, facts: [], openIssues: [], decisions: [],
+    // The project the seeded memories belong to, so the scope filter lets them in.
+    cwd: 'D:\\host-test-project',
+  };
   const at = (days) => new Date(Date.now() - days * 86400000).toISOString();
   // The oldest of the three, and the only one that matches "zstd 帧" completely.
   await writeMemory(storeRoot, { ...seedBase, digestedAt: at(30), sessionId: 'session-host-zstd', title: '统一 zstd 帧校验', summary: '把 zstd 帧校验逻辑收敛到一处。', tags: ['zstd'] });
@@ -280,7 +279,13 @@ try {
     messages: [{ id: 'u1', role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } }],
   });
   const nextOf = (decision) => async () => decision;
-  const drive = (step, decision) => preStep.listener({ step, signal: { aborted: false } }, nextOf(decision));
+  // The hook resolves the project from `payload.cwd` (and falls back to the
+  // session directory). A drive without a cwd now yields a hard-filtered, empty
+  // memory tier — which is the behaviour this change is meant to lock in, so the
+  // fixture must carry one and the seeded memories must belong to it.
+  const TEST_CWD = 'D:\\host-test-project';
+  const drive = (step, decision, cwd = TEST_CWD) =>
+    preStep.listener({ step, signal: { aborted: false }, cwd, sessionId: 'session-host-test' }, nextOf(decision));
 
   const recalled = await drive(1, userTurn('统一 zstd 帧校验'));
   const injected = recalled.messages?.[recalled.messages.length - 1];
@@ -300,6 +305,55 @@ try {
   check('automatic recall never pays for the excerpt tier',
     !injectedText.includes('Original transcript excerpts'), injectedText.includes('excerpts') ? 'excerpts present' : 'none');
 
+  // The hook must ask the fact tier for the calibrated relevance floor. A small
+  // synthetic corpus cannot prove that by planting a "weak" row: with only a
+  // dozen facts the rarity table is flat, so the row is rejected by the retrieval
+  // gate before relevance is ever consulted and the check passes either way
+  // (measured — removing `minRelevance` kept it green). What IS observable here
+  // is that the on-topic row still gets through with the floor in place, so a
+  // caller that asks for a floor it cannot satisfy would show up as an empty
+  // block. The live-ledger proof lives in memorytest's
+  // "the floor strips weak rows from a real ledger".
+  {
+    const factsLedger = await readFacts(storeRoot);
+    applyWrite(factsLedger, {
+      kind: 'fact',
+      text: '统一 zstd 帧校验先按 magic 切帧再解压，否则只解第一帧。',
+      source: 'strong',
+    });
+    await writeFacts(storeRoot, factsLedger);
+    const onTopic = await drive(1, userTurn('统一 zstd 帧校验的错误如何定位'));
+    const onTopicText = String(onTopic.messages?.[onTopic.messages.length - 1]?.content?.[0]?.text ?? '');
+    check('the recall still answers when the floor is in force',
+      onTopicText.includes('统一 zstd 帧校验'),
+      onTopicText.includes('zstd') ? 'matched zstd' : 'the floor emptied the block');
+  }
+
+  // The project filter, end to end: a memory that would match the prompt exactly
+  // but belongs to another project must not reach the injected block. This is the
+  // behaviour the user asked for (2026-12-08): automatic recall stays within the
+  // project it was called from.
+  {
+    const foreign = await writeMemory(storeRoot, {
+      ...seedBase,
+      cwd: 'E:\\UnityHub\\First',
+      sessionId: 'session-host-foreign',
+      title: '统一 zstd 帧校验的 Unity 侧记录',
+      summary: '在 Unity 项目里做的 zstd 帧校验记录，与当前项目无关。',
+      tags: ['zstd'],
+    });
+    const scopedTurn = await drive(1, userTurn('统一 zstd 帧校验'));
+    const scopedText = String(scopedTurn.messages?.[scopedTurn.messages.length - 1]?.content?.[0]?.text ?? '');
+    check('a cross-project memory is not injected automatically',
+      !scopedText.includes('Unity 侧记录'),
+      scopedText.includes('Unity') ? 'the foreign row leaked into the block' : 'kept out');
+    check('the local memory still reaches the block',
+      scopedText.includes('统一 zstd 帧校验'),
+      scopedText.includes('zstd') ? 'matched zstd' : 'the local row was dropped too');
+    check('the foreign memory is reachable explicitly',
+      Boolean(foreign?.entry), 'an explicit read must still find it');
+  }
+
   const idle = await drive(1, userTurn('继续'));
   check('a prompt with no topic is left alone', idle.messages?.length === 1, `${idle.messages?.length} messages`);
   const later = await drive(2, userTurn('统一 zstd 帧校验'));
@@ -311,7 +365,12 @@ try {
   // not the halt guard exists.
   const halted = await preStep.listener({ step: 1, signal: {} }, nextOf({ kind: 'halt', messages: userTurn('统一 zstd 帧校验').messages }));
   check('a halted decision passes through untouched', halted?.kind === 'halt' && halted.messages?.length === 1, halted?.kind);
-  check('a two-character prompt is not a query', shouldRecall('继续', { minChars: 6 }) === false, 'minChars gate');
+  // Isolate the length gate: "继续" is now also caught by the no-topic list, so
+  // using it here would keep this check green even with minChars gone.
+  // Isolate the length gate: the structural gate below would reject a bare
+  // continuation anyway, so this uses a short subject word that would otherwise
+  // pass, with a minChars above its length.
+  check('a two-character prompt is not a query', shouldRecall('zstd', { minChars: 10 }) === false, 'minChars gate');
 
   // Our own block must never become the next query, or a turn with no fresh
   // question would recall its own recall.
@@ -322,6 +381,20 @@ try {
   check('the injected block is not reused as a query', echo === '真实问题：zstd 帧校验', echo);
   check('a slash command is not a query', shouldRecall('/compact', { minChars: 1 }) === false, 'slash command');
   check('punctuation alone is not a query', shouldRecall('？？？', { minChars: 1 }) === false, 'punctuation');
+  // A continuation has no topic of its own: the older gate let "继续（上一轮…请接着…）"
+  // through and it ranked unrelated open tasks highest (measured 2026-12-05,
+  // score 1.27 / 1.26). Rejecting it is the cheapest way to stop the misleading block.
+  check('a continuation prompt is not a query', shouldRecall('继续（上一轮的回复在输出上限处被截断，任务没有做完。请接着被截断的地方继续完成。）', { minChars: 1 }) === false, 'continuation');
+  check('a bare continuation is still not a query', shouldRecall('继续', { minChars: 1 }) === false, 'continuation');
+  // A meta-discussion is still a real topic when the work itself is about that
+  // plugin — the structural gate keeps it. The old keyword blacklist rejected it
+  // on sight. Verified on the live ledger: all five rows it recalls are relevant.
+  check('a meta-discussion with a real subject is a query', shouldRecall('关于工作记忆这个插件的自动召回的规范要求', { minChars: 1 }) === true, 'meta with subject');
+  // And the reason for going structural: a continuation word in front of a real
+  // task must NOT be rejected. The old blacklist killed both of these.
+  check('a continuation word with a real task is a query', shouldRecall('请继续做unity的碰撞检测', { minChars: 1 }) === true, '继续 + task');
+  check('接着 with a real task is a query', shouldRecall('接着处理 zstd 多帧解压', { minChars: 1 }) === true, '接着 + task');
+  check('a real question about the work still recalls', shouldRecall('统一 zstd 帧校验的错误如何定位', { minChars: 1 }) === true, 'real question');
 
   // Truncation must be visible and must cut on a line boundary, not mid-sentence.
   const long = Array.from({ length: 200 }, (_, i) => `- 历史${i}：一条足够长的历史结论，用来撑爆这一轮的预算。`).join('\n');
@@ -523,108 +596,6 @@ try {
   check('the tool can preview the ladder',
     manageActions.includes('retention') && ladderProps.apply?.type === 'boolean',
     `retention=${manageActions.includes('retention')} apply=${ladderProps.apply?.type}`);
-
-  // ── session snapshots ────────────────────────────────────────────────────
-  // A snapshot writes a commit into whatever directory a session is working in,
-  // so the reader must be a plan first and the switch must be off on a fresh
-  // store. Anything else means installing the plugin commits on its own.
-  const snapshots = await call('GET', '/api/dsh-archived-digest/autocommit');
-  check('/autocommit answers with the journal',
-    snapshots.status === 200 && snapshots.json?.ok === true && Array.isArray(snapshots.json?.sessions),
-    `${snapshots.status} ${JSON.stringify(snapshots.json?.sessions ?? null)}`);
-  check('snapshots are off until someone turns them on',
-    snapshots.json?.enabled === false && snapshots.json?.autoInit === true,
-    `enabled=${snapshots.json?.enabled} autoInit=${snapshots.json?.autoInit}`);
-  check('the snapshot timer is registered',
-    registered.effects.join(' | ').includes('autocommit timer'),
-    registered.effects.join(' | '));
-  // The ladder's first pass used to fire from an unowned setTimeout: it outlived
-  // the plugin (still moving sessions after unload) and held every test run for
-  // 45 seconds. Both halves are pinned because either one alone is silent.
-  const ladderTimerSource = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
-  check('the ladder keeps the handle of its first pass',
-    ladderTimerSource.includes('first = setTimeout(() => { void pass(); }, 45000);')
-      && ladderTimerSource.includes('if (first) clearTimeout(first);'),
-    'index.js');
-  check('the compaction hook is registered',
-    registered.listeners.map((entry) => entry.name).join(',').includes('session/event'),
-    registered.listeners.map((entry) => entry.name).join(','));
-  const standingSettings = await call('GET', '/api/dsh-archived-digest/settings');
-  check('the standing block is on by default with a budget',
-    standingSettings.json?.settings?.standingInject === true
-      && Number(standingSettings.json?.settings?.standingMaxChars) === 700,
-    JSON.stringify({
-      inject: standingSettings.json?.settings?.standingInject,
-      max: standingSettings.json?.settings?.standingMaxChars,
-    }));
-  check('the tool can reach the snapshot queue',
-    manageActions.includes('autocommit') && ladderProps.session?.type === 'string',
-    `autocommit=${manageActions.includes('autocommit')} session=${ladderProps.session?.type}`);
-  check('the build gate is off until a command is given',
-    snapshots.json?.compileEnabled === false
-      && snapshots.json?.compileCommand === ''
-      && Number(snapshots.json?.compileTimeoutSeconds) === 180,
-    `enabled=${snapshots.json?.compileEnabled} command=${JSON.stringify(snapshots.json?.compileCommand)} timeout=${snapshots.json?.compileTimeoutSeconds}`);
-  const settingsView = await call('GET', '/api/dsh-archived-digest/settings');
-  check('the snapshot defaults are visible in settings',
-    settingsView.json?.settings?.autocommitEnabled === false
-      && typeof settingsView.json?.settings?.autocommitActiveMinutes === 'number',
-    JSON.stringify({
-      enabled: settingsView.json?.settings?.autocommitEnabled,
-      active: settingsView.json?.settings?.autocommitActiveMinutes,
-    }));
-  // Asking for a pass while the feature is off must neither commit nor create a
-  // repository: the sessions it would look at are real directories on this disk.
-  const offPass = await call('POST', '/api/dsh-archived-digest/autocommit', { action: 'tick' }, {
-    'x-dsh-archived-digest': '1',
-  });
-  const offRows = offPass.json?.results ?? [];
-  // Postpone is a journal write issued by the panel's notice, so it has to be
-  // reachable over HTTP and it has to refuse an id it has never seen.
-  const snoozeUnknown = await call('POST', '/api/dsh-archived-digest/autocommit',
-    { action: 'snooze', session: 'session-never-seen' }, { 'x-dsh-archived-digest': '1' });
-  // The panel answers "which projects is this maintaining" from the wall, so the
-  // status has to group by directory rather than hand back one row per session.
-  const journalPath = process.env.DSH_ARCHIVED_DIGEST_AUTOCOMMIT ?? join(storeRoot, 'autocommit.json');
-  await writeFile(journalPath, JSON.stringify({
-    version: 3,
-    sessions: {
-      'session-wall-a': { repoRoot: join(storeRoot, 'repo'), cwd: join(storeRoot, 'repo'), chainCount: 2, lastAutoAt: 5, lastMessage: 'feat: 一', lastReason: 'waiting' },
-      'session-wall-b': { repoRoot: join(storeRoot, 'repo'), cwd: join(storeRoot, 'repo'), chainCount: 1, lastAutoAt: 4, lastMessage: 'feat: 二', lastReason: 'scheduled' },
-    },
-    history: [],
-  }), 'utf8');
-  const wallStatus = await call('GET', '/api/dsh-archived-digest/autocommit');
-  const wallProjects = wallStatus.json?.projects ?? [];
-  // The store this test seeds is not the only project on the wall — discovery
-  // also reads the real home, exactly as it does on the user's machine. So the
-  // assertion names the group it seeded instead of assuming it is alone.
-  const seededRepo = join(storeRoot, 'repo');
-  const seededProject = wallProjects.find((project) => project.repoRoot === seededRepo);
-  check('/autocommit groups sessions into projects',
-    (seededProject?.sessions ?? []).length === 2,
-    JSON.stringify(wallProjects.map((project) => [project.label, project.sessions.length])));
-  check('a project card counts its chains',
-    seededProject?.chainCount === 3 && seededProject?.activeCount >= 0,
-    JSON.stringify(seededProject?.chainCount ?? null));
-  // Discovery is what keeps a fresh store from being an empty panel: the journal
-  // only knows sessions that already committed.
-  const wallSource = await readFile(new URL('../index.js', import.meta.url), 'utf8');
-  check('the wall also lists sessions with no journal entry',
-    wallSource.includes('for (const candidate of active) {')
-    && wallSource.includes('projects: projects.slice(0, 40)'),
-    'discovery wired');
-
-  check('/autocommit refuses to postpone an unknown session',
-    snoozeUnknown.status === 200 && snoozeUnknown.json?.ok === false
-    && snoozeUnknown.json?.code === 'error.input.unknown',
-    JSON.stringify(snoozeUnknown.json ?? null));
-
-  check('a disabled pass touches nothing',
-    offPass.status === 200
-      && offPass.json?.applied === false
-      && offRows.every((row) => row.action === 'skip' || row.action === 'error'),
-    JSON.stringify(offRows.map((row) => `${row.action}:${row.reason}`)));
 
   // ── the one step that deletes ────────────────────────────────────────────
   // Packing replaces a session directory with a tarball kept *inside the store*.

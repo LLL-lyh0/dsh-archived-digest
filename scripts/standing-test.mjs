@@ -51,7 +51,6 @@ await writeFile(join(storeRoot, 'settings.json'), JSON.stringify({
   captureLiveSessions: false,
   autoConsolidate: false,
   retentionEnabled: false,
-  autocommitEnabled: false,
 }), 'utf8');
 
 // ── fake host ──────────────────────────────────────────────────────────────
@@ -90,7 +89,7 @@ try {
     // the friendlier shape and the one a hand-written harness reaches for.
     // Both must resolve to the same string, or the re-anchor never matches.
     const session = headerOnly ? { header: { id: sessionId } } : { id: sessionId };
-    return preStep({ step, signal, agent: { session } }, next);
+    return preStep({ step, signal, cwd: 'D:/code/test', agent: { session } }, next);
   }
   function injectedText(decision) {
     const message = decision?.messages?.[decision.messages.length - 1];
@@ -100,11 +99,12 @@ try {
 
   // ── 1. composition ───────────────────────────────────────────────────────
   const ledger = { version: 1, seq: 0, adjudications: [], rules: [] };
+  const testOrigin = { sessionId: 'session-s1', cwd: 'D:/code/test' };
   const seeded = await applyConstraints(storeRoot, [
     { action: '文档里不要写形容词，只写实测数字。', strength: 'prefer' },
     { action: '提交前必须先跑全套门禁。', strength: 'must' },
     { action: '不要用 as any，宁可用 unknown 加守卫。', strength: 'must_not' },
-  ]);
+  ], { origin: testOrigin });
   await check('heard constraints are written through the rule ledger', () => ({
     ok: seeded.added === 3, detail: JSON.stringify(seeded),
   }));
@@ -133,6 +133,53 @@ try {
   });
 
   // ── 2. what is heard ─────────────────────────────────────────────────────
+  await check('scope filtering keeps only rules whose origin matches the turn', () => {
+    const scoped = {
+      rules: [
+        { id: 'global', scope: 'global', origin: null, action: 'g' },
+        { id: 'here', scope: 'project', origin: { cwd: 'D:/code/test', sessionId: '' }, action: 'p' },
+        { id: 'there', scope: 'project', origin: { cwd: 'D:/code/other', sessionId: '' }, action: 'x' },
+        { id: 'unknown', scope: 'project', origin: null, action: '?' },
+      ],
+    };
+    const visible = composeStanding(scoped, { context: { sessionId: 's1', cwd: 'D:/code/test' } });
+    return { ok: visible.shown === 1 && !visible.text.includes('x') && !visible.text.includes('?'), detail: `${visible.shown} shown` };
+  });
+  await check('a retired rule is not revived by a later paraphrase', async () => {
+    const { writeRules } = await import('../lib/rules-store.js');
+    const ledger = await readRules(storeRoot);
+    const before = ledger.rules.find((entry) => entry.action.includes('门禁'));
+    // Save the original row so later checks ("a paraphrase is merged", the
+    // two-character turn) still see an active rule; this check must not poison
+    // the shared fixture it is testing.
+    const original = JSON.parse(JSON.stringify(before));
+    before.status = 'disabled';
+    before.retiredReason = 'standing-filter:test';
+    await writeRules(storeRoot, ledger);
+    const again = await applyConstraints(storeRoot, [
+      { action: '提交前必须先跑全套门禁', strength: 'must' },
+    ]);
+    const after = (await readRules(storeRoot)).rules.find((entry) => entry.id === before.id);
+    const ok = after.status === 'disabled' && again.added === 0 && again.skipped === 1;
+    const restored = await readRules(storeRoot);
+    const at = restored.rules.findIndex((entry) => entry.id === original.id);
+    restored.rules[at] = original;
+    await writeRules(storeRoot, restored);
+    return { ok, detail: `${after.status}, skipped=${again.skipped}` };
+  });
+  await check('a task-scoped constraint is rejected even on a later paraphrase', async () => {
+    const before = (await readRules(storeRoot)).rules.length;
+    const outcome = await applyConstraints(storeRoot, ['本次调研全程只读，不得修改文件。']);
+    const after = (await readRules(storeRoot)).rules.length;
+    return { ok: outcome.added === 0 && after === before, detail: `skipped=${outcome.skipped}` };
+  });
+  await check('new constraints carry provenance when the digester supplies it', async () => {
+    const outcome = await applyConstraints(storeRoot, ['永远保留证据链。'], {
+      origin: { sessionId: 'session-origin', cwd: 'D:/code/test' },
+    });
+    const created = (await readRules(storeRoot)).rules.find((entry) => entry.action.includes('证据链'));
+    return { ok: outcome.added === 1 && created?.origin?.sessionId === 'session-origin', detail: JSON.stringify(created?.origin ?? null) };
+  });
   await check('a paragraph is not a constraint', () => ({
     ok: normalizeConstraint({ action: 'x'.repeat(400) }) === null
       && normalizeConstraint({ action: '   ' }) === null
@@ -144,7 +191,7 @@ try {
     // silence: the rule centre stayed empty while the transcript above it
     // plainly contained the rule.
     const before = (await readRules(storeRoot)).rules.length;
-    const written = await applyConstraints(storeRoot, ['任何新文件都要先写一个会失败的测试。']);
+    const written = await applyConstraints(storeRoot, ['任何新文件都要先写一个会失败的测试。'], { origin: testOrigin });
     const after = (await readRules(storeRoot)).rules.length;
     return { ok: written.added === 1 && after === before + 1, detail: `${before} -> ${after}` };
   });
@@ -152,12 +199,12 @@ try {
     const before = (await readRules(storeRoot)).rules.length;
     const again = await applyConstraints(storeRoot, [
       { action: '提交前必须先跑全套门禁', strength: 'must' },
-    ]);
+    ], { origin: testOrigin });
     const after = (await readRules(storeRoot)).rules.length;
     return { ok: again.merged === 1 && again.added === 0 && after === before, detail: `${before} -> ${after}` };
   });
   await check('a stronger restatement escalates the existing rule', async () => {
-    await applyConstraints(storeRoot, [{ action: '文档里不要写形容词，只写实测数字', strength: 'must_not' }]);
+    await applyConstraints(storeRoot, [{ action: '文档里不要写形容词，只写实测数字', strength: 'must_not' }], { origin: testOrigin });
     const rule = (await readRules(storeRoot)).rules.find((entry) => entry.action.includes('形容词'));
     return { ok: rule?.strength === 'must_not', detail: rule?.strength };
   });
@@ -245,7 +292,6 @@ try {
     captureLiveSessions: false,
     autoConsolidate: false,
     retentionEnabled: false,
-    autocommitEnabled: false,
     standingInject: false,
   }), 'utf8');
   const disabled = injectedText(await turn('继续'));

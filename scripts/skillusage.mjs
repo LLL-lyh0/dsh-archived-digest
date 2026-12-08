@@ -43,10 +43,15 @@ const entries = {
   'loaded-long-ago': { slug: 'loaded-long-ago', mirror: 'x', createdAt: iso(now - 300 * DAY) },
   'never-loaded-old': { slug: 'never-loaded-old', mirror: 'x', createdAt: iso(now - 300 * DAY) },
   'never-loaded-new': { slug: 'never-loaded-new', mirror: 'x', createdAt: iso(now - 2 * DAY) },
+  'never-loaded-5d': { slug: 'never-loaded-5d', mirror: 'x', createdAt: iso(now - 5 * DAY) },
+  'loaded-5d': { slug: 'loaded-5d', mirror: 'x', createdAt: iso(now - 5 * DAY) },
   'hand-written': { slug: 'hand-written', createdAt: iso(now - 300 * DAY) },
   'already-withdrawn': { slug: 'already-withdrawn', mirror: null, createdAt: iso(now - 300 * DAY) },
 };
-const usage = { 'loaded-long-ago': { loads: 3, lastLoadedAt: iso(now - 100 * DAY) } };
+const usage = {
+  'loaded-long-ago': { loads: 3, lastLoadedAt: iso(now - 100 * DAY) },
+  'loaded-5d': { loads: 1, lastLoadedAt: iso(now - 4 * DAY) },
+};
 
 await check('a skill loaded once is kept no matter how old it is', async () => {
   const decision = decideMirrorQuota({ entries, usage, now });
@@ -54,29 +59,31 @@ await check('a skill loaded once is kept no matter how old it is', async () => {
   assert.ok(!decision.unmirror.includes('loaded-long-ago'));
 });
 
-await check('a recently produced skill is kept even with zero loads', async () => {
+await check('a skill inside the short grace window is kept with zero loads', async () => {
   const decision = decideMirrorQuota({ entries, usage, now });
   assert.ok(decision.keep.includes('never-loaded-new'), decision.keep.join(','));
 });
 
-await check('an old skill nobody ever loaded is withdrawn', async () => {
+await check('past the grace window, only load evidence keeps a skill visible', async () => {
   const decision = decideMirrorQuota({ entries, usage, now });
-  assert.deepStrictEqual(decision.unmirror, ['never-loaded-old'], decision.unmirror.join(','));
+  assert.ok(decision.keep.includes('loaded-5d'), decision.keep.join(','));
+  assert.ok(!decision.keep.includes('never-loaded-5d'), decision.keep.join(','));
+  assert.deepStrictEqual(decision.unmirror, ['never-loaded-5d', 'never-loaded-old'], decision.unmirror.join(','));
 });
 
 await check('a skill outside the mirror is never withdrawn', async () => {
   const decision = decideMirrorQuota({ entries, usage, now });
   assert.ok(!decision.unmirror.includes('hand-written'));
   assert.ok(!decision.unmirror.includes('already-withdrawn'));
-  assert.strictEqual(decision.mirrored, 3, `${decision.mirrored} mirrored`);
+  assert.strictEqual(decision.mirrored, 5, `${decision.mirrored} mirrored`);
 });
 
 await check('the cap keeps the most loaded, not the first alphabetically', async () => {
   const many = {};
   const manyUsage = {};
   for (let i = 0; i < 10; i += 1) {
-    many[`skill-${i}`] = { slug: `skill-${i}`, mirror: 'x', createdAt: iso(now - 1 * DAY) };
-    manyUsage[`skill-${i}`] = { loads: i === 9 ? 5 : 1, lastLoadedAt: iso(now - DAY) };
+    many[`skill-${i}`] = { slug: `skill-${i}`, mirror: 'x', createdAt: iso(now - 10 * DAY) };
+    manyUsage[`skill-${i}`] = { loads: i === 9 ? 5 : 1, lastLoadedAt: iso(now - 4 * DAY) };
   }
   const decision = decideMirrorQuota({ entries: many, usage: manyUsage, now, max: 3 });
   assert.strictEqual(decision.keep.length, 3, `${decision.keep.length} kept`);

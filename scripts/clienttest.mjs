@@ -268,71 +268,6 @@ setRoute('api/dsh-archived-digest/retention', ({ body }) => (body?.apply === tru
       reclaimableBytes: 6291456,
       results: { cold: 0, archive: null, digest: null, pack: [], restored: [] },
     }));
-const SNAPSHOT_VIEW = () => ({
-  ok: true,
-  enabled: true,
-  dryRun: false,
-  messageLlm: true,
-  autoInit: true,
-  activeMinutes: 180,
-  maxSessions: 6,
-  compileEnabled: false,
-  compileCommand: '',
-  compileTimeoutSeconds: 180,
-  minMinutes: 10,
-  maxMinutes: 60,
-  writingMinutes: 2,
-  compileMinutes: 15,
-  unchangedMinutes: 10,
-  snoozeMinutes: 30,
-  sessions: [{
-    sessionId: 'session-4f28e944-e024-46f5-9395-5a2abd5fa13c',
-    label: 'First',
-    repoRoot: 'E:\\UnityHub\\First',
-    lastReason: 'waiting',
-    cooldownReason: 'compile-failed',
-    cooldownRemainingMs: 615000,
-  }],
-  projects: [{
-    repoRoot: 'E:\\UnityHub\\First',
-    label: 'First',
-    chainCount: 4,
-    lastAutoAt: 1,
-    lastMessage: 'feat: 更新 Scripts（+3/−1）',
-    lastReason: 'waiting',
-    activeCount: 2,
-    deferredCount: 1,
-    coolingCount: 0,
-    sessions: [
-      { sessionId: 'session-a', label: 'First', active: true, chainCount: 4, lastAutoAt: 1, lastReason: 'waiting', deferredRemainingMs: 0, cooldownRemainingMs: 0 },
-      { sessionId: 'session-b', label: '调制器', active: true, chainCount: 0, lastAutoAt: 0, lastReason: '', deferredRemainingMs: 600000, cooldownRemainingMs: 0 },
-      { sessionId: 'session-c', label: '存档', active: false, chainCount: 0, lastAutoAt: 0, lastReason: 'scheduled', deferredRemainingMs: 0, cooldownReason: 'compile-failed', cooldownRemainingMs: 615000 },
-      { sessionId: 'session-d', label: '第四', active: false, chainCount: 0, lastAutoAt: 0, lastReason: '', deferredRemainingMs: 0, cooldownRemainingMs: 0 },
-    ],
-  }],
-  history: [{
-    sha: 'old1',
-    sessionId: 'session-4f28e944-e024-46f5-9395-5a2abd5fa13c',
-    label: 'First',
-    subject: 'chore: 初始提交',
-  }],
-});
-const SNAPSHOT_AFTER_COMMIT = () => ({
-  ...SNAPSHOT_VIEW(),
-  history: [{
-    sha: 'new2',
-    sessionId: 'session-4f28e944-e024-46f5-9395-5a2abd5fa13c',
-    label: 'First',
-    subject: 'feat: 更新 Scripts（+3/−1）',
-  }, ...SNAPSHOT_VIEW().history],
-});
-setRoute('api/dsh-archived-digest/autocommit', ({ method, body }) => (method === 'POST'
-  ? {
-    ok: true,
-    status: body?.action === 'commit' ? SNAPSHOT_AFTER_COMMIT() : SNAPSHOT_VIEW(),
-    results: [{ action: body?.action === 'commit' ? 'commit' : 'scheduled' }],
-  }
-  : SNAPSHOT_VIEW()));
 setRoute('api/dsh-archived-digest/rules', ({ query, body }) => {
   if (body?.action && body.action !== 'list') return { ok: true, action: body.action, key: body.key, resolution: body.resolution };
   if (String(query ?? '').includes('action=list')) {
@@ -421,7 +356,7 @@ check('the fold button goes away once everything is shown', MiniReact.findAll(cu
 
 // ── tabs ────────────────────────────────────────────────────────────────────
 const tabButtons = MiniReact.findAll(current.tree, (node) => node.tag === 'button' && String(node.props.className ?? '').includes('ad-tab'));
-check('the panel renders every tab', tabButtons.length === 7, tabButtons.map((tab) => MiniReact.textOf(tab)).join(' | '));
+check('the panel renders every tab', tabButtons.length === 6, tabButtons.map((tab) => MiniReact.textOf(tab)).join(' | '));
 
 /**
  * Click a tab by its label.
@@ -757,105 +692,6 @@ check('the settings page folds maintenance and rules',
   `${folds.length} folds`);
 const foldText = MiniReact.textOf(current.tree);
 check('the maintenance fold reports what a tidy changed', /→/.test(foldText) || foldText.includes('整理完成'), 'report or title');
-
-// ── session snapshots ───────────────────────────────────────────────────────
-// The panel writes commits into the repositories a session works in, so the
-// reader must show what it decided last, and each button must post the action
-// it names — not the same one twice.
-clickTab('快照');
-await flush();
-check('opening the tab does not re-announce old commits',
-  !MiniReact.textOf(current.tree).includes('已提交'),
-  MiniReact.textOf(current.tree).includes('已提交') ? 'stale notice' : 'quiet on open');
-check('the snapshot tab offers session snapshots',
-  MiniReact.textOf(current.tree).includes('自动快照')
-    && MiniReact.textOf(current.tree).includes('E:\\UnityHub\\First')
-    && MiniReact.textOf(current.tree).includes('waiting'),
-  'snapshot card present');
-const snapshotWallText = MiniReact.textOf(current.tree);
-check('the snapshot tab names the projects it maintains',
-  snapshotWallText.includes('First') && snapshotWallText.includes('E:\\UnityHub\\First'),
-  snapshotWallText.includes('First') ? 'project card present' : 'no project card');
-check('a project card counts the sessions it holds',
-  snapshotWallText.includes('活跃 2') && snapshotWallText.includes('提交 4'),
-  snapshotWallText.includes('活跃') ? 'tags present' : 'no tags');
-const snapSessions = () => MiniReact.findAll(current.tree, (node) => node.props && node.props.className === 'ad-snap-session');
-check('a crowded project folds the rest of its sessions',
-  snapSessions().length === 3,
-  `${snapSessions().length} session rows`);
-const projectMore = MiniReact.findAll(current.tree, (node) => node.tag === 'button'
-  && MiniReact.textOf(node).includes('还有 1'))[0];
-check('the folded sessions are reachable', projectMore !== undefined, 'more button present');
-projectMore?.props?.onClick();
-await flush();
-check('opening a project card shows every session',
-  snapSessions().length === 4,
-  `${snapSessions().length} session rows`);
-const snapshotPosts = () => calls
-  .filter((call) => call.path === 'api/dsh-archived-digest/autocommit' && call.method === 'POST')
-  .map((call) => { try { return JSON.parse(call.body ?? '{}'); } catch { return {}; } });
-buttonByText('立即检查')?.props.onClick();
-await flush();
-check('checking snapshots asks for a tick',
-  snapshotPosts().some((body) => body.action === 'tick'),
-  JSON.stringify(snapshotPosts()));
-buttonByText('立即快照')?.props.onClick();
-await flush();
-check('the snapshot button asks for a commit',
-  snapshotPosts().some((body) => body.action === 'commit'),
-  JSON.stringify(snapshotPosts()));
-const snapshotText = MiniReact.textOf(current.tree);
-check('a landed snapshot raises a notice',
-  snapshotText.includes('已提交') && snapshotText.includes('feat: 更新 Scripts（+3/−1）'),
-  snapshotText.includes('已提交') ? 'notice shown' : 'no notice');
-const laterButton = MiniReact.findAll(current.tree, (node) => node.tag === 'button'
-  && MiniReact.textOf(node).startsWith('延后'))[0];
-check('the notice offers to postpone the snapshot', laterButton !== undefined, 'later button present');
-laterButton?.props?.onClick();
-await flush();
-const snoozeCall = snapshotPosts().find((body) => body.action === 'snooze');
-check('postponing asks the host to wait',
-  Boolean(snoozeCall)
-  && snoozeCall.sessionId === undefined
-  && snoozeCall.session === 'session-4f28e944-e024-46f5-9395-5a2abd5fa13c'
-  && Number(snoozeCall.minutes) > 0,
-  JSON.stringify(snoozeCall ?? null));
-check('a cooling session says why it is not snapshotting',
-  snapshotText.includes('冷却中') && snapshotText.includes('编译失败') && snapshotText.includes('11 分钟'),
-  snapshotText.includes('冷却中') ? 'cooldown row present' : 'no cooldown row');
-check('the panel offers a build gate',
-  snapshotText.includes('提交前先编译') && snapshotText.includes('编译命令'),
-  'build gate present');
-// Find the switch by what it says, not by its position: the panel grows switches.
-// The label is a sibling of the track, so look for the tightest wrapper that holds
-// both the words and a switch, then take the switch inside it.
-const cadenceWraps = MiniReact.findAll(current.tree, (node) => MiniReact.textOf(node).includes('最短间隔（分钟）')
-  && MiniReact.findAll(node, (inner) => inner.tag === 'input').length > 0);
-const cadenceWrap = cadenceWraps[cadenceWraps.length - 1];
-const cadenceInput = cadenceWrap
-  ? MiniReact.findAll(cadenceWrap, (node) => node.tag === 'input')[0]
-  : undefined;
-cadenceInput?.props?.onChange({ target: { value: '5' } });
-await flush();
-const cadenceCall = calls
-  .filter((call) => call.method === 'POST' && call.path === 'api/dsh-archived-digest/settings')
-  .map((call) => { try { return JSON.parse(call.body ?? '{}'); } catch { return {}; } })
-  .find((body) => body.autocommitMinMinutes === 5);
-check('the cadence is editable and saves its own key', Boolean(cadenceCall), JSON.stringify(cadenceCall ?? null));
-
-const compileWraps = MiniReact.findAll(current.tree, (node) => MiniReact.textOf(node).includes('提交前先编译')
-  && MiniReact.findAll(node, (inner) => inner.props && inner.props.role === 'switch').length > 0);
-const compileWrap = compileWraps[compileWraps.length - 1];
-const compileSwitch = compileWrap
-  ? MiniReact.findAll(compileWrap, (node) => node.props && node.props.role === 'switch')[0]
-  : undefined;
-compileSwitch?.props?.onClick();
-await flush();
-const compileCall = calls
-  .filter((call) => call.method === 'POST' && call.path === 'api/dsh-archived-digest/settings')
-  .map((call) => { try { return JSON.parse(call.body ?? '{}'); } catch { return {}; } })
-  .find((body) => body.autocommitCompileEnabled === true);
-check('turning the build gate on saves it', Boolean(compileCall), JSON.stringify(compileCall ?? null));
 
 // ── error surface ───────────────────────────────────────────────────────────
 // A failing endpoint must be visible, not swallowed. The header reload is the

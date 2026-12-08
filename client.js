@@ -53,7 +53,6 @@ window.__ModuleLoader__.load({
       organize: 'api/dsh-archived-digest/organize',
       archiveIdle: 'api/dsh-archived-digest/archive/idle',
       retention: 'api/dsh-archived-digest/retention',
-      autocommit: 'api/dsh-archived-digest/autocommit',
       archive: 'api/dsh-archived-digest/archive',
     };
     /** Mutating fetches must carry this (server-side CSRF fence). */
@@ -75,7 +74,6 @@ window.__ModuleLoader__.load({
         tabTopics: '主题记忆',
         tabFacts: '事实',
         tabSkills: '技能',
-        tabSnapshots: '快照',
         tabLive: '进行中',
         tabRules: '规则',
         rulesHint: '规则约束上下文：硬约束（必须 / 禁止）永远注入，不会被预算裁掉；规则生效不等于授权执行。',
@@ -265,49 +263,6 @@ window.__ModuleLoader__.load({
         retentionBusy: '处理中…',
         retentionDone: '已按分级执行',
         retentionRestored: '已恢复',
-        acTitle: '自动快照',
-        acHint: '给每个活跃会话的工作目录建一条 git 链：会话开始后自动 git init，之后接续同一条链。模型与上面的提炼模型共用。',
-        acEnable: '启用自动快照',
-        acEnableHint: '默认关闭。开启后才会往你的仓库写提交。',
-        acDryRun: '只演示，不提交',
-        acDryRunHint: '记录下来会写什么，但不动仓库。',
-        acLlm: '用模型改写标题',
-        acLlmHint: '标题先由改动生成；模型只在能给出更好标题时改写，正文与记录始终来自实际改动。',
-        acActive: '活跃窗口（分钟）',
-        acMax: '每轮最多会话',
-        acCheck: '立即检查',
-        acCommit: '立即快照',
-        acWorking: '处理中…',
-        acSnapped: '已快照',
-        acChecked: '本轮提交',
-        acEmpty: '最近还没有活跃会话。',
-        acReason: '上次判定',
-        acCool: '冷却中',
-        acCoolSettling: '正在写入',
-        acCoolCompile: '编译失败',
-        acCoolUnchanged: '没有改动',
-        acMinutesShort: '分钟',
-        acCompile: '提交前先编译',
-        acCompileHint: '只有编译通过才落快照；失败会进入冷却，等下一次检查再试。',
-        acCompileCommand: '编译命令',
-        acCompileCommandHint: '在会话目录里执行的命令，例如 dotnet build -nologo。留空表示不启用。',
-        acCompileTimeout: '编译超时（秒）',
-        acMin: '最短间隔（分钟）',
-        acMax: '最长间隔（分钟）',
-        acSnooze: '延后时长（分钟）',
-        acCoolWriting: '写入冷却（分钟）',
-        acCoolCompileMinutes: '编译冷却（分钟）',
-        acCoolUnchangedMinutes: '无改动冷却（分钟）',
-        acNotify: '提交后弹出提示',
-        acToasted: '已提交',
-        acLive: '活跃',
-        acChain: '提交',
-        acMore: '还有',
-        acCollapse: '收起',
-        acLater: '延后',
-        acDeferred: '已延后',
-        acDismiss: '知道了',
-        acNone: '尚未检查',
         archiveSelected: '归档所选原文',
         archiving: '归档中…',
         archiveDone: '已归档原文',
@@ -327,7 +282,6 @@ window.__ModuleLoader__.load({
         tabTopics: 'Topics',
         tabFacts: 'Facts',
         tabSkills: 'Skills',
-        tabSnapshots: 'Snapshots',
         tabLive: 'Live',
         tabRules: 'Rules',
         rulesHint: 'Rules constrain the context: hard constraints (must / must_not) are always injected and never trimmed by the budget. A rule being active does not authorise execution.',
@@ -391,49 +345,6 @@ window.__ModuleLoader__.load({
         retentionBusy: 'Working…',
         retentionDone: 'Applied the ladder',
         retentionRestored: 'Restored',
-        acTitle: 'Session snapshots',
-        acHint: 'One git chain per active session, in the directory it works in: a session gets a repository if it has none, then its later snapshots resume the same chain. It shares the distill model above.',
-        acEnable: 'Enable snapshots',
-        acEnableHint: 'Off by default. Nothing is committed to your repositories until this is on.',
-        acDryRun: 'Rehearse only',
-        acDryRunHint: 'Record what would be written, without touching the repository.',
-        acLlm: 'Let the model rewrite the subject',
-        acLlmHint: 'The subject is drafted from the change; the model may improve it, but the body and the record always come from the diff.',
-        acActive: 'Active window (minutes)',
-        acMax: 'Sessions per pass',
-        acCheck: 'Check now',
-        acCommit: 'Snapshot now',
-        acWorking: 'Working…',
-        acSnapped: 'Snapshotted',
-        acChecked: 'Committed this pass',
-        acEmpty: 'No session has been active recently.',
-        acReason: 'Last decision',
-        acCool: 'cooling',
-        acCoolSettling: 'still being written',
-        acCoolCompile: 'build failed',
-        acCoolUnchanged: 'nothing changed',
-        acMinutesShort: 'min',
-        acCompile: 'Build before snapshotting',
-        acCompileHint: 'A snapshot is only taken when the build passes; a failure pauses the session until the next check.',
-        acCompileCommand: 'Build command',
-        acCompileCommandHint: 'Run in the session directory, e.g. dotnet build -nologo. Empty disables the gate.',
-        acCompileTimeout: 'Build timeout (s)',
-        acMin: 'Shortest gap (min)',
-        acMax: 'Longest gap (min)',
-        acSnooze: 'Later button (min)',
-        acCoolWriting: 'Writing cooldown (min)',
-        acCoolCompileMinutes: 'Build cooldown (min)',
-        acCoolUnchangedMinutes: 'Unchanged cooldown (min)',
-        acNotify: 'Tell me when a snapshot lands',
-        acToasted: 'committed',
-        acLive: 'active',
-        acChain: 'commits',
-        acMore: 'more',
-        acCollapse: 'collapse',
-        acLater: 'Later',
-        acDeferred: 'Postponed',
-        acDismiss: 'Got it',
-        acNone: 'not checked yet',
         archiveSelected: 'Archive selected',
         archiving: 'Archiving…',
         archiveDone: 'Archived',
@@ -699,15 +610,6 @@ window.__ModuleLoader__.load({
 .ad-stat-label{font-size:10.5px;color:var(--dsw-alias-label-tertiary,#a0a0a0)}
 .ad-subcard{margin-top:12px;padding:11px 12px;border-radius:9px;background:var(--dsw-alias-bg-l2,#141414);border:0.5px solid var(--dsw-alias-border-l1,#3a3a3a);display:flex;flex-direction:column;gap:9px}
 .ad-subcard-title{font-size:12px;font-weight:600;color:var(--dsw-alias-label-primary,#eee)}
-.ad-snap-wall{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px;margin:12px 0}
-.ad-snap-card{padding:11px 12px;border-radius:9px;background:var(--dsw-alias-bg-l2,#141414);border:0.5px solid var(--dsw-alias-border-l1,#3a3a3a);display:flex;flex-direction:column;gap:6px;min-width:0}
-.ad-snap-head{display:flex;align-items:baseline;gap:7px;flex-wrap:wrap}
-.ad-snap-title{font-size:12.5px;font-weight:600;color:var(--dsw-alias-label-primary,#eee);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
-.ad-snap-tags{display:flex;gap:4px;flex-wrap:wrap}
-.ad-snap-path{font-size:10.5px;color:var(--dsw-alias-label-tertiary,#a0a0a0);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,Menlo,Consolas,monospace}
-.ad-snap-subject{font-size:11.5px;color:var(--dsw-alias-label-secondary,#c8c8c8);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ad-snap-sessions{display:flex;flex-direction:column;gap:3px;margin-top:2px}
-.ad-snap-session{font-size:10.5px;color:var(--dsw-alias-label-tertiary,#a0a0a0);display:flex;justify-content:space-between;gap:8px}
 .ad-check-row{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--dsw-alias-label-secondary,#c8c8c8);cursor:pointer;padding:5px 0}
 .ad-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:10px 0}
 .ad-kv{display:grid;grid-template-columns:auto 1fr;gap:5px 12px;font-size:11.5px;align-items:baseline}
@@ -1128,15 +1030,6 @@ window.__ModuleLoader__.load({
       const [retentionPlan, setRetentionPlan] = React.useState(null);
       const [retentionBusy, setRetentionBusy] = React.useState('');
       const [retentionNote, setRetentionNote] = React.useState('');
-      // session snapshots: one git chain per session, off unless enabled
-      const [snapshots, setSnapshots] = React.useState(null);
-      const [snapshotBusy, setSnapshotBusy] = React.useState('');
-      const [snapshotNote, setSnapshotNote] = React.useState('');
-      const [openProjects, setOpenProjects] = React.useState({});
-      const [toast, setToast] = React.useState(null);
-      // The sha the notice has already spoken for. A poll must not re-announce a
-      // commit the user has already seen (or dismissed).
-      const seenSha = React.useRef('');
       // governance layer: rules / conflicts / adjudication
       const [ruleList, setRuleList] = React.useState([]);
       const [ruleConflicts, setRuleConflicts] = React.useState([]);
@@ -1289,32 +1182,6 @@ window.__ModuleLoader__.load({
           .catch(() => setRetentionPlan(null));
       }, []);
 
-      /**
-       * Say something when a snapshot lands that the user has not seen.
-       *
-       * Called from the poll and from a manual run: a commit is news either way.
-       * The first sight of history only records what was already there, so opening
-       * the panel never re-announces old commits.
-       */
-      const announce = React.useCallback((data) => {
-        const latest = (data?.history ?? [])[0];
-        if (!latest || !latest.sha || latest.sha === seenSha.current) return;
-        const first = seenSha.current === '';
-        seenSha.current = latest.sha;
-        if (!first && data?.notify !== false) setToast(latest);
-      }, []);
-
-      const loadSnapshots = React.useCallback(() => {
-        return fetchView(API.autocommit)
-          .then((data) => {
-            setSnapshots(data ?? null);
-            announce(data);
-            return data;
-          })
-          .catch(() => setSnapshots(null));
-      }, [announce]);
-
-
       React.useEffect(() => {
         loadStatus();
         loadSessions();
@@ -1324,18 +1191,7 @@ window.__ModuleLoader__.load({
         loadLive();
         loadModels();
         loadRetention();
-        loadSnapshots();
-      }, [loadStatus, loadSessions, loadMemories, loadSkills, loadMemoryLayer, loadLive, loadModels, loadRetention, loadSnapshots]);
-
-      // Yet another interval, on purpose: the host commits on its own timer, and a
-      // panel that only refreshes when clicked would hide the thing it is for.
-      React.useEffect(() => {
-        const handle = setInterval(() => { loadSnapshots().catch(() => {}); }, 15000);
-        // A panel that is gone must not keep the process alive (the test harness runs
-        // in node, where a live timer is a hang, not a background refresh).
-        if (handle && typeof handle.unref === 'function') handle.unref();
-        return () => clearInterval(handle);
-      }, [loadSnapshots]);
+      }, [loadStatus, loadSessions, loadMemories, loadSkills, loadMemoryLayer, loadLive, loadModels, loadRetention]);
 
 
       /**
@@ -1485,41 +1341,6 @@ window.__ModuleLoader__.load({
         }
       };
 
-
-      /**
-       * Postpone this session's next snapshot.
-       *
-       * The notice exists because a snapshot can arrive at a bad moment; the button
-       * has to move the moment, not just dismiss the notice.
-       */
-      const snoozeToast = async (minutes) => {
-        if (!toast?.sessionId) { setToast(null); return; }
-        try {
-          await postJson(API.autocommit, { action: 'snooze', session: toast.sessionId, minutes });
-          setSnapshotNote(`${t.acDeferred}: ${minutes} ${t.acMinutesShort}`);
-          setToast(null);
-          await loadSnapshots();
-        } catch (caught) {
-          setError(String(caught?.message ?? caught));
-        }
-      };
-
-      const runSnapshots = async (force) => {
-        setSnapshotBusy(force ? 'commit' : 'tick');
-        setError('');
-        try {
-          const result = await postJson(API.autocommit, { action: force ? 'commit' : 'tick' });
-          setSnapshots(result?.status ?? null);
-          announce(result?.status ?? null);
-          const made = (result?.results ?? []).filter((row) => row.action === 'commit' || row.action === 'squash').length;
-          setSnapshotNote(force ? `${t.acSnapped}: ${made}` : `${t.acChecked}: ${made}`);
-          await loadSessions();
-        } catch (caught) {
-          setError(String(caught?.message ?? caught));
-        } finally {
-          setSnapshotBusy('');
-        }
-      };
 
       const runArchiveIdle = async () => {
         setArchiving(true);
@@ -2144,199 +1965,6 @@ window.__ModuleLoader__.load({
       const STRENGTH_LABEL = { must: t.ruleStrengthMust, must_not: t.ruleStrengthMustNot, prefer: t.ruleStrengthPrefer, suggest: t.ruleStrengthSuggest };
       const RESOLUTION_LABEL = { prefer_a: t.ruleResolveA, prefer_b: t.ruleResolveB, keep_both: t.ruleResolveBoth, disable_both: t.ruleResolveNone };
 
-      const recipeCool = (reason) => (reason === 'settling'
-        ? t.acCoolSettling
-        : reason === 'compile-failed'
-          ? t.acCoolCompile
-          : reason === 'no-changes'
-            ? t.acCoolUnchanged
-            : reason);
-
-      // One place that turns a decision code into words, so a new reason does not
-      // have to be spelled out at every call site.
-      const recipeReason = (reason) => (reason === 'deferred' ? t.acDeferred : recipeCool(reason));
-
-      const snapshotsTab = h('div', { className: 'ad-card' },
-          h('div', { className: 'ad-card-title' }, t.acTitle),
-          h('div', { className: 'ad-fold-body' },
-            h('div', { className: 'ad-hint' }, t.acHint),
-            h(Switch, {
-              checked: snapshots?.enabled === true,
-              label: t.acEnable,
-              hint: t.acEnableHint,
-              onChange: (next) => saveSettings({ autocommitEnabled: next }).then(loadSnapshots),
-            }),
-            h(Switch, {
-              checked: snapshots?.dryRun === true,
-              label: t.acDryRun,
-              hint: t.acDryRunHint,
-              onChange: (next) => saveSettings({ autocommitDryRun: next }).then(loadSnapshots),
-            }),
-            h(Switch, {
-              checked: snapshots?.messageLlm !== false,
-              label: t.acLlm,
-              hint: t.acLlmHint,
-              onChange: (next) => saveSettings({ autocommitMessageLlm: next }).then(loadSnapshots),
-            }),
-            h('div', { className: 'ad-row' },
-              h('span', { className: 'ad-hint', style: { flex: '0 0 auto' } }, t.acActive),
-              h('input', {
-                className: 'ad-input ad-input-num',
-                type: 'number', min: 10, max: 1440,
-                value: snapshots?.activeMinutes ?? settings.autocommitActiveMinutes ?? 180,
-                onChange: (event) => setDraft({ ...settings, autocommitActiveMinutes: Number(event.target.value) || 180 }),
-                onBlur: (event) => saveSettings({ autocommitActiveMinutes: Number(event.target.value) || 180 }).then(loadSnapshots),
-              }),
-              h('span', { className: 'ad-hint', style: { flex: '0 0 auto' } }, t.acMax),
-              h('input', {
-                className: 'ad-input ad-input-num',
-                type: 'number', min: 1, max: 40,
-                value: snapshots?.maxSessions ?? settings.autocommitMaxSessions ?? 6,
-                onChange: (event) => setDraft({ ...settings, autocommitMaxSessions: Number(event.target.value) || 6 }),
-                onBlur: (event) => saveSettings({ autocommitMaxSessions: Number(event.target.value) || 6 }).then(loadSnapshots),
-              }),
-            ),
-            h('div', { className: 'ad-row' },
-              h('span', { className: 'ad-hint', style: { flex: '0 0 auto' } }, t.acMin),
-              h('input', {
-                className: 'ad-input ad-input-num',
-                type: 'number', min: 1, max: 240,
-                value: snapshots?.minMinutes ?? 10,
-                onChange: (event) => saveSettings({ autocommitMinMinutes: Number(event.target.value) || 10 }).then(loadSnapshots),
-              }),
-              h('span', { className: 'ad-hint', style: { flex: '0 0 auto' } }, t.acMax),
-              h('input', {
-                className: 'ad-input ad-input-num',
-                type: 'number', min: 1, max: 1440,
-                value: snapshots?.maxMinutes ?? 60,
-                onChange: (event) => saveSettings({ autocommitMaxMinutes: Number(event.target.value) || 60 }).then(loadSnapshots),
-              }),
-              h('span', { className: 'ad-hint', style: { flex: '0 0 auto' } }, t.acSnooze),
-              h('input', {
-                className: 'ad-input ad-input-num',
-                type: 'number', min: 1, max: 1440,
-                value: snapshots?.snoozeMinutes ?? 30,
-                onChange: (event) => saveSettings({ autocommitSnoozeMinutes: Number(event.target.value) || 30 }).then(loadSnapshots),
-              }),
-            ),
-            h('div', { className: 'ad-row' },
-              h('span', { className: 'ad-hint', style: { flex: '0 0 auto' } }, t.acCoolWriting),
-              h('input', {
-                className: 'ad-input ad-input-num',
-                type: 'number', min: 0, max: 120,
-                value: snapshots?.writingMinutes ?? 2,
-                onChange: (event) => saveSettings({ autocommitWritingMinutes: Number(event.target.value) || 0 }).then(loadSnapshots),
-              }),
-              h('span', { className: 'ad-hint', style: { flex: '0 0 auto' } }, t.acCoolCompileMinutes),
-              h('input', {
-                className: 'ad-input ad-input-num',
-                type: 'number', min: 0, max: 720,
-                value: snapshots?.compileMinutes ?? 15,
-                onChange: (event) => saveSettings({ autocommitCompileMinutes: Number(event.target.value) || 0 }).then(loadSnapshots),
-              }),
-              h('span', { className: 'ad-hint', style: { flex: '0 0 auto' } }, t.acCoolUnchangedMinutes),
-              h('input', {
-                className: 'ad-input ad-input-num',
-                type: 'number', min: 0, max: 720,
-                value: snapshots?.unchangedMinutes ?? 10,
-                onChange: (event) => saveSettings({ autocommitUnchangedMinutes: Number(event.target.value) || 0 }).then(loadSnapshots),
-              }),
-            ),
-            h(Switch, {
-              checked: snapshots?.notify !== false,
-              label: t.acNotify,
-              onChange: (next) => saveSettings({ autocommitNotify: next }).then(loadSnapshots),
-            }),
-            h(Switch, {
-              checked: snapshots?.compileEnabled === true,
-              label: t.acCompile,
-              hint: t.acCompileHint,
-              onChange: (next) => saveSettings({ autocommitCompileEnabled: next }).then(loadSnapshots),
-            }),
-            h('div', { className: 'ad-row' },
-              h('span', { className: 'ad-hint', style: { flex: '0 0 auto' } }, t.acCompileCommand),
-              h('input', {
-                className: 'ad-input',
-                type: 'text',
-                placeholder: 'dotnet build -nologo',
-                value: snapshots?.compileCommand ?? settings.autocommitCompileCommand ?? '',
-                onChange: (event) => setDraft({ ...settings, autocommitCompileCommand: event.target.value }),
-                onBlur: (event) => saveSettings({ autocommitCompileCommand: event.target.value }).then(loadSnapshots),
-              }),
-              h('span', { className: 'ad-hint', style: { flex: '0 0 auto' } }, t.acCompileTimeout),
-              h('input', {
-                className: 'ad-input ad-input-num',
-                type: 'number', min: 10, max: 1800,
-                value: snapshots?.compileTimeoutSeconds ?? settings.autocommitCompileTimeoutSeconds ?? 180,
-                onChange: (event) => setDraft({ ...settings, autocommitCompileTimeoutSeconds: Number(event.target.value) || 180 }),
-                onBlur: (event) => saveSettings({ autocommitCompileTimeoutSeconds: Number(event.target.value) || 180 }).then(loadSnapshots),
-              }),
-            ),
-            h('div', { className: 'ad-hint' }, t.acCompileCommandHint),
-            // One card per directory, because the question is "which projects is
-            // this maintaining" — a flat session list made the same project appear
-            // once per session and hid the ones that had not committed yet.
-            (snapshots?.projects ?? []).length === 0 ? h('div', { className: 'ad-hint' }, t.acEmpty) : null,
-            h('div', { className: 'ad-snap-wall' }, (snapshots?.projects ?? []).map((project) => {
-              const key = project.repoRoot || project.label;
-              const open = openProjects[key] === true;
-              const sessions = open ? project.sessions : project.sessions.slice(0, 3);
-              return h('div', { className: 'ad-snap-card', key },
-                h('div', { className: 'ad-snap-head' },
-                  h('div', { className: 'ad-snap-title', title: project.repoRoot }, project.label || project.repoRoot),
-                  h('div', { className: 'ad-snap-tags' },
-                    project.activeCount > 0 ? h('span', { className: 'ad-tag' }, `${t.acLive} ${project.activeCount}`) : null,
-                    project.chainCount > 0 ? h('span', { className: 'ad-tag' }, `${t.acChain} ${project.chainCount}`) : null,
-                    project.deferredCount > 0 ? h('span', { className: 'ad-tag' }, t.acDeferred) : null,
-                    project.coolingCount > 0 ? h('span', { className: 'ad-tag' }, t.acCool) : null,
-                  ),
-                ),
-                h('div', { className: 'ad-snap-path', title: project.repoRoot }, project.repoRoot || '—'),
-                project.lastReason
-                  ? h('div', { className: 'ad-hint' }, `${t.acReason}: ${recipeReason(project.lastReason)}`)
-                  : null,
-                project.lastMessage
-                  ? h('div', { className: 'ad-snap-subject', title: project.lastMessage },
-                    String(project.lastMessage).split(String.fromCharCode(10))[0])
-                  : null,
-                h('div', { className: 'ad-snap-sessions' },
-                  sessions.map((session) => h('div', { className: 'ad-snap-session', key: session.sessionId },
-                    h('span', null, session.label || session.sessionId),
-                    h('span', null, Number(session.cooldownRemainingMs) > 0
-                      ? `${t.acCool} · ${recipeCool(session.cooldownReason)} · ${Math.max(1, Math.ceil(Number(session.cooldownRemainingMs) / 60000))} ${t.acMinutesShort}`
-                      : (Number(session.deferredRemainingMs) > 0
-                        ? t.acDeferred
-                        : (session.active
-                          ? t.acLive
-                          : (session.lastReason
-                            ? recipeReason(session.lastReason)
-                            : (session.lastUsed ? relativeDate(new Date(session.lastUsed).toISOString()) : ''))))),
-                  )),
-                ),
-                project.sessions.length > 3
-                  ? h('button', {
-                    className: 'ad-btn ad-btn-ghost ad-btn-sm',
-                    onClick: () => setOpenProjects({ ...openProjects, [key]: !open }),
-                  }, open ? t.acCollapse : `${t.acMore} ${project.sessions.length - 3}`)
-                  : null,
-              );
-            })),
-            h('div', { className: 'ad-row' },
-              h('button', {
-                className: 'ad-btn',
-                disabled: snapshotBusy !== '',
-                onClick: () => runSnapshots(false),
-              }, snapshotBusy === 'tick' ? t.acWorking : t.acCheck),
-              h('button', {
-                className: 'ad-btn',
-                disabled: snapshotBusy !== '' || snapshots?.enabled !== true,
-                onClick: () => runSnapshots(true),
-              }, snapshotBusy === 'commit' ? t.acWorking : t.acCommit),
-            ),
-            snapshotNote ? h('div', { className: 'ad-hint' }, snapshotNote) : null,
-          ),
-        );
-
       const settingsTab = h('div', { className: 'ad-card' },
         h('div', { className: 'ad-card-title' }, t.settingsTitle),
         h(Switch, {
@@ -2604,7 +2232,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'ad-sub' }, t.subtitle),
         ),
         h('div', { className: 'ad-tabs' },
-          ['overview', 'sessions', 'memory', 'live', 'skills', 'snapshots', 'settings'].map((key) => h('button', {
+          ['overview', 'sessions', 'memory', 'live', 'skills', 'settings'].map((key) => h('button', {
             type: 'button',
             key,
             className: `ad-tab${tab === key ? ' ad-tab-on' : ''}`,
@@ -2615,7 +2243,6 @@ window.__ModuleLoader__.load({
             live: `${t.tabLive}${(liveStats?.pending ?? 0) > 0 ? ` (${liveStats.pending})` : ''}`,
             memory: `${t.tabMemory}${topicList.length + factList.length > 0 ? ` (${topicList.length + factList.length})` : ''}`,
             skills: `${t.tabSkills}${skillList.length > 0 ? ` (${skillList.length})` : ''}`,
-            snapshots: `${t.tabSnapshots}${(snapshots?.sessions ?? []).length > 0 ? ` (${(snapshots?.sessions ?? []).length})` : ''}`,
             settings: t.tabSettings,
           }[key])),
         ),
@@ -2627,31 +2254,7 @@ window.__ModuleLoader__.load({
         tab === 'memory' ? memoryTab : null,
         tab === 'live' ? liveTab : null,
         tab === 'skills' ? skillsTab : null,
-        tab === 'snapshots' ? snapshotsTab : null,
         tab === 'settings' ? settingsTab : null,
-        // The notice is deliberately outside the tab switch: a snapshot that lands
-        // while the user is on another tab is exactly the case it exists for.
-        toast ? h('div', {
-          key: 'snapshot-toast',
-          className: 'ad-toast',
-          style: {
-            position: 'fixed', right: '16px', bottom: '16px', width: '320px', zIndex: 40,
-            border: '1px solid rgba(120,160,200,0.45)', borderRadius: '10px',
-            background: 'rgba(20,26,34,0.96)', padding: '10px 12px',
-            boxShadow: '0 8px 24px rgba(0,0,0,0.45)',
-          },
-        },
-          h('div', { className: 'ad-item-title' }, `${toast.label || toast.cwd || toast.sessionId} · ${t.acToasted}`),
-          h('div', { className: 'ad-hint', style: { margin: '4px 0 8px' } }, toast.subject ?? ''),
-          h('div', { className: 'ad-row' },
-            h('button', {
-              type: 'button',
-              className: 'ad-btn ad-btn-ghost ad-btn-sm',
-              onClick: () => snoozeToast(Number(snapshots?.snoozeMinutes) || 30),
-            }, `${t.acLater} · ${Number(snapshots?.snoozeMinutes) || 30} ${t.acMinutesShort}`),
-            h('button', { type: 'button', className: 'ad-btn ad-btn-sm', onClick: () => setToast(null) }, t.acDismiss),
-          ),
-        ) : null,
       );
     }
 

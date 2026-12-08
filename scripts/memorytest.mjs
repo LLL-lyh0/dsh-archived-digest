@@ -20,6 +20,8 @@ const load = (rel) => import(pathToFileURL(path.join(here, '..', rel)).href);
 
 const facts = await load('lib/facts.js');
 const consolidate = await load('lib/consolidate.js');
+const relevance = await load('lib/relevance.js');
+const composer = await load('lib/recall-composer.js');
 
 const results = [];
 async function check(name, fn) {
@@ -276,7 +278,189 @@ await check('authority outranks relevance when the weight is on', () => {
   return `default top = ${plain[0].fact.text.slice(0, 4)}…, weighted top = preference`;
 });
 
+// Auto-recall injects into every turn, so a pending `open` row from another
+// project reads as a fact about the current work. Measured 2026-12-05: a
+// context-trimmed continuation surfaced "ACTRobot 收尾清单" and "WordWorld
+// v1.44 中断点" as the top two rows for a DSH-plugin question.
+await check('automatic recall can exclude pending-work facts', () => {
+  const ledger = { version: 1, seq: 0, facts: [], topics: [] };
+  facts.applyWrite(ledger, {
+    kind: 'open',
+    text: 'ACTRobot 剩余收尾清单：按建议继续做完，编辑 ROADMAP 第 84 行',
+    source: 's1',
+  });
+  facts.applyWrite(ledger, {
+    kind: 'pitfall',
+    text: 'zstd 帧校验失败的定位顺序：先看 magic 再对数表',
+    source: 's2',
+  });
+  const all = facts.searchFacts(ledger, 'ACTRobot 收尾清单', {});
+  assert.strictEqual(all.length, 1, `only the open row mentions ACTRobot, got ${all.length}`);
+  assert.strictEqual(all[0].fact.kind, 'open', 'the open row should be searchable by default');
+  const auto = facts.searchFacts(ledger, 'ACTRobot 收尾清单', { excludeKinds: ['open'] });
+  assert.strictEqual(auto.length, 0, `expected the open row to be dropped, got ${auto.length}`);
+  // An explicit kind still wins: asking for `open` must return the open row.
+  const asked = facts.searchFacts(ledger, 'ACTRobot 收尾清单', { kind: 'open' });
+  assert.strictEqual(asked.length, 1, 'an explicit kind must not be silently excluded');
+  assert.strictEqual(asked[0].fact.kind, 'open', `explicit kind returned ${asked[0].fact.kind}`);
+  return `default 1 (open), auto 0, explicit-open 1`;
+});
+
+// The gate that decides "is this row about the query at all" (retrieval.js:163)
+// runs before relevance is consulted and is generous on long rows, so a row can
+// pass it while sharing only glue. The blended score then adds strength*0.3 —
+// and strength sits near 0.86 for anything recently seen — so a 0.40-relevance
+// row scored 0.55 and cleared the 0.05 `minScore` default. That is how a
+// question about this plugin's recall got a WordWorld build note attached.
+//
+// Reproducing that needs realistic IDF: a hand-built corpus of a dozen rows
+// changes the rarity table enough that the gate rejects the weak row outright
+// (measured: 0 hits at every corpus size tried). So this check runs the floor
+// as a property over whatever ledger is available — the synthetic one here, and
+// the live one when present — instead of pinning a hand-tuned fixture.
+await check('the relevance floor never lets a weak row through', () => {
+  const floor = relevance.MIN_RELEVANCE;
+  const ledger = seedRelevanceLedger();
+  const query = '记忆召回，自动填入功能并没有很好的与实际契合';
+  const loose = facts.searchFacts(ledger, query, {});
+  const strict = facts.searchFacts(ledger, query, { minRelevance: floor });
+  // The floor is a filter, never a selector: it may not add a row the loose
+  // search would have returned.
+  const looseTexts = new Set(loose.map((row) => row.fact.text));
+  assert.ok(
+    strict.every((row) => looseTexts.has(row.fact.text)),
+    'the floor returned a row the unfiltered search did not',
+  );
+  // And it may not let one below the bar survive.
+  assert.strictEqual(
+    strict.filter((row) => row.relevance < floor).length,
+    0,
+    `a row below the floor survived: ${strict.filter((r) => r.relevance < floor).map((r) => r.relevance.toFixed(2))}`,
+  );
+  assert.ok(
+    strict.every((row) => row.relevance >= floor),
+    'every returned row must clear the bar',
+  );
+  return `loose ${loose.length}, strict ${strict.length} (all >= ${floor})`;
+});
+
+// Does the rule bite on data that actually reproduces the leak? Only the live
+// ledger has the IDF that lets a weak long row pass the gate; skip cleanly when
+// it is absent (fresh checkout, sandbox) rather than pretending to have tested it.
+await check('the floor strips weak rows from a real ledger', async () => {
+  const floor = relevance.MIN_RELEVANCE;
+  let live;
+  try {
+    live = await facts.readFacts(path.join(os.homedir(), '.dsh', 'archived-digest'));
+  } catch {
+    return 'no live ledger here — skipped';
+  }
+  if (!Array.isArray(live?.facts) || live.facts.length < 500) {
+    return `live ledger too small (${live?.facts?.length ?? 0}) — skipped`;
+  }
+  // Queries phrased like a real turn: topical words plus glue.
+  const probes = ['记忆召回 自动填入 不符', '记忆插件 召回 契合', '自动召回 契合度 实际'];
+  let leaked = 0;
+  let stripped = 0;
+  for (const query of probes) {
+    const loose = facts.searchFacts(live, query, { limit: 20, excludeKinds: ['open'], authorityWeight: 0 });
+    const strict = facts.searchFacts(live, query, { limit: 20, excludeKinds: ['open'], authorityWeight: 0, minRelevance: floor });
+    leaked += loose.filter((row) => row.relevance < floor).length;
+    stripped += loose.length - strict.length;
+    assert.strictEqual(
+      strict.filter((row) => row.relevance < floor).length,
+      0,
+      `a sub-${floor} row survived on the live ledger for "${query}"`,
+    );
+  }
+  assert.ok(leaked > 0, 'the live ledger must reproduce the leak, or this check is vacuous');
+  assert.ok(stripped > 0, 'the floor must remove rows on the live ledger');
+  return `${leaked} weak rows across ${probes.length} probes, ${stripped} stripped by the floor`;
+});
+
+// The floor only helps if the automatic path asks for it. A synthetic corpus
+// cannot show that (the retrieval gate rejects a weak row first when the rarity
+// table is flat — measured), so pin the call site as source: the auto branch must
+// pass MIN_RELEVANCE and the explicit branch must not.
+await check('the auto-recall call site asks for the calibrated floor', async () => {
+  const source = fs.readFileSync(path.join(here, '..', 'index.js'), 'utf8');
+  const marker = 'minRelevance: auto ? MIN_RELEVANCE : 0,';
+  assert.ok(source.includes(marker),
+    'index.js must gate automatic recall on MIN_RELEVANCE while leaving explicit recall unrestricted');
+  // And the branch it keys on has to be the one the hook actually sets.
+  assert.ok(source.includes('autoRecall: true,'), 'the auto-recall hook must still set autoRecall: true');
+  const calls = source.match(/ops\.recall\(/g) ?? [];
+  assert.ok(calls.length >= 2, `expected the auto and explicit call sites, found ${calls.length}`);
+  return `floor gated on autoRecall, ${calls.length} recall call sites`;
+});
+
+// The memory tier has its own instance of the same defect: rankMemories only
+// asked the `passes` gate, so a query about this plugin's recall returned five
+// memories about Unity frame rates and AutoControl.cs — every one below the
+// calibrated bar (measured 2026-12-06, 5 of 5). Same trap as the fact tier:
+// a synthetic corpus cannot reproduce it, because the gate rejects the weak row
+// before relevance is consulted. So the proof is the live ledger.
+await check('the memory floor strips weak rows from a real ledger', async () => {
+  const host = await load('index.js');
+  const floor = relevance.MIN_RELEVANCE;
+  const memoryStore = await load('lib/memory-store.js');
+  let live;
+  try {
+    live = await memoryStore.readMemoryIndex(path.join(os.homedir(), '.dsh', 'archived-digest'));
+  } catch {
+    return 'no live memory index here — skipped';
+  }
+  const entries = Object.values(live.entries ?? {});
+  if (entries.length < 100) return `live index too small (${entries.length}) — skipped`;
+  const probes = ['记忆召回，自动填入功能并没有很好的与实际契合', '自动召回 契合度 实际', '记忆插件 召回 契合'];
+  let leaked = 0;
+  let stripped = 0;
+  for (const query of probes) {
+    const loose = host.rankMemories(entries, query, 0).slice(0, 5);
+    const strict = host.rankMemories(entries, query, floor).slice(0, 5);
+    leaked += loose.filter((row) => row.score < floor).length;
+    stripped += loose.length - strict.length;
+    assert.strictEqual(strict.filter((row) => row.score < floor).length, 0,
+      `a sub-${floor} memory survived the floor for "${query}"`);
+    assert.ok(strict.every((row) => loose.some((looseRow) => looseRow.entry === row.entry)),
+      'the floor must never add a row the unfiltered ranking omitted');
+  }
+  assert.ok(leaked > 0, 'the live ledger must reproduce the leak, or this check is vacuous');
+  assert.ok(stripped > 0, 'the floor must remove rows on the live ledger');
+  // And the recall path must actually ask for it: a floor the caller never passes
+  // is dead code. Pinned as source because the corpus trap above rules out a
+  // behavioural fixture.
+  const source = fs.readFileSync(path.join(here, '..', 'index.js'), 'utf8');
+  assert.ok(
+    source.includes('q, auto ? MIN_RELEVANCE : 0, {'),
+    'the automatic recall path must pass MIN_RELEVANCE to rankMemories',
+  );
+  return `${leaked} weak memories across ${probes.length} probes, ${stripped} stripped by the floor`;
+});
+
 // ── topic consolidation ────────────────────────────────────────────────────
+/**
+ * A small ledger with rows that share glue with a recall question but differ in
+ * subject. Used to assert the *shape* of the relevance floor (never widens the
+ * set, never lets a sub-floor row through); the live ledger is what proves the
+ * floor actually bites on realistic IDF.
+ */
+function seedRelevanceLedger() {
+  const ledger = { version: 1, seq: 0, facts: [], topics: [] };
+  const subjects = ['zstd 多帧日志切帧', '空间网格分桶遍历', 'Tauri Android 构建', '面板语言读取'];
+  let n = 0;
+  for (const subject of subjects) {
+    n += 1;
+    facts.applyWrite(ledger, { kind: 'fact', text: `${subject} 的结论与实测数据见文档。`, source: `s${n}` });
+  }
+  facts.applyWrite(ledger, {
+    kind: 'fact',
+    text: '记忆召回自动填入与当前会话不符的根因是 facts 链路缺少相关度下限。',
+    source: 'strong',
+  });
+  return ledger;
+}
+
 function seedLedger() {
   const ledger = { version: 1, seq: 0, facts: [], topics: [] };
   const seed = [
@@ -589,6 +773,90 @@ await check("a mutating caller can ask for a private copy", async () => {
   assert.strictEqual(reread, shared, "the cached object is untouched");
   assert.strictEqual(reread.facts.length, 0, "a rejected mutation must not leak into the cache");
   return "isolated";
+});
+
+// ── cross-tier de-duplication / budget ─────────────────────────────────────
+await check('cross-tier duplicates are dropped, distinct rows survive', () => {
+  const rows = [
+    { tier: 'fact', text: 'dsh-archived-digest 自动召回缺相关度下限，导致无关行被注入' },
+    { tier: 'topic', text: 'dsh-archived-digest 自动召回：缺相关度下限，无关行被注入当前会话' },
+    { tier: 'memory', text: 'Unity 2D 物理层与渲染层排查记录，对撞层掩码与排序层' },
+  ];
+  const { rows: kept, dropped } = composer.dedupeRecall(rows);
+  assert.strictEqual(dropped, 1, `expected the topic duplicate to drop, got ${dropped}`);
+  assert.strictEqual(kept.length, 2, `expected 2 rows, got ${kept.length}`);
+  assert.strictEqual(kept[0].tier, 'fact', 'the strongest tier must win the duplicate cluster');
+  assert.strictEqual(kept[1].tier, 'memory', 'an unrelated tier must survive');
+  // A high threshold must not merge two genuinely different statements.
+  const distinct = composer.dedupeRecall([
+    { text: '统一 zstd 帧校验要先按 magic 切帧' },
+    { text: '面板语言按 documentElement.lang 现读' },
+  ]);
+  assert.strictEqual(distinct.dropped, 0, 'distinct rows were merged');
+  return `dropped ${dropped}, kept ${kept.map((r) => r.tier).join(',')}`;
+});
+
+await check('the recall budget is split and never wastes characters', () => {
+  const caps = composer.budgetSections(1000, { topics: 1, facts: 3, memories: 2, excerpts: 1 });
+  const sum = Object.values(caps).reduce((a, b) => a + b, 0);
+  assert.strictEqual(sum, 1000, `budget leaked ${1000 - sum} chars`);
+  assert.ok(caps.facts > caps.topics && caps.topics === caps.excerpts,
+    `facts should lead, topics and excerpts tie: ${JSON.stringify(caps)}`);
+  assert.strictEqual(composer.budgetSections(0).facts, 0, 'a zero budget must stay zero');
+  assert.strictEqual(composer.budgetSections(-100).facts, 0, 'a negative budget must clamp to zero');
+  return JSON.stringify(caps);
+});
+
+// ── project scope: a hard filter ───────────────────────────────────────────
+// The user's requirement (2026-12-08): inside a project, automatic recall must
+// only bring memories that belong to that project. Cross-project rows must not
+// be injected at all — the previous "prefer local, fall back to everything"
+// escape is what let a foreign project's summary leak in.
+await check('cross-project memories are not injected', async () => {
+  const host = await load('index.js');
+  const now = Date.now();
+  const here = { title: 'DSH 召回修复', summary: '当前项目的召回记忆', cwd: 'D:\\DeepSeekHarness', workspace: '--D-DeepSeekHarness--', digestedAt: new Date(now - 86400000).toISOString() };
+  const there = { title: 'Unity 召回优化', summary: '另一个项目的召回记忆', cwd: 'E:\\UnityHub\\First', workspace: '--E-UnityHub-First--', digestedAt: new Date(now).toISOString() };
+  const entries = [there, here];
+
+  // A query that would match the foreign row too: the filter must still drop it.
+  const local = host.rankMemories(entries, '召回 优化', 0, { scope: { key: host.projectKey('D:/DeepSeekHarness/'), slug: '', source: 'cwd' } });
+  assert.strictEqual(local.length, 1, `expected only the local row, got ${local.length}`);
+  assert.strictEqual(local[0].entry, here, 'separator/case differences must still match');
+  assert.ok(!local.some((row) => row.entry === there), 'a cross-project row survived the filter');
+
+  // The behaviour the user rejected: a query whose only hit is foreign. There is
+  // no fallback — the answer is silence, not a row from another project.
+  const foreign = host.rankMemories(entries, 'Unity 碰撞优化', 0, { scope: { key: host.projectKey('D:\\DeepSeekHarness'), slug: '', source: 'cwd' } });
+  assert.strictEqual(foreign.length, 0, 'a cross-project row must not be injected even when nothing local matched');
+
+  // A scope that resolved to no project at all: silence, never a guess. This
+  // must hold even when a memory carries no provenance — an empty workspace would
+  // otherwise compare equal to an empty slug and leak in.
+  const orphan = { title: '无来源记忆', summary: '没有 cwd 也没有 workspace 的召回旧记忆', digestedAt: new Date(now).toISOString() };
+  const withOrphan = [...entries, orphan];
+  const unknown = host.rankMemories(withOrphan, '召回', 0, { scope: { key: '', slug: '', source: 'unknown' } });
+  assert.strictEqual(unknown.length, 0, 'an unidentifiable project must not guess a row, even one with no provenance');
+  // The same orphan must be dropped when the project IS identified.
+  const scopedWithOrphan = host.rankMemories(withOrphan, '召回', 0, { scope: { key: host.projectKey('D:\\DeepSeekHarness'), slug: '', source: 'cwd' } });
+  assert.strictEqual(scopedWithOrphan.length, 1, `an orphan survived scoping, got ${scopedWithOrphan.length}`);
+
+  // Matching by the session-directory slug as well as by cwd.
+  const bySlug = host.rankMemories(entries, '召回', 0, { scope: { key: '', slug: '--D-DeepSeekHarness--', source: 'session-dir' } });
+  assert.strictEqual(bySlug.length, 1, `slug matching failed, got ${bySlug.length}`);
+  assert.strictEqual(bySlug[0].entry, here, 'slug matching picked the wrong project');
+
+  // No scope at all: the panel and an explicit `memory_recall` stay unrestricted.
+  const unscoped = host.rankMemories(entries, '召回', 0);
+  assert.ok(unscoped.length >= 2, `an unscoped recall must see both projects, got ${unscoped.length}`);
+  const scopeNull = host.rankMemories(entries, '召回', 0, { scope: null });
+  assert.strictEqual(scopeNull.length, unscoped.length, 'scope:null must behave exactly like no scope');
+
+  // And the identity resolver: cwd wins, the session directory is the fallback.
+  assert.strictEqual(host.resolveProjectScope('sess-x', 'D:\\DeepSeekHarness').source, 'cwd');
+  const fallbackScope = host.resolveProjectScope('no-such-session', '');
+  assert.strictEqual(fallbackScope.source, 'unknown', 'a missing session directory must report unknown, not invent a project');
+  return `local 1, foreign 0, unknown 0, slug 1, unscoped ${unscoped.length}`;
 });
 
 const failed = results.filter((entry) => !entry.ok);

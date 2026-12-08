@@ -19,10 +19,17 @@ const mutations = [
   },
   {
     file: 'lib/skill-usage.js',
-    name: 'freshness is ignored',
+    name: 'the grace window is ignored',
     pairs: [['const wanted = rows.filter((row) => row.pinned || row.loads > 0 || row.fresh);',
       'const wanted = rows.filter((row) => row.pinned || row.loads > 0);']],
-    expect: 'a recently produced skill is kept even with zero loads',
+    expect: 'a skill inside the short grace window is kept with zero loads',
+  },
+  {
+    file: 'lib/skill-usage.js',
+    name: 'the old 30-day freshness exemption is back',
+    pairs: [['  const graceMs = Math.max(0, graceDays) * 24 * 60 * 60 * 1000;',
+      '  const graceMs = 30 * 24 * 60 * 60 * 1000;']],
+    expect: 'past the grace window, only load evidence keeps a skill visible',
   },
   {
     file: 'lib/skill-usage.js',

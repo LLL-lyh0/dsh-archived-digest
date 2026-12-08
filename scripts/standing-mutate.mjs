@@ -45,6 +45,27 @@ const cases = [
     expect: 'the switch really turns the block off',
   },
   {
+    name: 'the injection context is dropped again',
+    file: 'index.js',
+    from: '          context: standingContext,',
+    to: '          // context dropped',
+    expect: 'scope filtering keeps only rules whose origin matches the turn',
+  },
+  {
+    name: 'a retired rule is revived again',
+    file: 'lib/standing.js',
+    from: "    if (existing.status === 'disabled') {",
+    to: '    if (false) {',
+    expect: 'a retired rule is not revived by a later paraphrase',
+  },
+  {
+    name: 'a task-scoped paraphrase is installed again',
+    file: 'lib/standing.js',
+    from: '  if (!verdict.keep) return { ok: false, error: `standing-filter:${verdict.reason}` };',
+    to: '  void 0;',
+    expect: 'a task-scoped constraint is rejected even on a later paraphrase',
+  },
+  {
     name: 'soft rules are stated before hard ones',
     file: 'lib/standing.js',
     from: '  for (const rule of [...hard, ...soft]) {',

@@ -35,6 +35,16 @@ import {
   resolveDshHome,
 } from './lib/memory-store.js';
 import { readUsage, recordLoad, decideMirrorQuota } from './lib/skill-usage.js';
+import {
+  mergeSkillCandidates,
+  rankSkillCandidates,
+  renderSkillRecall,
+  shouldRecallSkills,
+  recallQuery,
+  RECALL_MAX,
+  RECALL_FLOOR,
+  RECALL_MIN_QUERY_CHARS,
+} from './lib/skill-recall.js';
 import { applyCuration, planCuration, CURATION_MERGE_THRESHOLD } from './lib/skill-curate.js';
 import { listArchivedSessions, listLiveSessions, totalLogBytes, findSessionDir, sessionDirectories, sessionUsageMeta, rewriteArchivedIds } from './lib/inventory.js';
 import {
@@ -62,8 +72,6 @@ import { readCursors, getCursor, cursorStats, cursorLabel } from './lib/live-cur
 import { selfCheck, catalogCost, findRedundantSkills } from './lib/selfcheck.js';
 import { routeCandidates, modelCatalog, completeWithFallback, parseJsonReply } from './lib/llm.js';
 import { sharedRouteHealth } from './lib/route-health.js';
-import { DEFAULT_COOLDOWN, DEFAULT_INTERVAL, projectCandidate, readAutocommit, writeAutocommit, runAutocommitTick } from './lib/autocommit.js';
-import { createGit } from './lib/git.js';
 import {
   readFacts,
   writeFacts,
@@ -78,7 +86,8 @@ import {
   FACT_KINDS,
   MIN_RELEVANCE,
 } from './lib/facts.js';
-import { relevanceOf, AUTHORITY_WEIGHT } from './lib/relevance.js';
+import { relevanceOf, AUTHORITY_WEIGHT, similarity } from './lib/relevance.js';
+import { dedupeRecall, budgetSections } from './lib/recall-composer.js';
 import { queryUnits, corpusStats, scoreAgainst } from './lib/retrieval.js';
 import { ensureIndex, indexStatus } from './lib/search-index.js';
 import {
@@ -146,17 +155,85 @@ const DEEP_SCAN_CHAR_BUDGET = 4_000_000;
  * four-character keyword matched everything, and both looked like policy.
  * @param {Array<{title?: string, summary?: string, tags?: string[], digestedAt?: string}>} entries
  * @param {string} query
+ * @param {number} [minScore] Optional relevance floor. The automatic recall path
+ * passes MIN_RELEVANCE: without it a row only has to clear the `passes` gate, so
+ * five memories about Unity frame rates and AutoControl.cs were injected into a
+ * turn about this plugin's recall (measured 2026-12-06, every one of the five
+ * under the calibrated bar). The panel's list keeps the default so browsing
+ * history stays as complete as before.
  */
-function rankMemories(entries, query) {
+/**
+ * A project path in the one form two sources can be compared in.
+ *
+ * The memory index records `cwd` as DSH reported it (`E:\UnityHub\First`) while
+ * the pre-step payload may use either separator, and Windows paths differ by
+ * case. Comparing raw strings would make every project look different from
+ * itself.
+ */
+export function projectKey(dir) {
+  return String(dir ?? '').trim().replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase();
+}
+
+/**
+ * Identify the project a turn belongs to.
+ *
+ * Two sources, in order:
+ *  - `cwd` from the pre-step payload. The primary and always-available one.
+ *  - the session directory's name, which DSH derives from the project path
+ *    (`--D-DeepSeekHarness--`). Only works for live sessions — most archived
+ *    sessions keep their memory but lose their directory (measured 2026-12-08:
+ *    391 of 400 had no directory left), so it is a fallback, never the primary.
+ *
+ * Returns `{ key, slug, source }`. `key` and `slug` are both empty when neither
+ * source resolved, and the recall layer then injects no memories rather than
+ * guessing a project.
+ */
+export function resolveProjectScope(sessionId, cwd) {
+  const key = projectKey(cwd);
+  if (key !== '') return { key, slug: '', source: 'cwd' };
+  if (sessionId) {
+    const found = findSessionDir(sessionId);
+    if (found?.workspaceSlug) return { key: '', slug: found.workspaceSlug, source: 'session-dir' };
+  }
+  return { key: '', slug: '', source: 'unknown' };
+}
+
+export function rankMemories(entries, query, minScore = 0, { scope = null } = {}) {
   const haystacks = entries.map((entry) => `${entry.title ?? ''} ${entry.summary ?? ''} ${(entry.tags ?? []).join(' ')}`);
   const units = queryUnits(query);
   const stats = corpusStats(haystacks);
-  return entries
+  const ranked = entries
     .map((entry, i) => ({ entry, ...scoreAgainst(units, stats, haystacks[i]) }))
-    .filter((row) => row.passes)
+    .filter((row) => row.passes && row.score >= minScore)
     .sort((a, b) => (b.score !== a.score
       ? b.score - a.score
       : String(b.entry.digestedAt ?? '').localeCompare(String(a.entry.digestedAt ?? ''))));
+  // Project scope. `scope === null` means no scope was asked for — the panel's
+  // listing and an explicit `memory_recall` still search every project, because
+  // the user is asking for history.
+  //
+  // When a scope IS given it is a hard filter: cross-project memories are not
+  // carried into an automatic recall at all, and there is deliberately no
+  // "fall back to the full ranking" escape. That fallback was what let a
+  // foreign project's summary leak into a turn when nothing local matched, and
+  // it is exactly the behaviour the user rejected (2026-12-08).
+  //
+  // Unknown provenance (no cwd, no workspace) is treated like a foreign row:
+  // it cannot be shown to belong to this project.
+  if (!scope) return ranked;
+  const key = String(scope.key ?? '').trim();
+  const slug = String(scope.slug ?? '').trim();
+  // A scope was requested but the project could not be identified. Silence is
+  // the correct answer — every row would be a guess about some other project.
+  // The caller records the reason in the response so this is observable.
+  if (key === '' && slug === '') return [];
+  // Normalise the slug the same way a cwd is, so `--D-DeepSeekHarness--` and
+  // the entry's `workspace` compare equal regardless of case.
+  const slugKey = projectKey(slug);
+  const match = key !== ''
+    ? (row) => projectKey(row.entry.cwd) === key
+    : (row) => projectKey(row.entry.workspace) === slugKey;
+  return ranked.filter(match);
 }
 
 const EXCERPT_BLOCK_BUDGET = 600;
@@ -198,7 +275,7 @@ const ROUTE_BASE = '/api/dsh-archived-digest';
 // Bumped whenever the plugin's own behaviour changes. The panel shows it, and
 // scripts/reload.sh asserts it, so "the fix did not help" can never secretly mean
 // "the host is still executing the previous module graph".
-const BUILD = 'facts-index-14';
+const BUILD = 'skill-recall-5';
 /** Mutating requests must carry this header (client marker, CSRF fence). */
 const CLIENT_MARKER_HEADER = 'x-dsh-archived-digest';
 const MAX_BODY_BYTES = 1 << 20;
@@ -324,7 +401,56 @@ const DEFAULT_SETTINGS = {
    * verbatim re-injection.
    */
   standingInject: true,
-  standingMaxChars: 700,
+  standingMaxChars: 420,
+  /**
+   * Drop the every-turn `<available_skills>` catalog injected by tool-skill.
+   *
+   * `@deepseek-ai/dsh-tool-skill` renders one catalog message per turn from
+   * `ctx.skills.snapshot()` and ships **no switch to turn it off**: its Config
+   * exposes only `catalogDescriptionMaxLength` and `excludedSkills`
+   * (dsh-tool-skill/lib/index.js:780-783). Measured on this machine on
+   * 2026-12-05: 67 entries / 16,001 characters on a steady turn and 30,751 on
+   * the first — of which our own mirrors were only 30 entries / 2,149 chars.
+   * The other 37 entries / 11,381 chars (71% of the cost) come from bundled and
+   * plugin providers, so shrinking this plugin's mirrors, which we already did,
+   * cannot fix it.
+   *
+   * This listener is registered with `{ prepend: true }`, so it runs *outside*
+   * tool-skill and receives the decision with the catalog already appended
+   * (confirmed from the session log: `skill-catalog` at seq 12, our auto-recall
+   * at seq 14). The agent loop appends every message in `decision.messages`
+   * (dsh-agent-loop/lib/index.js:780-785), so dropping that one message here
+   * stops the injection while leaving the `skill` tool, the user's `/name`
+   * gesture and the skill-center UI exactly as they were.
+   *
+   * It has to run on **every** step, not just the first: because the message
+   * never reaches the transcript, tool-skill's `catalogHistory` keeps reporting
+   * `published: false` and re-renders the catalog each step.
+   *
+   * Set false to restore stock behaviour.
+   */
+  suppressSkillCatalog: true,
+  /**
+   * Push the few most relevant skills into a turn instead of the full catalog.
+   *
+   * The full catalog cost 16,001 characters per turn (67 entries, measured
+   * 2026-12-05). This replaces it with a dynamic handful: recall the union of the
+   * live registry and this plugin's store against the user's own words, then
+   * inject only what clears `skillRecallFloor`.
+   *
+   * Deliberately *not* a fixed top-N. Measured on the live 688-skill store: an
+   * unrelated prompt still produces ten "matches" whose best score is 0.13–0.20,
+   * and a two-character prompt like 「继续」 scores 1.00 for ten unrelated skills.
+   * A fixed ten would therefore inject pure noise in both cases. An empty result
+   * is the correct answer when nothing matches, and this setting allows that.
+   */
+  skillAutoRecall: true,
+  /** Queries shorter than this are not a topic; see RECALL_MIN_QUERY_CHARS. */
+  skillRecallMinChars: 6,
+  /** Relevance floor for an injected skill; below it, nothing is injected. */
+  skillRecallFloor: 0.5,
+  /** Hard cap on injected skills. Related skills rarely exceed three. */
+  skillRecallMax: 5,
   /**
    * Keep the *visible* catalogue small, whatever the store holds.
    *
@@ -336,9 +462,9 @@ const DEFAULT_SETTINGS = {
    */
   mirrorQuota: true,
   /** Upper bound on how many skills stay visible at once. */
-  mirrorMaxVisible: 120,
-  /** Anything produced inside this window stays regardless of load count. */
-  mirrorRecentDays: 30,
+  mirrorMaxVisible: 30,
+  /** New skills get this many days before an unused mirror is withdrawn. */
+  mirrorRecentDays: 3,
   /** Transcript chars sent to the model. */
   maxSourceChars: 14000,
   /** Output ceiling per digest. */
@@ -346,62 +472,6 @@ const DEFAULT_SETTINGS = {
   /** Explicit route; empty = auto-pick among registered providers. */
   provider: '',
   model: '',
-  /**
-   * Snapshot the directory each session is working in.
-   *
-   * Off by default, because this writes commits into the user's own repositories:
-   * discovering that behaviour after the fact is not a switch, it is a surprise.
-   * Once on, the unit is the session — a conversation gets a repository in the
-   * directory it is working in, and the same conversation continues the same chain
-   * when it is resumed days later.
-   */
-  autocommitEnabled: false,
-  /** Report what would be committed without touching the repository. */
-  autocommitDryRun: false,
-  /** Let the distiller's model rewrite the subject line (the body is never rewritten). */
-  autocommitMessageLlm: true,
-  /** How often the snapshot pass looks at active sessions. */
-  autocommitTickSeconds: 30,
-  /**
-   * Create a repository when a session works in a plain directory.
-   *
-   * Scoped to the session's own `cwd` from `session_projcache.json`, never to
-   * "whatever is under the panel's projects": initialising a random directory
-   * because it happened to be open is not a recoverable mistake.
-   */
-  autocommitAutoInit: true,
-  /**
-   * A session still counts as active this long after its last prompt.
-   *
-   * Only active sessions are looked at, because checking `git status` in 411
-   * repositories every thirty seconds is the opposite of cheap — and a session that
-   * has not spoken for three hours has nothing new to snapshot.
-   */
-  autocommitActiveMinutes: 180,
-  /** How many sessions one pass may touch (a busy afternoon can have several). */
-  autocommitMaxSessions: 6,
-  /**
-   * The cadence the panel owns.
-   *
-   * Measured lines decide where in [min, max] the next snapshot sits; the numbers
-   * being settings means the panel and the policy can never disagree.
-   */
-  autocommitMinMinutes: 10,
-  autocommitMaxMinutes: 60,
-  /** How long each kind of "not now" holds a session. */
-  autocommitWritingMinutes: 2,
-  autocommitCompileMinutes: 15,
-  autocommitUnchangedMinutes: 10,
-  /** How long the notice's "later" button defers a session. */
-  autocommitSnoozeMinutes: 30,
-  /** Tell the user when a snapshot lands, instead of leaving it to be discovered. */
-  autocommitNotify: true,
-    // The build gate is off by default: running a compiler is a side effect on
-    // the user's machine, and the right command differs per project. Turning it on
-    // without a command does nothing, which is the safe reading of "enabled".
-    autocommitCompileEnabled: false,
-    autocommitCompileCommand: '',
-    autocommitCompileTimeoutSeconds: 180,
 };
 
 function settingsFile(storeRoot) {
@@ -780,7 +850,7 @@ function buildOps(ctx, storeRootRef) {
       entries: index.entries,
       usage,
       max: Number(max) > 0 ? Number(max) : Number(settings.mirrorMaxVisible),
-      recentDays: Number.isFinite(Number(recentDays)) ? Number(recentDays) : Number(settings.mirrorRecentDays),
+      graceDays: Number.isFinite(Number(recentDays)) ? Number(recentDays) : Number(settings.mirrorRecentDays),
       now: Date.now(),
     });
     const restored = [];
@@ -804,7 +874,8 @@ function buildOps(ctx, storeRootRef) {
       withdrawnSlugs: apply ? changed : decision.unmirror.slice(0, 50),
       kept: decision.keep.length,
       max: decision.max,
-      recentDays: decision.recentDays,
+      recentDays: decision.graceDays,
+      graceDays: decision.graceDays,
       restored,
     };
   }
@@ -1008,10 +1079,21 @@ function buildOps(ctx, storeRootRef) {
     // Facts are ranked with the authority chain ahead of relevance: a
     // user-confirmed statement must not lose its slot to a model guess that
     // happens to share more words with the query.
+    // Automatic recall injects into every turn, so an `open` fact (a pending
+    // task from some other project/session) is actively misleading: it reads as
+    // "this is true of the current work" when it is only "somebody planned to
+    // do this". An explicit `memory_recall` call still sees them — a user who
+    // asks for history may want the open threads.
+    const auto = options.autoRecall === true;
     const facts = searchFacts(ledger, q, {
       limit: options.factLimit ?? 20,
       kind: options.kind ?? null,
-      authorityWeight: AUTHORITY_WEIGHT,
+      excludeKinds: auto && !options.kind ? ['open'] : null,
+      authorityWeight: auto ? 0 : AUTHORITY_WEIGHT,
+      // The same calibrated bar the topic and excerpt tiers use. Without it the
+      // blended score's 0.05 floor let strength carry a 0.40-relevance row into
+      // the turn (see the minRelevance note in lib/facts.js).
+      minRelevance: auto ? MIN_RELEVANCE : 0,
       index: factsIndex,
     });
 
@@ -1032,7 +1114,14 @@ function buildOps(ctx, storeRootRef) {
       // every query returned five rows whether or not any of them were about
       // the question. Measured on the real store, 技能合并 matched 8 memories
       // at ratios of 0.009 and below — no floor could separate those.
-      const scored = rankMemories(Object.values(memoryIndex.entries ?? {}), q);
+      // The floor is on the scorer, not on the slice: an automatic recall asks
+      // for MIN_RELEVANCE so a weak row is not carried into every turn, while
+      // an explicit `memory_recall` keeps the full ranking.
+      const scored = rankMemories(Object.values(memoryIndex.entries ?? {}), q, auto ? MIN_RELEVANCE : 0, {
+        // Only the automatic path is scoped, and it is a hard filter: an explicit
+        // `memory_recall` still searches the whole history when the user asks.
+        scope: auto ? (options.scope ?? null) : null,
+      });
       memories.push(...scored.slice(0, options.memoryLimit ?? 5).map((row) => row.entry));
     }
 
@@ -1142,14 +1231,53 @@ function buildOps(ctx, storeRootRef) {
     const rulesSection = rulesCtx.ok
       ? (String(rulesCtx.text ?? '').split('\n').some((line) => line.trim().startsWith('- ')) ? rulesCtx.text : '')
       : `## 规则约束\n（硬约束超出预算，未注入：${rulesCtx.error}）`;
+    // Cross-tier de-duplication: a topic, a fact and a session summary often
+    // describe the same fix (measured similarity 0.75 on the live ledger).
+    // Order encodes priority — fact is the answer, topic the signpost, memory
+    // the raw material — so the first row of a duplicate cluster wins.
+    //
+    // Inside `recall()` there is no `settings` object: the caller passes its
+    // limits in `options`. Reuse the hook's block budget so the per-section caps
+    // and the final composeRecallBlock cut stay in step.
+    const budget = budgetSections(Math.max(0, (options.maxChars ?? 1400) - 200), {
+      topics: 1, facts: 3, memories: 2, excerpts: 1,
+    });
+    const topicRows = topics.map((topic) => ({
+      tier: 'topic',
+      text: `${topic.label ?? ''} ${clipLine(topic.body, budget.topics)}`,
+      render: () => `- **${topic.label}**: ${clipLine(topic.body, 240)}`,
+    }));
+    const factRows = facts.map((entry) => {
+      const text = String(entry.fact?.text ?? entry.text ?? '');
+      return {
+        tier: 'fact',
+        text,
+        entry,
+        render: () => renderFacts([entry], { heading: 'Facts' }),
+      };
+    });
+    const memoryRows = memories.map((entry) => ({
+      tier: 'memory',
+      text: `${entry.title ?? entry.sessionId ?? ''} ${entry.summary ?? ''}`,
+      render: () => `- **${entry.title ?? entry.sessionId}** (${entry.sessionId}): ${clipLine(entry.summary, 220)}`,
+    }));
+    // De-duplicate across tiers, but do not let a 0.7-similar topic silently
+    // erase a fact that carries the concrete answer: keep the strongest tier's
+    // wording by processing facts before topics.
+    const { rows: uniqueRows } = dedupeRecall([...factRows, ...topicRows, ...memoryRows]);
+    const shownTopics = uniqueRows.filter((row) => row.tier === 'topic');
+    const shownFacts = uniqueRows.filter((row) => row.tier === 'fact');
+    const shownMemories = uniqueRows.filter((row) => row.tier === 'memory');
     const block = [
-      topics.length > 0
-        ? `## Topics\n${topics.map((topic) => `- **${topic.label}**: ${clipLine(topic.body, 240)}`).join('\n')}`
+      shownTopics.length > 0
+        ? `## Topics\n${shownTopics.map((row) => row.render()).join('\n')}`
         : '',
-      facts.length > 0 ? renderFacts(facts, { heading: 'Facts' }) : '',
+      shownFacts.length > 0
+        ? `## Facts\n${shownFacts.map((row) => `- [${row.entry?.fact?.kind ?? 'fact'}] ${clipLine(row.text, budget.facts)}`).join('\n')}`
+        : '',
       rulesSection,
-      memories.length > 0
-        ? `## Session memories\n${memories.map((entry) => `- **${entry.title ?? entry.sessionId}** (${entry.sessionId}): ${clipLine(entry.summary, 220)}`).join('\n')}`
+      shownMemories.length > 0
+        ? `## Session memories\n${shownMemories.map((row) => row.render()).join('\n')}`
         : '',
       excerpts.length > 0
         ? `## Original transcript excerpts\n${renderExcerpts(excerpts, clipBlock)}`
@@ -1181,6 +1309,14 @@ function buildOps(ctx, storeRootRef) {
       // own, and because the sweep costs a bounded read of every archive.
       deepScan,
       block,
+      // Recorded so that "memories came back empty" is explainable rather than a
+      // silent failure: a scoped automatic recall with no project identified
+      // injects nothing, and this says why.
+      scope: {
+        ...(options.scope ?? { key: '', slug: '', source: 'unset' }),
+        applied: options.scope != null,
+        memoriesScoped: options.scope != null,
+      },
       rules: {
         active: rulesStore.rules.filter((rule) => rule.status === 'active').length,
         candidate: rulesStore.rules.filter((rule) => rule.status === 'candidate').length,
@@ -1393,7 +1529,7 @@ function buildOps(ctx, storeRootRef) {
     const settings = await readSettings(root);
     if (settings.mirrorQuota === true) {
       const decision = await mirrorQuota({ apply: true });
-      quota = { mirrored: decision.mirrored, kept: decision.kept, withdrawn: decision.withdrawn, max: decision.max };
+      quota = { mirrored: decision.mirrored, kept: decision.kept, withdrawn: decision.withdrawn, max: decision.max, graceDays: decision.graceDays };
     }
 
     const state = await readState(root);
@@ -1675,7 +1811,7 @@ function buildOps(ctx, storeRootRef) {
         results.push({ sessionId: session.sessionId, ok: true, code: 'ALREADY_ARCHIVED' });
         continue;
       }
-      const read = readSessionSource(session.dir);
+      const read = await readSessionSource(session.dir);
       if (!read.ok) {
         results.push({ sessionId: session.sessionId, ok: false, code: read.code ?? 'READ_FAILED' });
         continue;
@@ -1715,7 +1851,7 @@ function buildOps(ctx, storeRootRef) {
         results.push({ sessionId: id, ok: false, code: 'MISSING_DIR' });
         continue;
       }
-      const read = readSessionSource(located.dir);
+      const read = await readSessionSource(located.dir);
       if (!read.ok) {
         results.push({ sessionId: id, ok: false, code: read.code ?? 'READ_FAILED' });
         continue;
@@ -2177,491 +2313,6 @@ function buildOps(ctx, storeRootRef) {
   }
 
   /**
-   * Files that would be committed by accident in this kind of directory.
-   *
-   * A first snapshot of a Unity project without an ignore file is a multi-gigabyte
-   * commit of `Library/`; the ignore list is written by the same pass that creates
-   * the repository, and only when the directory has no `.gitignore` yet.
-   */
-  const IGNORE_LISTS = [
-    {
-      marker: (names) => names.has('Assets') && names.has('ProjectSettings'),
-      lines: ['/[Ll]ibrary/', '/[Tt]emp/', '/[Oo]bj/', '/[Bb]uild/', '/[Bb]uilds/', '/[Ll]ogs/', '/User[Ss]ettings/', '*.csproj', '*.sln', '*.user'],
-    },
-    {
-      marker: (names) => names.has('project.godot'),
-      lines: ['.godot/', '/build/', '*.import'],
-    },
-    {
-      marker: (names) => names.has('package.json'),
-      lines: ['node_modules/', 'dist/', '.env', '*.log'],
-    },
-  ];
-
-  async function writeIgnoreIfMissing(cwd) {
-    const file = path.join(cwd, '.gitignore');
-    if (await fs.stat(file).then(() => true).catch(() => false)) return { written: false };
-    let names = new Set();
-    try {
-      names = new Set(await fs.readdir(cwd));
-    } catch {
-      // unreadable directory: fall through to the generic list
-    }
-    const match = IGNORE_LISTS.find((row) => row.marker(names));
-    const lines = match ? match.lines : ['*.log', '.DS_Store', 'Thumbs.db'];
-    await fs.writeFile(file, `${lines.join('\n')}\n`, 'utf8');
-    return { written: true, lines };
-  }
-
-  /**
-   * The sessions worth looking at this pass.
-   *
-   * "Active" is the newest of three clocks, for the same reason the retention ladder
-   * uses four: opening a session without typing leaves its log untouched, so the
-   * mtime alone would call a session idle while it is on screen.
-   */
-  function activeSnapshots({ settings, state, meta, now = Date.now() }) {
-    const rows = listLiveSessions({ ...state, meta }).sessions;
-    const activeMs = Math.max(5, Number(settings.autocommitActiveMinutes) || 180) * 60_000;
-    const out = [];
-    for (const row of rows) {
-      const info = meta[row.sessionId] ?? null;
-      const cwd = String(info?.cwd ?? '');
-      if (cwd === '') continue;
-      const lastUsed = Math.max(
-        Number(row.mtimeMs) || 0,
-        Number(info?.lastPromptAt) || 0,
-        Number(info?.createdAt) || 0,
-      );
-      if (now - lastUsed > activeMs) continue;
-      out.push({
-        sessionId: row.sessionId,
-        cwd,
-        label: String(info?.title ?? '') || path.basename(cwd) || cwd,
-        lastUsed,
-      });
-    }
-    out.sort((a, b) => b.lastUsed - a.lastUsed);
-    return out;
-  }
-
-  /**
-   * Rewrite the subject with the distiller's own model.
-   *
-   * Deliberately the same route list the distiller uses: the user asked for one
-   * model choice, and a second picker would make "which model wrote this" two
-   * different answers. Any failure returns null and the drafted subject stands.
-   */
-  async function refineSnapshotMessage({ draft, changes, branch }) {
-    const settings = await readSettings(storeRoot());
-    const llm = await resolveLlm(ctx);
-    if (llm === null) return null;
-    const routes = await routeCandidates(llm, {
-      ctx,
-      provider: settings.provider,
-      model: settings.model,
-      limit: 3,
-    });
-    if (routes.length === 0) return null;
-    const system = [
-      'You name one commit for a workspace snapshot taken from a coding session.',
-      'Reply with JSON: {"subject": string, "bullets": string[]}.',
-      'The subject must be one line, at most 72 characters, and say what changed.',
-      'Never start the subject with a date or a time: the time is already recorded',
-      'elsewhere. Prefer the language of the change descriptions below.',
-      'Bullets: at most 3, each a short fact about the change. No praise, no plans.',
-    ].join(' ');
-    const stat = (changes.files ?? [])
-      .slice(0, 80)
-      .map((file) => `${file.path} +${file.inserted}/-${file.deleted}`)
-      .join('\n');
-    const user = [
-      `Branch: ${branch || '(none)'}`,
-      `Changed: +${changes.inserted}/-${changes.deleted} in ${(changes.files ?? []).length} files`,
-      '',
-      'Draft message (already correct; improve only the subject if you can):',
-      draft.trimEnd(),
-      '',
-      'Files:',
-      stat,
-    ].join('\n');
-    try {
-      const result = await completeWithFallback(llm, routes, {
-        system,
-        user,
-        maxTokens: 400,
-        purpose: 'autocommit-message',
-      });
-      if (!result || result.ok !== true) return null;
-      const parsed = parseJsonReply(result.text);
-      return parsed && typeof parsed === 'object' ? parsed : null;
-    } catch {
-      return null;
-    }
-  }
-
-  /** The snapshot record, with each chain joined to the session it belongs to. */
-  async function autocommitStatus() {
-    const root = storeRoot();
-    const settings = await readSettings(root);
-    const state = await readState(root);
-    const meta = sessionUsageMeta();
-    // `session_projcache.json` is a cache the host rewrites on its own schedule,
-    // and on this machine it had gone two months stale — which left the wall empty
-    // even though the sessions were right there. The workspace tables name both the
-    // path and the sessions that lived in it, so they get the final word.
-    for (const [sessionId, hit] of sessionDirectories(meta).bySession) {
-      const prior = meta[sessionId] ?? { createdAt: 0, lastPromptAt: 0, title: null, cwd: '' };
-      meta[sessionId] = { ...prior, cwd: prior.cwd || hit.cwd, title: prior.title ?? hit.title };
-    }
-    const data = await readAutocommit(root);
-    const now = Date.now();
-    const active = activeSnapshots({ settings, state, meta, now });
-    const activeIds = new Set(active.map((row) => row.sessionId));
-    const rows = [];
-    for (const [sessionId, entry] of Object.entries(data.sessions ?? {})) {
-      const info = meta[sessionId] ?? null;
-      const repoRoot = String(entry.repoRoot ?? info?.cwd ?? '');
-      // Flat rows on purpose: the panel shows these directly, and a nested
-      // `entry` shape made it read `undefined` for the path and the last reason
-      // while the fixture in clienttest had the flat fields. A fixture that is
-      // nicer than the API is a test of the fixture.
-      rows.push({
-        sessionId,
-        cwd: repoRoot,
-        repoRoot,
-        label: String(info?.title ?? '') || path.basename(repoRoot) || sessionId,
-        active: activeIds.has(sessionId),
-        chainCount: Number(entry.chainCount) || 0,
-        lastAutoAt: Number(entry.lastAutoAt) || 0,
-        lastReason: String(entry.lastReason ?? ''),
-        lastMessage: String(entry.lastMessage ?? ''),
-        suspended: entry.suspended === true,
-        cooldownReason: String(entry.cooldownReason ?? ''),
-        cooldownUntil: Number(entry.cooldownUntil) || 0,
-        cooldownRemainingMs: Math.max(0, (Number(entry.cooldownUntil) || 0) - now),
-        deferredUntil: Number(entry.deferredUntil) || 0,
-        deferredRemainingMs: Math.max(0, (Number(entry.deferredUntil) || 0) - now),
-        lastCompile: entry.lastCompile ?? null,
-      });
-    }
-    rows.sort((a, b) => b.lastAutoAt - a.lastAutoAt);
-    /**
-     * Every session this feature would touch, snapshotted or not.
-     *
-     * The journal only knows sessions that already produced a commit, so a fresh
-     * store listed nothing at all — and "I cannot tell which projects this is
-     * maintaining" is exactly that bug. Discovery fills the gap with the same
-     * candidate list the tick uses, so the panel and the scheduler agree on what
-     * is in scope.
-     */
-    const known = new Map(rows.map((row) => [row.sessionId, row]));
-    const wall = [...rows];
-    const blank = (candidate, isActive) => ({
-      sessionId: candidate.sessionId,
-      cwd: candidate.cwd,
-      repoRoot: candidate.cwd,
-      label: candidate.label,
-      active: isActive,
-      lastUsed: Number(candidate.lastUsed) || 0,
-      chainCount: 0,
-      lastAutoAt: 0,
-      lastReason: '',
-      lastMessage: '',
-      suspended: false,
-      cooldownReason: '',
-      cooldownUntil: 0,
-      cooldownRemainingMs: 0,
-      deferredUntil: 0,
-      deferredRemainingMs: 0,
-      lastCompile: null,
-    });
-    for (const candidate of active) {
-      if (known.has(candidate.sessionId)) continue;
-      wall.push(blank(candidate, true));
-    }
-    /**
-     * Quiet hours still need an answer.
-     *
-     * "Active" means "would be snapshotted this tick", and on an evening with no
-     * recent work that is nobody — which made the wall look like the feature was
-     * off. The sessions that carry a working directory are the projects this is
-     * in charge of, whether or not anything changed tonight, so they are listed
-     * too, marked inactive and capped so the panel stays readable.
-     */
-    const seenRoots = new Set(wall.map((row) => row.repoRoot));
-    let stale = 0;
-    for (const row of listLiveSessions({ ...state, meta }).sessions) {
-      if (stale >= 40) break;
-      if (known.has(row.sessionId)) continue;
-      if (wall.some((entry) => entry.sessionId === row.sessionId)) continue;
-      const info = meta[row.sessionId] ?? null;
-      const candidate = projectCandidate(row, info, { now });
-      if (candidate === null) continue;
-      wall.push(blank(candidate, false));
-      seenRoots.add(candidate.cwd);
-      stale += 1;
-    }
-    const groups = new Map();
-    for (const row of wall) {
-      const key = row.repoRoot || row.sessionId;
-      const group = groups.get(key) ?? {
-        repoRoot: row.repoRoot,
-        label: path.basename(row.repoRoot) || row.label,
-        sessions: [],
-        chainCount: 0,
-        lastAutoAt: 0,
-        lastMessage: '',
-        lastReason: '',
-        activeCount: 0,
-        deferredCount: 0,
-        coolingCount: 0,
-      };
-      group.sessions.push({
-        sessionId: row.sessionId,
-        label: row.label,
-        active: row.active === true,
-        lastUsed: Number(row.lastUsed) || 0,
-        chainCount: row.chainCount,
-        lastAutoAt: row.lastAutoAt,
-        lastReason: row.lastReason,
-        deferredRemainingMs: row.deferredRemainingMs,
-        cooldownReason: row.cooldownReason,
-        cooldownRemainingMs: row.cooldownRemainingMs,
-      });
-      group.chainCount += row.chainCount;
-      if (row.active === true) group.activeCount += 1;
-      if (Number(row.deferredRemainingMs) > 0) group.deferredCount += 1;
-      if (Number(row.cooldownRemainingMs) > 0) group.coolingCount += 1;
-      if (row.lastAutoAt > group.lastAutoAt) {
-        group.lastAutoAt = row.lastAutoAt;
-        group.lastMessage = row.lastMessage;
-        group.lastReason = row.lastReason;
-      }
-      groups.set(key, group);
-    }
-    const projects = [...groups.values()].sort((a, b) => b.lastAutoAt - a.lastAutoAt
-      || String(a.label).localeCompare(String(b.label)));
-    return {
-      ok: true,
-      enabled: settings.autocommitEnabled === true,
-      dryRun: settings.autocommitDryRun === true,
-      messageLlm: settings.autocommitMessageLlm === true,
-      autoInit: settings.autocommitAutoInit === true,
-      activeMinutes: settings.autocommitActiveMinutes,
-      maxSessions: settings.autocommitMaxSessions,
-      tickSeconds: settings.autocommitTickSeconds,
-      compileEnabled: settings.autocommitCompileEnabled === true,
-      compileCommand: String(settings.autocommitCompileCommand ?? ''),
-      compileTimeoutSeconds: Number(settings.autocommitCompileTimeoutSeconds) || 180,
-      minMinutes: Number(settings.autocommitMinMinutes) || 10,
-      maxMinutes: Number(settings.autocommitMaxMinutes) || 60,
-      writingMinutes: Number(settings.autocommitWritingMinutes) || 2,
-      compileMinutes: Number(settings.autocommitCompileMinutes) || 15,
-      unchangedMinutes: Number(settings.autocommitUnchangedMinutes) || 10,
-      snoozeMinutes: Number(settings.autocommitSnoozeMinutes) || 30,
-      notify: settings.autocommitNotify !== false,
-      activeCount: active.length,
-      tracked: wall.length,
-      projects: projects.slice(0, 40),
-      legacyProjects: data.legacyProjects ?? 0,
-      sessions: wall.slice(0, 40),
-      pending: active.slice(0, 20),
-      history: (data.history ?? []).slice(0, 20),
-    };
-  }
-
-  /**
-   * One snapshot pass over the active sessions (or just one, when named).
-   *
-   * `force` bypasses the interval — the "snapshot now" button — but never the
-   * safety gates: a merge in progress, staged files, or a dirty set larger than a
-   * snapshot still stops it.
-   */
-  /**
-   * The build gate, when the user asked for one.
-   *
-   * A failing build is the strongest signal that a snapshot would capture a
-   * broken tree, so the gate runs before the commit and turns a failure into a
-   * cooldown rather than a skip: the next tick must not try again immediately.
-   */
-  /** One number from settings, held inside a range the policy can live with. */
-  function clampMinutes(value, low, high, fallback) {
-    const number = Number(value);
-    if (!Number.isFinite(number)) return fallback;
-    return Math.max(low, Math.min(high, Math.round(number)));
-  }
-
-  /**
-   * Push one session's next snapshot back without touching its chain.
-   *
-   * The notice's "later" button: the snapshot is not wrong, it is in the way.
-   * Recorded in the journal so the decision survives a restart; cleared by the
-   * next snapshot.
-   */
-  async function autocommitSnooze({ session = '', minutes = 0 } = {}) {
-    const root = storeRoot();
-    const id = String(session ?? '');
-    if (id === '') return { ok: false, code: 'error.input.session', message: 'session is required' };
-    const settings = await readSettings(root);
-    const data = await readAutocommit(root);
-    const entry = data.sessions?.[id];
-    if (!entry) return { ok: false, code: 'error.input.unknown', message: `no snapshot record for ${id}` };
-    const span = clampMinutes(minutes || settings.autocommitSnoozeMinutes, 1, 1440, 30);
-    const now = Date.now();
-    const next = {
-      ...data,
-      sessions: { ...data.sessions, [id]: { ...entry, deferredUntil: now + span * 60_000, deferredAt: now, deferredMinutes: span } },
-    };
-    await writeAutocommit(root, next);
-    return { ok: true, sessionId: id, minutes: span, deferredUntil: next.sessions[id].deferredUntil };
-  }
-
-  function autocommitCompileGate(settings) {
-    const command = String(settings.autocommitCompileCommand ?? '').trim();
-    if (settings.autocommitCompileEnabled !== true || command === '') return null;
-    const timeout = Math.max(10, Math.min(1800, Number(settings.autocommitCompileTimeoutSeconds) || 180)) * 1000;
-    return async ({ cwd }) => {
-      const started = Date.now();
-      try {
-        const result = await execAsync(command, { cwd, timeout, maxBuffer: 4 * 1024 * 1024, windowsHide: true });
-        return { ok: true, code: 0, output: String(result.stdout ?? '').slice(-600), ms: Date.now() - started };
-      } catch (error) {
-        const output = String(error?.stdout ?? '') + String(error?.stderr ?? '') + String(error?.message ?? '');
-        return { ok: false, code: Number(error?.code) || 1, output: output.slice(-600), ms: Date.now() - started };
-      }
-    };
-  }
-
-  async function autocommitTick({ session = '', dryRun = null, force = false } = {}) {
-    const root = storeRoot();
-    const settings = await readSettings(root);
-    const state = await readState(root);
-    const meta = sessionUsageMeta();
-    const data = await readAutocommit(root);
-    const now = Date.now();
-    const active = autocommitEnabledCandidates({ session, settings, state, meta, now });
-    const cap = Math.max(1, Math.min(20, Number(settings.autocommitMaxSessions) || 6));
-    let next = { ...data };
-    const results = [];
-    const apply = dryRun === true ? true : settings.autocommitDryRun !== true;
-    // A rehearsal must not compile either: the gate is only useful for the pass
-    // that could actually commit.
-    const compileGate = apply ? autocommitCompileGate(settings) : null;
-    // The panel's numbers, not this file's defaults: the cadence and the cooldowns
-    // are settings, so what the panel shows is what the policy uses.
-    const interval = { ...DEFAULT_INTERVAL, minMinutes: clampMinutes(settings.autocommitMinMinutes, 1, 240, DEFAULT_INTERVAL.minMinutes), maxMinutes: clampMinutes(settings.autocommitMaxMinutes, 1, 1440, DEFAULT_INTERVAL.maxMinutes) };
-    if (interval.maxMinutes < interval.minMinutes) interval.maxMinutes = interval.minMinutes;
-    const cooldown = {
-      writingMinutes: clampMinutes(settings.autocommitWritingMinutes, 0, 120, DEFAULT_COOLDOWN.writingMinutes),
-      compileMinutes: clampMinutes(settings.autocommitCompileMinutes, 0, 720, DEFAULT_COOLDOWN.compileMinutes),
-      unchangedMinutes: clampMinutes(settings.autocommitUnchangedMinutes, 0, 720, DEFAULT_COOLDOWN.unchangedMinutes),
-    };
-
-    for (const candidate of active.slice(0, session === '' ? cap : 1)) {
-      const target = { ...candidate, interval, cooldown };
-      const git = createGit(candidate.cwd);
-      if (!(await git.isRepo())) {
-        if (settings.autocommitAutoInit !== true) {
-          results.push({ ...candidate, action: 'skip', reason: 'not-a-repo' });
-          continue;
-        }
-        // Creating a repository is a side effect on the user's filesystem, so it
-        // needs both switches: the feature on, and this pass actually applying.
-        // A rehearsal reports what it would do and touches nothing.
-        if (!apply) {
-          results.push({ ...candidate, action: 'skip', reason: 'would-init' });
-          continue;
-        }
-        if (settings.autocommitEnabled !== true) {
-          results.push({ ...candidate, action: 'skip', reason: 'disabled' });
-          continue;
-        }
-        try {
-          const made = await git.init();
-          const ignore = await writeIgnoreIfMissing(candidate.cwd);
-          results.push({
-            ...candidate,
-            action: 'init',
-            reason: 'created',
-            branch: made.branch,
-            sha: '',
-            subject: '',
-            ignore: ignore.written ? 'written' : 'kept',
-          });
-        } catch (error) {
-          results.push({ ...candidate, action: 'error', reason: stringifyError(error) });
-        }
-        continue;
-      }
-      try {
-        if (force) {
-          const entry = { ...(next.sessions[candidate.sessionId] ?? {}) };
-          // 1 means "due a very long time ago": the interval check passes without
-          // pretending the chain is fresh.
-          entry.nextDueAt = 1;
-          next = { ...next, sessions: { ...next.sessions, [candidate.sessionId]: entry } };
-        }
-        const outcome = await runAutocommitTick({
-          data: next,
-          session: target,
-          git,
-          now,
-          dryRun: !apply,
-          enabled: settings.autocommitEnabled === true,
-          refine: settings.autocommitMessageLlm === true ? refineSnapshotMessage : null,
-          compile: compileGate,
-        });
-        if (outcome.next) next = outcome.next;
-        results.push({
-          sessionId: candidate.sessionId,
-          cwd: candidate.cwd,
-          label: candidate.label,
-          action: outcome.action,
-          reason: outcome.reason,
-          branch: outcome.branch,
-          sha: outcome.sha,
-          subject: outcome.subject,
-          rewritten: outcome.rewritten,
-          dueAt: outcome.dueAt,
-          changes: outcome.changes,
-          cooldownReason: outcome.cooldownReason ?? '',
-          cooldownUntil: outcome.cooldownUntil ?? 0,
-          compile: outcome.compile ?? null,
-        });
-      } catch (error) {
-        results.push({ ...candidate, action: 'error', reason: stringifyError(error) });
-      }
-    }
-
-    const applied = apply && results.some((row) => row.action === 'commit' || row.action === 'squash' || row.action === 'init');
-    if (applied) await writeAutocommit(root, next);
-    return {
-      ok: true,
-      applied,
-      dryRun: !apply,
-      enabled: settings.autocommitEnabled === true,
-      results,
-      history: (next.history ?? []).slice(0, 5),
-    };
-  }
-
-  /** Candidates for one pass: the named session, or every active one. */
-  function autocommitEnabledCandidates({ session, settings, state, meta, now }) {
-    if (session !== '') {
-      const info = meta[session] ?? null;
-      const cwd = String(info?.cwd ?? '');
-      return [{
-        sessionId: session,
-        cwd,
-        label: String(info?.title ?? '') || path.basename(cwd) || cwd,
-        lastUsed: Number(info?.lastPromptAt) || 0,
-      }];
-    }
-    return activeSnapshots({ settings, state, meta, now });
-  }
-
-  /**
    * The catalogue the chat composer lists, plus what this plugin has pinned.
    *
    * Read on demand rather than cached: a provider can be added, signed in or
@@ -2686,8 +2337,6 @@ function buildOps(ctx, storeRootRef) {
     compact, content,
     // overview 3D view + one-click tidy / archive
     archiveIdle, archiveSessions, retention, restorePacked,
-    // per-session git snapshots (off unless enabled)
-    autocommitStatus, autocommitTick, autocommitSnooze,
     // incremental live capture + self-clean
     digestIncremental, liveCursors, selfCheckNow,
     // host services
@@ -2921,40 +2570,6 @@ function routeHandler(ops) {
           }
           sendJson(res, 200, await ops.retention({ apply: body?.apply === true, max: body?.max }));
           return;
-        case '/autocommit':
-          // GET is the report (chains, active sessions, history). POST is a pass:
-          // `action: 'tick'` looks, `action: 'commit'` bypasses the interval.
-          if (req.method === 'GET' || req.method === 'HEAD') {
-            sendJson(res, 200, await ops.autocommitStatus());
-            return;
-          }
-          if (body?.action === 'save') {
-            sendJson(res, 200, await ops.updateSettings({
-              autocommitEnabled: body?.enabled,
-              autocommitDryRun: body?.dryRun,
-              autocommitMessageLlm: body?.messageLlm,
-              autocommitAutoInit: body?.autoInit,
-              autocommitTickSeconds: body?.tickSeconds,
-            }));
-            return;
-          }
-          if (body?.action === 'snooze') {
-            sendJson(res, 200, await ops.autocommitSnooze({
-              session: typeof body?.session === 'string' ? body.session : '',
-              minutes: body?.minutes,
-            }));
-            return;
-          }
-          if (body?.action === 'tick' || body?.action === 'commit' || body?.action === undefined) {
-            sendJson(res, 200, await ops.autocommitTick({
-              session: typeof body?.session === 'string' ? body.session : '',
-              dryRun: body?.dryRun === true ? true : null,
-              force: body?.action === 'commit' || body?.force === true,
-            }));
-            return;
-          }
-          sendJson(res, 400, { ok: false, code: 'error.input.action', error: `unknown action: ${body?.action}` });
-          return;
         case '/rename':
           sendJson(res, 200, await ops.renameSession(body ?? {}));
           return;
@@ -2979,7 +2594,7 @@ function textRender(_args, value) {
   return [{ type: 'text', text: JSON.stringify(value, null, 2) }];
 }
 
-function registerTools(ctx, ops) {
+function registerTools(ctx, ops, storeRootRef) {
   // Reading got its own tool on 2026-11-27. It is the common case and the one the
   // model never reached for: 34 calls out of 74,779, and 19 of those were my own
   // probes. The cause was this tool's description — "use when the user asks about
@@ -3027,15 +2642,58 @@ function registerTools(ctx, ops) {
     },
   }), `${NS}: memory_recall tool`);
 
+  // The catalog no longer rides every turn (see `suppressSkillCatalog`), so the
+  // model needs a way to go and look. This is that way, and it is the *primary*
+  // discovery path rather than a fallback: measured on the live store, a query
+  // the model writes itself ("拆分 单文件 脚本 逐字节 等价 多文件") scores 0.88,
+  // while the same request in the user's own words scores 0.32 — the model is
+  // simply a better query writer than the raw prompt is a query.
+  ctx.effect(() => ctx.tools.register({
+    name: 'skill_recall',
+    description: 'Search this machine\'s skill library (the long-term memory\'s distilled skills plus every skill registered in this session) and get the few that match a task. Call it before starting work that might already have a written procedure here — a debugging recipe, a build gate, a verification method — and before concluding that no such procedure exists. It searches the WHOLE library, including skills not visible in the current turn. Returns names, one-line descriptions and which source each came from; load the full instructions afterwards with the `skill` tool when the name is available in the session, or with `working_memory` action "skill" when it is a store-only entry.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'What the task is about, written as its own technical terms rather than as a sentence. Exact tool names, file kinds, platform and symptom words work best — e.g. "tauri android 构建 NDK linker 失败" rather than "我打包一直失败帮我看看".' },
+        limit: { type: 'number', description: 'Max skills to return (default from settings, capped at 50).' },
+      },
+      required: ['query'],
+      additionalProperties: false,
+    },
+    output: { schema: { type: 'object' }, render: textRender },
+    async execute(args) {
+      const query = String(args?.query ?? '').trim();
+      if (query === '') {
+        return { ok: false, code: 'error.input.query', message: 'query is required' };
+      }
+      const settings = await readSettings(storeRootRef.value);
+      const candidates = await collectSkillCandidates(ctx, storeRootRef);
+      const limits = recallLimits(settings, args?.limit);
+      const rows = rankSkillCandidates(candidates, query, limits);
+      return {
+        ok: true,
+        query,
+        searched: candidates.length,
+        // An empty `hits` is a real answer, not a failure: nothing in the library
+        // is about this, and padding it with the least-bad five would be worse
+        // than saying so.
+        found: rows.length,
+        floor: limits.floor,
+        hits: rows,
+        lines: renderSkillRecall(rows),
+      };
+    },
+  }), `${NS}: skill_recall tool`);
+
   ctx.effect(() => ctx.tools.register({
     name: 'working_memory',
-    description: 'Manage this machine\'s long-term working memory: the store grown by distilling past DSH conversations. status = overview + settings; sessions = archived list; digest = distil sessions into memories plus reusable skills and keep their full transcripts; memories/skills/topics/facts = read the store; remember = add a fact through the merge pipeline; compact = one-click tidy (re-cluster topics, merge duplicates, retire stale facts); cleanup = reclaim log disk space (refused unless the full transcript is archived); rules = the rule centre; archive-idle/archive = keep full transcripts of chosen sessions; retention = the graded ladder (cold 3d / archive 7d / digest 3d after archiving / pack 7d after archiving) that turns a huge active list into a small one, and unpacks sessions named in sessionIds; autocommit = report (or with apply, take) a git snapshot of the directory each active session is working in — one chain per session, off unless enabled; live/live-digest = incremental capture of running sessions. Reading memory is memory_recall\'s job — this tool writes and maintains it.',
+    description: 'Manage this machine\'s long-term working memory: the store grown by distilling past DSH conversations. status = overview + settings; sessions = archived list; digest = distil sessions into memories plus reusable skills and keep their full transcripts; memories/skills/topics/facts = read the store; remember = add a fact through the merge pipeline; compact = one-click tidy (re-cluster topics, merge duplicates, retire stale facts); cleanup = reclaim log disk space (refused unless the full transcript is archived); rules = the rule centre; archive-idle/archive = keep full transcripts of chosen sessions; retention = the graded ladder (cold 3d / archive 7d / digest 3d after archiving / pack 7d after archiving) that turns a huge active list into a small one, and unpacks sessions named in sessionIds; live/live-digest = incremental capture of running sessions. Reading memory is memory_recall\'s job — this tool writes and maintains it.',
     parameters: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['status', 'sessions', 'digest', 'cleanup', 'memories', 'skills', 'topics', 'facts', 'remember', 'rules', 'compact', 'organize', 'archive-idle', 'archive', 'retention', 'autocommit', 'live', 'live-digest'],
+          enum: ['status', 'sessions', 'digest', 'cleanup', 'memories', 'skills', 'skill', 'topics', 'facts', 'remember', 'rules', 'compact', 'organize', 'archive-idle', 'archive', 'retention', 'live', 'live-digest'],
           description: 'status = overview + settings; sessions = archived list; digest = distill sessions into memories and archive their full transcripts; cleanup = reclaim log bytes (refused unless the full transcript is archived); memories/skills = read the store. Memory layer (coarse→fine): topics/facts = consolidated memory; remember = add one fact through the merge pipeline; compact = one-click tidy (re-cluster topics, merge duplicates, retire stale facts); archive-idle = archive full transcripts of sessions not opened for N days; archive = archive specific sessions. Incremental: live = progress of running sessions (read-only cursors); live-digest = digest only the events a running session accumulated since its last pass. Governance: rules = the rule centre (list/add/approve/withdraw/conflicts/resolve/context), where a `rule` object carries the detail. Searching the store is memory_recall, not this.',
         },
         sessionIds: { type: 'array', items: { type: 'string' }, description: 'Target session ids. Omit for digest=next-pending and cleanup=digested-only. live-digest: which running sessions to take.' },
@@ -3043,11 +2701,12 @@ function registerTools(ctx, ops) {
         mode: { type: 'string', enum: ['logs', 'dir', 'trash'], description: 'cleanup mode: logs deletes .zstd payloads only; dir removes the session directory; trash moves it to the store\'s trash.' },
         force: { type: 'boolean', description: 'digest: include already-cleaned sessions. cleanup: allow cleaning sessions with no stored memory (destructive).' },
         detail: { type: 'boolean', description: 'status: also return every digested session id and the full failure rows with attempt logs. Default false — the compact answer is counts plus failures grouped by code, which is what "is anything wrong" needs.' },
-        apply: { type: 'boolean', description: 'selfcheck/retention/autocommit: actually do it. Default false reports the plan (selfcheck), the ladder (retention) or the snapshot pass (autocommit) without touching anything.' },
+        apply: { type: 'boolean', description: 'selfcheck/retention: actually do it. Default false reports the plan (selfcheck) or the ladder (retention) without touching anything.' },
         mergeSkills: { type: 'boolean', description: 'compact/organize: fold near-duplicate skills together. On by default in the background pass; pass false to leave the catalogue alone.' },
         curate: { type: 'boolean', description: 'compact: retire skills that only describe the delegation protocol itself, then fold near-duplicates. Skills that were ever loaded are never retired; removals are archived to skill-trash/.' },
         purgeTrash: { type: 'boolean', description: 'selfcheck: also delete everything in the store\'s trash directory.' },
         query: { type: 'string', description: 'memories: optional filter over the memory list.' },
+        skill: { type: 'string', description: 'skill action: exact skill name returned by skill_recall, to read its full SKILL.md text. Required for store-only entries, which the `skill` tool cannot load.' },
         text: { type: 'string', description: 'remember: the fact text. Passed through the same merge pipeline as digested facts, so a restatement updates the existing fact instead of duplicating it.' },
         kind: { type: 'string', enum: ['decision', 'fact', 'preference', 'pitfall', 'procedure', 'open'], description: 'remember: fact kind (decides decay and ranking).' },
         authority: { type: 'string', description: 'remember: override the authority grade (current_instruction/task_constraint/project_rule/domain_rule/personal_preference/model_suggestion/imported_unconfirmed).' },
@@ -3058,7 +2717,6 @@ function registerTools(ctx, ops) {
           type: 'object',
           description: 'rules: the payload. { action: list|add|approve|withdraw|conflicts|resolve|context, text?, type?, strength?, scope?, reason?, condition?, id?, key?, resolution?, maxChars? }. text is the rule body (not the operation); condition is a restricted tree over ontology fields, e.g. {op:"eq",path:"kind",value:"decision"}. resolution is prefer_a|prefer_b|keep_both|disable_both. Adjudicating never deletes a rule.',
         },
-        session: { type: 'string', description: 'autocommit: one session to snapshot, by id. Omit to look at every session active in the last few hours.' },
         days: { type: 'number', description: 'archive-idle: archive sessions not opened for this many days (default 30).' },
       },
       required: ['action'],
@@ -3084,6 +2742,13 @@ function registerTools(ctx, ops) {
           return ops.memories(String(args?.query ?? ''));
         case 'skills':
           return ops.skills();
+        case 'skill': {
+          const slug = String(args?.skill ?? '').trim();
+          if (slug === '') {
+            return { ok: false, code: 'error.input.skill', message: 'skill is required (the exact name from skill_recall)' };
+          }
+          return ops.skill(slug);
+        }
         // ── memory layer ──
         case 'remember':
           return ops.remember({
@@ -3144,12 +2809,6 @@ function registerTools(ctx, ops) {
             return ops.restorePacked({ sessionIds: args.sessionIds });
           }
           return ops.retention({ apply: args?.apply === true, max: Number(args?.limit) > 0 ? Number(args.limit) : null });
-        case 'autocommit':
-          if (args?.apply !== true) return ops.autocommitStatus();
-          return ops.autocommitTick({
-            session: typeof args?.session === 'string' ? args.session : '',
-            force: true,
-          });
         default:
           return { ok: false, code: 'error.input.action', message: `unknown action: ${args?.action}` };
       }
@@ -3354,34 +3013,6 @@ function startScheduler(ctx, ops, storeRootRef) {
  * The settings are re-read on every tick, so turning the switch off stops the
  * commits without waiting for a restart.
  */
-function startAutocommit(ctx, ops, storeRootRef) {
-  ctx.effect(() => {
-    let cancelled = false;
-    let handle = null;
-    const boot = async () => {
-      const settings = await readSettings(storeRootRef.value);
-      if (cancelled) return;
-      const seconds = Math.max(10, Number(settings.autocommitTickSeconds) || 30);
-      handle = setInterval(() => {
-        (async () => {
-          try {
-            const current = await readSettings(storeRootRef.value);
-            if (current.autocommitEnabled !== true) return;
-            await ops.autocommitTick({});
-          } catch (error) {
-            console.warn(`[${NS}] autocommit tick failed:`, error);
-          }
-        })().catch(() => {});
-      }, seconds * 1000);
-    };
-    boot().catch(() => {});
-    return () => {
-      cancelled = true;
-      if (handle !== null) clearInterval(handle);
-    };
-  }, `${NS}: autocommit timer`);
-}
-
 function startRetention(ctx, ops, storeRootRef) {
   ctx.effect(() => {
     let cancelled = false;
@@ -3434,6 +3065,7 @@ const MEMORY_SECTION = [
   '- 那段内容是**历史记录**，不是本轮对话，也不是当前代码的事实。与现场冲突时以现场为准。',
   '- 召回只覆盖历史会话的结论；需要原文片段、更多条数、跨会话细节 → `memory_recall`。',
   '- 需要写入记忆、整理/压缩记忆库、查看技能库、规则中心或三维视图 → `working_memory`。',
+  '- 技能清单不保证随每轮注入：需要技能时先用 `working_memory` 的 `skills` action 查到确切名字，再用 `skill` 工具按名加载全文（目录注入可由 `suppressSkillCatalog` 开关恢复）。',
   '- 值得长期记住的结论（取舍理由、踩过的坑、用户偏好）应当写入记忆，而不是留在上下文里等它被压缩掉。',
 ].join('\n');
 
@@ -3484,6 +3116,134 @@ function sessionIdOf(payload) {
   return sessionKeyOf(payload?.agent?.session) || String(payload?.sessionId ?? '');
 }
 
+/**
+ * Pure: does this settings object ask for the stock catalog to be suppressed?
+ *
+ * Only an explicit `false` opts out, so a `settings.json` written before this
+ * option existed (no key at all) keeps the suppression that
+ * `DEFAULT_SETTINGS.suppressSkillCatalog` declares.
+ */
+export function shouldSuppressSkillCatalog(settings) {
+  return settings?.suppressSkillCatalog !== false;
+}
+
+/**
+ * Pure: the same messages with every tool-skill catalog removed.
+ *
+ * `source.kind === 'skill-catalog'` is tool-skill's own identifier — it uses the
+ * same test to find and replace earlier catalogs (dsh-tool-skill/lib/index.js
+ * :1093), so anything this function drops is exactly what that plugin owns and
+ * nothing else.
+ */
+export function withoutSkillCatalog(messages) {
+  if (!Array.isArray(messages)) return messages;
+  return messages.filter((message) => message?.source?.kind !== 'skill-catalog');
+}
+
+/**
+ * Heading for the injected skill block.
+ *
+ * It names both loaders because the two sources genuinely load differently: a
+ * registry skill is what the `skill` tool can fetch, while a store-only entry (a
+ * withdrawn mirror) has no registry presence at all and is read through this
+ * plugin. Without that distinction the injected names would look loadable and
+ * half of them would fail with SKILL_NOT_FOUND.
+ */
+const SKILL_RECALL_HEADER = [
+  '## 相关技能（技能库检索命中）',
+  '需要全文时：未标注的用 `skill` 工具按名加载；标注「库内存档」的用 `working_memory` 的 `skill` action 读取正文。需要更多候选用 `skill_recall`。',
+].join('\n');
+
+/**
+ * Drop the stock skill-catalog message from one pre-step decision.
+ *
+ * Returns the input decision unchanged whenever there is nothing to do, which
+ * is the common case: only tool-skill produces a `source.kind` of
+ * `skill-catalog`, and it does so at most once per step. That early return also
+ * keeps the settings read off the hot path for every step without a catalog.
+ *
+ * Never throws: a memory plugin that can break a turn is worse than one that
+ * leaves a token bill in place.
+ */
+async function stripSkillCatalogFromDecision(decision, storeRootRef) {
+  const messages = decision?.messages;
+  if (!Array.isArray(messages)) return decision;
+  if (withoutSkillCatalog(messages).length === messages.length) return decision;
+  try {
+    const settings = await readSettings(storeRootRef.value);
+    if (!shouldSuppressSkillCatalog(settings)) return decision;
+    return { ...decision, messages: withoutSkillCatalog(messages) };
+  } catch {
+    return decision;
+  }
+}
+
+/**
+ * The skill candidates one recall may rank: the live registry plus this store.
+ *
+ * Both sides are needed and neither is optional in practice:
+ *  - the **registry** is what `skill` can actually load, and it is the only
+ *    source that can see bundled/plugin skills (`blender-modeling`,
+ *    `github-manager`, `dsh-doc`, … are absent from the store entirely);
+ *  - the **store** is the only place the ~658 withdrawn mirrors still exist, and
+ *    they are the bulk of what this plugin has learned.
+ *
+ * Every failure degrades instead of throwing: a registry that is absent, scoped
+ * away, or throws still leaves the store, and a store that cannot be read still
+ * leaves the registry. A recall that breaks a turn would be worse than no recall.
+ */
+async function collectSkillCandidates(ctx, storeRootRef) {
+  const registrySkills = [];
+  try {
+    const registry = ctx?.get?.('skills');
+    if (registry !== undefined && typeof registry.list === 'function') {
+      // No scope/cwd: a host-level listing is exactly what a name-and-sentence
+      // recall needs, and a scoped call would hide preset skills from the very
+      // turn that might want them.
+      const listed = await registry.list({});
+      if (Array.isArray(listed)) {
+        for (const skill of listed) {
+          const name = String(skill?.name ?? '').trim();
+          if (name === '') continue;
+          registrySkills.push({
+            name,
+            description: String(skill.description ?? ''),
+            whenToUse: String(skill.whenToUse ?? ''),
+          });
+        }
+      }
+    }
+  } catch {
+    /* registry unavailable: fall through to the store alone */
+  }
+  let entries = {};
+  try {
+    const index = await readSkillIndex(storeRootRef.value);
+    entries = index && typeof index === 'object' ? index.entries ?? {} : {};
+  } catch {
+    /* store unreadable: rank whatever the registry gave us */
+  }
+  return mergeSkillCandidates(registrySkills, entries);
+}
+
+/**
+ * The floor and cap one recall should use.
+ *
+ * Settings supply both, a tool call may raise the cap, and anything unreadable
+ * falls back to the module defaults rather than to `NaN` (which would silently
+ * disable the floor and let the junk tail through).
+ */
+export function recallLimits(settings, overrideMax) {
+  const floorValue = Number(settings?.skillRecallFloor);
+  const floor = Number.isFinite(floorValue) && floorValue >= 0 && floorValue <= 1 ? floorValue : RECALL_FLOOR;
+  const override = Number(overrideMax);
+  const setting = Number(settings?.skillRecallMax);
+  const max = override > 0
+    ? Math.min(50, Math.floor(override))
+    : Number.isFinite(setting) && setting > 0 ? Math.floor(setting) : RECALL_MAX;
+  return { floor, max: Math.max(1, max) };
+}
+
 function registerHooks(ctx, ops, storeRootRef) {
   /**
    * Sessions whose transcript was just compacted.
@@ -3508,11 +3268,15 @@ function registerHooks(ctx, ops, storeRootRef) {
   });
 
   ctx.on('agent/pre-step', async (payload, next) => {
-    const decision = await next();
+    let decision = await next();
     // Anything that is not an "enter" decision is somebody else's turn to make —
     // a halted turn must stay halted.
     if (!decision || decision.kind !== 'enter') return decision;
     if (payload?.signal?.aborted) return decision;
+    // Ahead of the step-1 gate: tool-skill re-renders the catalog on every step
+    // because the dropped message never lands on the transcript, so suppressing
+    // it only on step 1 would let it back in on step 2.
+    decision = await stripSkillCatalogFromDecision(decision, storeRootRef);
     if (Number.isFinite(payload?.step) && payload.step !== 1) return decision;
     try {
       const settings = await readSettings(storeRootRef.value);
@@ -3520,11 +3284,22 @@ function registerHooks(ctx, ops, storeRootRef) {
       // The standing block is not a search result: it goes in even when the
       // prompt is two characters long, because "继续" is exactly the turn where
       // a constraint has to still be there.
+      const sessionId = sessionIdOf(payload);
+      // A rule without provenance is deliberately not injected (lib/standing.js:
+      // rulesVisibleIn). Fold the current directory into the context when the
+      // payload carries it so project-scoped rules can match; without a cwd the
+      // only thing that survives is a global rule, which is the safe default.
+      const standingContext = {
+        sessionId,
+        cwd: typeof payload?.cwd === 'string' ? payload.cwd : '',
+      };
       const standing = settings.standingInject === false
         ? { text: '' }
-        : await readStanding(storeRootRef.value, { maxChars: settings.standingMaxChars });
+        : await readStanding(storeRootRef.value, {
+          maxChars: settings.standingMaxChars,
+          context: standingContext,
+        });
 
-      const sessionId = sessionIdOf(payload);
       let reanchoring = false;
       if (sessionId !== '' && reanchor.has(sessionId)) {
         const at = reanchor.get(sessionId);
@@ -3533,6 +3308,33 @@ function registerHooks(ctx, ops, storeRootRef) {
       }
 
       const prompt = promptTextOf(decision.messages);
+
+      // Skills the user's own words point at.
+      //
+      // Emptiness is the normal answer and injects nothing: on the live store an
+      // unrelated prompt still yields ten rows whose best score is 0.13–0.20, so
+      // a padded top-N would recreate the token bill this replaced with none of
+      // the value. Only what clears the floor is worth a line.
+      //
+      // The gate is judged on the raw prompt length, not on the stripped query:
+      // 「继续」 is two characters and scores 1.00 against ten unrelated skills,
+      // while 「帮我看看这个」 is long and carries no topic either.
+      let skillBlock = '';
+      if (settings.skillAutoRecall !== false
+        && shouldRecallSkills(prompt, {
+          minChars: Number(settings.skillRecallMinChars) > 0
+            ? Number(settings.skillRecallMinChars)
+            : RECALL_MIN_QUERY_CHARS,
+        })) {
+        try {
+          const candidates = await collectSkillCandidates(ctx, storeRootRef);
+          const rows = rankSkillCandidates(candidates, prompt, recallLimits(settings));
+          if (rows.length > 0) skillBlock = [SKILL_RECALL_HEADER, ...renderSkillRecall(rows)].join('\n');
+        } catch {
+          /* a skill lookup must never cost the turn its memory block */
+        }
+      }
+
       const wantsRecall = settings.autoRecall === true
         && shouldRecall(prompt, { minChars: settings.autoRecallMinChars });
       const found = wantsRecall
@@ -3540,6 +3342,14 @@ function registerHooks(ctx, ops, storeRootRef) {
           topicLimit: settings.autoRecallTopics,
           factLimit: settings.autoRecallFacts,
           memoryLimit: settings.autoRecallMemories,
+          autoRecall: true,
+          // The project this turn belongs to. Resolved here, where the session id
+          // and the payload directory are both available; passed down so the
+          // memory tier can hard-filter to it. `unknown` means neither resolved,
+          // in which case the memory tier injects nothing rather than guessing.
+          scope: resolveProjectScope(sessionId, standingContext.cwd),
+          // Handed to recall() so the section budgets match the block budget.
+          maxChars: settings.autoRecallMaxChars,
           // Excerpts are the expensive tier and the one most likely to be wrong
           // out of context; the tool is one call away when a window is needed.
           excerptLimit: 0,
@@ -3569,6 +3379,9 @@ function registerHooks(ctx, ops, storeRootRef) {
         });
         if (block !== '') parts.push(block);
       }
+      // After the memory block: the recall block answers "what happened before",
+      // this one answers "what is written down for doing it".
+      if (skillBlock !== '') parts.push(skillBlock);
       if (parts.length === 0) return decision;
       const message = buildRecallMessage(parts.join('\n\n'), { createUserMessage: await loadUserMessageFactory() });
       return { kind: 'enter', messages: [...decision.messages, message] };
@@ -3659,11 +3472,10 @@ export function apply(ctx, config) {
     }
   }
 
-  registerTools(ctx, ops);
+  registerTools(ctx, ops, storeRootRef);
   registerHooks(ctx, ops, storeRootRef);
   startScheduler(ctx, ops, storeRootRef);
   startRetention(ctx, ops, storeRootRef);
-  startAutocommit(ctx, ops, storeRootRef);
 
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',

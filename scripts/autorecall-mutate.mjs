@@ -60,8 +60,8 @@ const mutations = [
     // an empty result now also trips the block check, so removing one of them
     // returned the same behaviour and the mutation proved nothing.
     pairs: [
-      ['      if (topical === 0) return decision;\n', ''],
-      ["      if (block === '') return decision;\n", ''],
+      ['      if (topical > 0) {', '      if (true) {'],
+      ["        if (block !== '') parts.push(block);", '        parts.push(block);'],
     ],
     expect: 'a transcript-only match is not swept automatically',
   },
@@ -105,9 +105,127 @@ const mutations = [
   {
     name: 'the management tool keeps the read actions',
     file: 'index.js',
-    pairs: [["enum: ['status', 'sessions', 'digest', 'cleanup', 'memories', 'skills', 'topics', 'facts', 'remember',",
-      "enum: ['recall', 'content', 'status', 'sessions', 'digest', 'cleanup', 'memories', 'skills', 'topics', 'facts', 'remember',"]],
+    pairs: [["          enum: ['status', 'sessions', 'digest', 'cleanup', 'memories', 'skills', 'skill', 'topics', 'facts', 'remember',",
+      "          enum: ['recall', 'content', 'status', 'sessions', 'digest', 'cleanup', 'memories', 'skills', 'skill', 'topics', 'facts', 'remember',"]],
     expect: 'the management tool no longer hides the read actions',
+  },
+  {
+    name: 'the structural gate returns every prompt',
+    file: 'lib/auto-recall.js',
+    script: 'scripts/hosttest.mjs',
+    // Both halves have to go: with only the length test removed, the letter test
+    // still rejects an empty subject, so the check would stay green for the wrong
+    // reason.
+    pairs: [
+      ['  if (subject.replace(/[\\s]/g, \'\').length < Math.min(4, minChars)) return false;', ''],
+      ['  if (!/[\\p{L}\\p{N}]/u.test(subject)) return false;', ''],
+    ],
+    expect: 'a continuation prompt is not a query',
+  },
+  {
+    name: 'pending-work facts are never filtered',
+    file: 'lib/facts.js',
+    script: 'scripts/memorytest.mjs',
+    pairs: [['    if (excluded && excluded.has(fact.kind)) continue;\n', '']],
+    expect: 'automatic recall can exclude pending-work facts',
+  },
+  {
+    name: 'the exclusion is inverted',
+    file: 'lib/facts.js',
+    script: 'scripts/memorytest.mjs',
+    pairs: [['    if (excluded && excluded.has(fact.kind)) continue;', '    if (excluded && !excluded.has(fact.kind)) continue;']],
+    expect: 'automatic recall can exclude pending-work facts',
+  },
+  {
+    name: 'the relevance floor is never applied',
+    file: 'lib/facts.js',
+    script: 'scripts/memorytest.mjs',
+    pairs: [['      if (relevance < minRelevance) continue;\n', '']],
+    expect: 'the floor strips weak rows from a real ledger',
+  },
+  {
+    name: 'the relevance floor is inverted',
+    file: 'lib/facts.js',
+    script: 'scripts/memorytest.mjs',
+    pairs: [['      if (relevance < minRelevance) continue;', '      if (relevance > minRelevance && minRelevance > 0) continue;']],
+    expect: 'the floor strips weak rows from a real ledger',
+  },
+  {
+    // The call site cannot be proved by a synthetic corpus (see the note in
+    // hosttest): with a dozen facts the gate rejects the weak row first and the
+    // check stays green. It is proved instead on the real ledger, where the
+    // floor is what separates 26 weak rows from the answer.
+    name: 'automatic recall does not ask for the floor',
+    file: 'index.js',
+    script: 'scripts/memorytest.mjs',
+    pairs: [['      minRelevance: auto ? MIN_RELEVANCE : 0,', '      minRelevance: 0,']],
+    expect: 'the auto-recall call site asks for the calibrated floor',
+  },
+  {
+    name: 'the memory tier has no floor',
+    file: 'index.js',
+    script: 'scripts/memorytest.mjs',
+    pairs: [['    .filter((row) => row.passes && row.score >= minScore)', '    .filter((row) => row.passes)']],
+    expect: 'the memory floor strips weak rows from a real ledger',
+  },
+  {
+    name: 'the memory floor is ignored at the call site',
+    file: 'index.js',
+    script: 'scripts/memorytest.mjs',
+    pairs: [["      const scored = rankMemories(Object.values(memoryIndex.entries ?? {}), q, auto ? MIN_RELEVANCE : 0, {",
+      "      const scored = rankMemories(Object.values(memoryIndex.entries ?? {}), q, 0, {"]],
+    expect: 'the memory floor strips weak rows from a real ledger',
+  },
+  {
+    name: 'the hard filter falls back to the full ranking',
+    file: 'index.js',
+    script: 'scripts/memorytest.mjs',
+    // The behaviour the user rejected: when nothing local matched, cross-project
+    // rows were carried in. Restoring it must turn the check red.
+    pairs: [['  return ranked.filter(match);', '  return ranked.filter(match).length > 0 ? ranked.filter(match) : ranked;']],
+    expect: 'cross-project memories are not injected',
+  },
+  {
+    name: 'the scope is dropped entirely',
+    file: 'index.js',
+    script: 'scripts/memorytest.mjs',
+    pairs: [['  if (!scope) return ranked;', '  if (true) return ranked;']],
+    expect: 'cross-project memories are not injected',
+  },
+  {
+    name: 'an unidentifiable project guesses a row',
+    file: 'index.js',
+    script: 'scripts/memorytest.mjs',
+    pairs: [["  if (key === '' && slug === '') return [];", '  if (false) return [];']],
+    expect: 'cross-project memories are not injected',
+  },
+  {
+    name: 'the structural gate keeps every continuation',
+    file: 'lib/auto-recall.js',
+    script: 'scripts/hosttest.mjs',
+    pairs: [['  const subject = stripMetaText(trimmed);', '  const subject = trimmed;']],
+    expect: 'a continuation prompt is not a query',
+  },
+  {
+    name: 'cross-tier duplicates are all kept',
+    file: 'lib/recall-composer.js',
+    script: 'scripts/memorytest.mjs',
+    pairs: [['    if (kept.some((prior) => similarity(prior.text, text) >= threshold)) {', '    if (false) {']],
+    expect: 'cross-tier duplicates are dropped, distinct rows survive',
+  },
+  {
+    name: 'distinct rows are merged by a low threshold',
+    file: 'lib/recall-composer.js',
+    script: 'scripts/memorytest.mjs',
+    pairs: [["export const DEDUPE_SIMILARITY = 0.7;", "export const DEDUPE_SIMILARITY = 0.01;"]],
+    expect: 'cross-tier duplicates are dropped, distinct rows survive',
+  },
+  {
+    name: 'the budget silently loses characters',
+    file: 'lib/recall-composer.js',
+    script: 'scripts/memorytest.mjs',
+    pairs: [['  caps[largest] += budget - used;', '  void largest;']],
+    expect: 'the recall budget is split and never wastes characters',
   },
 ];
 
@@ -150,14 +268,16 @@ for (const mutation of picked) {
   await writeFile(mutation.file, mutated);
   let output = '';
   try {
-    output = execFileSync('node', ['scripts/hosttest.mjs'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    output = execFileSync('node', [mutation.script ?? 'scripts/hosttest.mjs'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   } catch (error) {
     output = String(error.stdout ?? '') + String(error.stderr ?? '');
   } finally {
     await writeFile(mutation.file, original);
     if (existsSync(mutation.file + '.bak')) unlinkSync(mutation.file + '.bak');
   }
-  const red = output.includes(`FAIL  ${mutation.expect}`);
+  // hosttest prints " FAIL  <name>" (padded verdict column); memorytest prints
+  // "  FAIL <name>" (single space). Match the verdict token, not the padding.
+  const red = new RegExp(`${String.raw`\bFAIL\s+`}${mutation.expect.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(output);
   if (!red) missed += 1;
   console.log(`${red ? 'RED  ' : 'MISS '} ${mutation.name} -> "${mutation.expect}"`);
 }
