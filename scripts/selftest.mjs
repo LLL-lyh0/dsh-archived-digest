@@ -164,12 +164,12 @@ await check('trashed directories are recoverable and map back to their session i
 });
 
 // ── decode one real session ─────────────────────────────────────────────────
-const sample = inventory.sessions.find((session) => session.present && session.bytes > 100000) ?? inventory.sessions.find((s) => s.present);
-await check('a real archived session decodes and yields source text', () => {
+const sample = inventory.sessions.find((session) => session.present && session.logFile && session.bytes > 100000) ?? inventory.sessions.find((s) => s.present && s.logFile);
+await check('a real archived session decodes and yields source text', async () => {
   assert.ok(sample, 'no present session to test');
   const located = findSessionDir(sample.sessionId);
   assert.ok(located, 'findSessionDir failed');
-  const read = readSessionSource(located.dir);
+  const read = await readSessionSource(located.dir);
   assert.ok(read.ok, `readSessionSource failed: ${read.code} ${read.message}`);
   assert.ok(read.source.chars > 100, `only ${read.source.chars} chars survived trimming`);
   // The injection strip is the whole point of this assertion.
@@ -311,7 +311,7 @@ function fakeCtx(reply = JSON.stringify(FAKE_DIGEST)) {
   return { get: (name) => (name === 'llm' ? llm : undefined) };
 }
 
-const target = inventory.sessions.find((session) => session.present && session.bytes > 100000) ?? sample;
+const target = inventory.sessions.find((session) => session.present && session.logFile && session.bytes > 100000) ?? sample;
 
 const digest = await digestOne({
   ctx: fakeCtx(),
@@ -441,7 +441,7 @@ await check('a truncated digest shrinks the transcript instead of only raising t
 
 // ── cleanup guard ───────────────────────────────────────────────────────────
 await check('cleanup refuses a session with no stored memory', async () => {
-  const undigested = inventory.sessions.find((session) => session.present && session.sessionId !== target.sessionId && !session.digestedAt);
+  const undigested = inventory.sessions.find((session) => session.present && session.logFile && session.sessionId !== target.sessionId && !session.digestedAt);
   assert.ok(undigested, 'no second session available');
   const refused = await cleanupSession({
     storeRoot,

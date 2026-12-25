@@ -378,28 +378,15 @@ await check('the floor strips weak rows from a real ledger', async () => {
   return `${leaked} weak rows across ${probes.length} probes, ${stripped} stripped by the floor`;
 });
 
-// The floor only helps if the automatic path asks for it. A synthetic corpus
-// cannot show that (the retrieval gate rejects a weak row first when the rarity
-// table is flat — measured), so pin the call site as source: the auto branch must
-// pass MIN_RELEVANCE and the explicit branch must not.
-await check('the auto-recall call site asks for the calibrated floor', async () => {
-  const source = fs.readFileSync(path.join(here, '..', 'index.js'), 'utf8');
-  const marker = 'minRelevance: auto ? MIN_RELEVANCE : 0,';
-  assert.ok(source.includes(marker),
-    'index.js must gate automatic recall on MIN_RELEVANCE while leaving explicit recall unrestricted');
-  // And the branch it keys on has to be the one the hook actually sets.
-  assert.ok(source.includes('autoRecall: true,'), 'the auto-recall hook must still set autoRecall: true');
-  const calls = source.match(/ops\.recall\(/g) ?? [];
-  assert.ok(calls.length >= 2, `expected the auto and explicit call sites, found ${calls.length}`);
-  return `floor gated on autoRecall, ${calls.length} recall call sites`;
-});
-
 // The memory tier has its own instance of the same defect: rankMemories only
 // asked the `passes` gate, so a query about this plugin's recall returned five
 // memories about Unity frame rates and AutoControl.cs — every one below the
 // calibrated bar (measured 2026-12-06, 5 of 5). Same trap as the fact tier:
 // a synthetic corpus cannot reproduce it, because the gate rejects the weak row
 // before relevance is consulted. So the proof is the live ledger.
+// The automatic caller that used the floor is gone (recall is pull-only now), so
+// this pins `rankMemories` itself: the floor must never widen the set and must
+// never let a sub-floor row through on realistic IDF.
 await check('the memory floor strips weak rows from a real ledger', async () => {
   const host = await load('index.js');
   const floor = relevance.MIN_RELEVANCE;
@@ -427,14 +414,6 @@ await check('the memory floor strips weak rows from a real ledger', async () => 
   }
   assert.ok(leaked > 0, 'the live ledger must reproduce the leak, or this check is vacuous');
   assert.ok(stripped > 0, 'the floor must remove rows on the live ledger');
-  // And the recall path must actually ask for it: a floor the caller never passes
-  // is dead code. Pinned as source because the corpus trap above rules out a
-  // behavioural fixture.
-  const source = fs.readFileSync(path.join(here, '..', 'index.js'), 'utf8');
-  assert.ok(
-    source.includes('q, auto ? MIN_RELEVANCE : 0, {'),
-    'the automatic recall path must pass MIN_RELEVANCE to rankMemories',
-  );
   return `${leaked} weak memories across ${probes.length} probes, ${stripped} stripped by the floor`;
 });
 
@@ -805,58 +784,6 @@ await check('the recall budget is split and never wastes characters', () => {
   assert.strictEqual(composer.budgetSections(0).facts, 0, 'a zero budget must stay zero');
   assert.strictEqual(composer.budgetSections(-100).facts, 0, 'a negative budget must clamp to zero');
   return JSON.stringify(caps);
-});
-
-// ── project scope: a hard filter ───────────────────────────────────────────
-// The user's requirement (2026-12-08): inside a project, automatic recall must
-// only bring memories that belong to that project. Cross-project rows must not
-// be injected at all — the previous "prefer local, fall back to everything"
-// escape is what let a foreign project's summary leak in.
-await check('cross-project memories are not injected', async () => {
-  const host = await load('index.js');
-  const now = Date.now();
-  const here = { title: 'DSH 召回修复', summary: '当前项目的召回记忆', cwd: 'D:\\DeepSeekHarness', workspace: '--D-DeepSeekHarness--', digestedAt: new Date(now - 86400000).toISOString() };
-  const there = { title: 'Unity 召回优化', summary: '另一个项目的召回记忆', cwd: 'E:\\UnityHub\\First', workspace: '--E-UnityHub-First--', digestedAt: new Date(now).toISOString() };
-  const entries = [there, here];
-
-  // A query that would match the foreign row too: the filter must still drop it.
-  const local = host.rankMemories(entries, '召回 优化', 0, { scope: { key: host.projectKey('D:/DeepSeekHarness/'), slug: '', source: 'cwd' } });
-  assert.strictEqual(local.length, 1, `expected only the local row, got ${local.length}`);
-  assert.strictEqual(local[0].entry, here, 'separator/case differences must still match');
-  assert.ok(!local.some((row) => row.entry === there), 'a cross-project row survived the filter');
-
-  // The behaviour the user rejected: a query whose only hit is foreign. There is
-  // no fallback — the answer is silence, not a row from another project.
-  const foreign = host.rankMemories(entries, 'Unity 碰撞优化', 0, { scope: { key: host.projectKey('D:\\DeepSeekHarness'), slug: '', source: 'cwd' } });
-  assert.strictEqual(foreign.length, 0, 'a cross-project row must not be injected even when nothing local matched');
-
-  // A scope that resolved to no project at all: silence, never a guess. This
-  // must hold even when a memory carries no provenance — an empty workspace would
-  // otherwise compare equal to an empty slug and leak in.
-  const orphan = { title: '无来源记忆', summary: '没有 cwd 也没有 workspace 的召回旧记忆', digestedAt: new Date(now).toISOString() };
-  const withOrphan = [...entries, orphan];
-  const unknown = host.rankMemories(withOrphan, '召回', 0, { scope: { key: '', slug: '', source: 'unknown' } });
-  assert.strictEqual(unknown.length, 0, 'an unidentifiable project must not guess a row, even one with no provenance');
-  // The same orphan must be dropped when the project IS identified.
-  const scopedWithOrphan = host.rankMemories(withOrphan, '召回', 0, { scope: { key: host.projectKey('D:\\DeepSeekHarness'), slug: '', source: 'cwd' } });
-  assert.strictEqual(scopedWithOrphan.length, 1, `an orphan survived scoping, got ${scopedWithOrphan.length}`);
-
-  // Matching by the session-directory slug as well as by cwd.
-  const bySlug = host.rankMemories(entries, '召回', 0, { scope: { key: '', slug: '--D-DeepSeekHarness--', source: 'session-dir' } });
-  assert.strictEqual(bySlug.length, 1, `slug matching failed, got ${bySlug.length}`);
-  assert.strictEqual(bySlug[0].entry, here, 'slug matching picked the wrong project');
-
-  // No scope at all: the panel and an explicit `memory_recall` stay unrestricted.
-  const unscoped = host.rankMemories(entries, '召回', 0);
-  assert.ok(unscoped.length >= 2, `an unscoped recall must see both projects, got ${unscoped.length}`);
-  const scopeNull = host.rankMemories(entries, '召回', 0, { scope: null });
-  assert.strictEqual(scopeNull.length, unscoped.length, 'scope:null must behave exactly like no scope');
-
-  // And the identity resolver: cwd wins, the session directory is the fallback.
-  assert.strictEqual(host.resolveProjectScope('sess-x', 'D:\\DeepSeekHarness').source, 'cwd');
-  const fallbackScope = host.resolveProjectScope('no-such-session', '');
-  assert.strictEqual(fallbackScope.source, 'unknown', 'a missing session directory must report unknown, not invent a project');
-  return `local 1, foreign 0, unknown 0, slug 1, unscoped ${unscoped.length}`;
 });
 
 const failed = results.filter((entry) => !entry.ok);

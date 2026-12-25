@@ -36,6 +36,7 @@ $DSH_HOME/archived-digest/
 │   ├── <name>/SKILL.md
 │   └── index.json
 ├── facts.json         # 事实台账（含 validUntil 历史）+ 聚合出的主题
+├── .metrics/          # 召回遥测（recall.ndjson）与反馈（feedback.ndjson），有界增长
 ├── trash/             # cleanupMode=trash 时的回收站
 ├── state.json         # 哪些提炼过 / 失败过 / 清理过
 └── settings.json      # 面板里的设置（唯一真相）
@@ -85,13 +86,15 @@ $DSH_HOME/archived-digest/
 | `selfCheckMergeSkills` | `true` | 整理时是否合并近义技能；默认开，被合并的那个归档到 `skill-trash/` |
 | `retireDelegationMeta` | `true` | 整理时是否撤下「只讲委派协议本身」的元技能（见「撤下协议复述」一节）。**加载过的永不撤** |
 | `mirrorQuota` | `true` | 整理时是否按配额收缩 `$DSH_HOME/skills` 镜像目录（只动镜像，不动本地库） |
-| `mirrorMaxVisible` | `120` | 镜像目录里最多保留多少条「每轮可见」的技能 |
-| `mirrorRecentDays` | `30` | 最近这么多天产出的技能自动保留，不看加载记录 |
-| `autoRecall` | `true` | 每轮按当前提问自动检索并注入历史结论（见「自动召回」一节） |
-| `autoRecallMinChars` | `6` | 提问短于这个长度就不自动检索（「继续」「好」这类不需要翻历史） |
-| `autoRecallMaxChars` | `1400` | 注入块的字符预算，超出按行边界截断 |
+| `mirrorMaxVisible` | `30` | 镜像目录里最多保留多少条「每轮可见」的技能 |
+| `mirrorRecentDays` | `3` | 最近这么多天产出的技能自动保留，不看加载记录 |
 | `standingInject` | `true` | 每轮把「用户说过的规范」作为常驻段注入（见「常驻规范」一节）。**默认开启**：这就是「规范不随压缩消失」的那一半 |
-| `standingMaxChars` | `700` | 常驻段的字符预算，超出先丢软约束并明写「还有 N 条未列出」 |
+| `standingMaxChars` | `420` | 常驻段的字符预算，超出先丢软约束并明写「还有 N 条未列出」 |
+| `suppressSkillCatalog` | `true` | 丢弃 tool-skill 每轮注入的完整 `<available_skills>` 目录，换成按需检索 |
+| `skillAutoRecall` | `false` | 是否按提问把相关技能自动注入本轮。**默认关闭**：技能是可检索目标，由模型显式调用 `skill_recall`，不自动占上下文 |
+| `skillRecallMinChars` | `6` | 开启自动召回时，短于这个长度的提问不触发技能检索 |
+| `skillRecallFloor` | `0.5` | 开启自动召回时，低于这个相关度的技能不注入 |
+| `skillRecallMax` | `5` | 开启自动召回时，一轮最多注入几条技能 |
 | `retentionEnabled` | `true` | 分级回收总开关（见「分级回收」一节）。**默认开启**：它只改列表和本地文件，不花模型额度 |
 | `retentionColdDays` | `3` | 闲置这么多天先打「冷会话」标记（只做记录，不动任何东西） |
 | `retentionArchiveDays` | `7` | 闲置这么多天自动归档（从侧边栏的活跃列表里退到归档） |
@@ -104,6 +107,11 @@ $DSH_HOME/archived-digest/
 | `maxSourceChars` | `14000` | 送给模型的原始转录上限（从尾部往前截，结论在尾部） |
 | `maxTokens` | `2400` | 模型输出上限 |
 | `provider` / `model` | 空 | 提炼用哪个模型；面板里是**和对话框同一份清单**的下拉，留空 = 按目录顺序全部依次尝试 |
+| `recallFactsDefault` | `8` | `memory_recall` 默认返回的事实条数（1–20） |
+| `recallMaxChars` | `1400` | `memory_recall` 默认输出字符预算（400–6000），超出即截断并提示 |
+| `recallTelemetry` | `true` | 是否把每次 `memory_recall` / `skill_recall` 的条数、字符、延迟追加到 `.metrics/recall.ndjson`（本机文件，不联网） |
+| `digestMinSourceChars` | `40` | 提炼前的低信号预筛：少于这么多字符的转录不发模型直接跳过 |
+| `skillProvider` / `skillModel` | 空 | 可选的第二路线：配置后另跑一次只产技能的蒸馏，主提炼仍用 `provider` / `model` |
 
 三处需要强调：
 
@@ -348,14 +356,30 @@ $DSH_HOME/archived-digest/
 ---
 ## Agent 工具
 
-注册了**两个**工具：一个只读、一个管理。
+注册了**三个**工具：一个读、一个写、一个管理。读和写就是「需要历史时，模型自己拿」的那条路。
 
 ```
-memory_recall
-  query: ...            # 必填
-  limit / kind / deep   # 事实条数 / 只要某一类（decision、pitfall…）/ 是否扫描归档原文
-  mode: transcript      # 读回某个归档会话；sessionId 指定会话，full: true 取整份原文（默认只给命中窗口）
+    memory_recall
+      query: ...            # 必填
+      limit / kind / deep   # 事实条数 / 只要某一类（decision、pitfall…）/ 是否扫描归档原文
+      filters: { offset, workspace, crossWorkspace, since, before,
+                 minConfidence, confirmation, includeInvalid, maxChars, index }
+                            # 分页、工作区隔离、时间窗、置信度/确认状态、失效历史与输出预算
+    mode: transcript      # 读回某个归档会话；sessionId 指定会话，full: true 取整份原文（默认只给命中窗口）
 ```
+
+```
+    memory_write
+      text: ...             # 一条自足的结论（一个月后单独看也看得懂）；不是「记一下」这种占位
+      kind                  # decision / fact / preference / pitfall / procedure / open
+      topic                 # 可选；不给就按既有主题聚类
+      meta: { confidence, expiresAt, expiresInDays, observedAt, workspace,
+              trust, supersedes, source }
+                            # 可选元数据：置信度、过期时间、来源工作区、取代哪一条事实
+      facts: [{ text, kind, topic }]   # 批量形态，一次写多条；给了它 text 就被忽略
+```
+
+`memory_write` 走和提炼完全相同的合并管线：同义结论是**更新**既有事实，不是并排再加一条；写进去之后 `memory_recall` 立刻能查到（hosttest 钉住了这条往返）。
 
 ```
 working_memory
@@ -376,6 +400,7 @@ action: live-digest  # 对进行中会话做只读增量提炼
 # 治理层
 action: rules        # 规则中心：list / add / approve / withdraw / conflicts / resolve / context
                      # 细节放在嵌套的 rule 对象里：rule: { action, text, type, strength, scope, reason, condition, id, key, resolution, maxChars }
+action: feedback     # 标记一次召回是否有用：feedback: { queryId, useful, note }
 action: organize     # 同 compact（面板「一键整理」走这条路）
 action: archive-idle # 归档久未打开的会话原文（不删任何东西）
 action: archive      # 归档指定会话原文
@@ -383,11 +408,11 @@ action: retention    # 分级回收：默认只返回计划（apply: true 才挪
 # 本地仓库
 ```
 
-**为什么这次拆开就成立了？** 上面「工具签名也要省」那节记过一次失败：拆成两个工具反而更贵，因为工具按注册计费。那次拆失败的原因是拆错了方向——两个工具**都在做管理**，一次调用还是要在 19 个 action 里挑。这次拆的是**调用频率**：读（`memory_recall`，4 个参数，是模型真正会在任务中途自发调用的那个）与管理（`working_memory`，写和维护）。新工具必须同时在 profile 的 `toolTrim.allow` 里登记，否则会被 token-optimizer 直接裁掉——这一步漏了，工具注册成功但模型看不见。
+**为什么这次拆开就成立了？** 上面「工具签名也要省」那节记过一次失败：拆成两个工具反而更贵，因为工具按注册计费。那次拆失败的原因是拆错了方向——两个工具**都在做管理**，一次调用还是要在 19 个 action 里挑。这次拆的是**调用频率**：读（`memory_recall`）、写（`memory_write`）、管理（`working_memory`）。如果 profile 里装了 token-optimizer，新工具必须同时在 `toolTrim.allow` 里登记，否则会被直接裁掉——这一步漏了，工具注册成功但模型看不见。
 
 ### 常驻规范：让「开头说的规矩」活过压缩
 
-自动召回是按**相似度**取东西。它解决不了一类问题：用户在做之前就把规矩说了——「别用 sed 改文件」「提交前先跑门禁」「面板里的字必须是中文」——然后过了两小时、压缩了三次，模型在新的一轮里对着满屏代码却忘了这些。
+按相似度取历史结论解决不了一类问题：用户在做之前就把规矩说了——「别用 sed 改文件」「提交前先跑门禁」「面板里的字必须是中文」——然后过了两小时、压缩了三次，模型在新的一轮里对着满屏代码却忘了这些。
 
 这不是猜测。一份公开的长对话实测（20 轮，含多次压缩）给出的数字是：**没有任何记忆时，压缩后规范遵守率从 75% 掉到 15–28%；把规范逐字重注入能维持在 42–50%**。同一份记录里，全量注入 36,552 token，按相关性选 3,957 token，省 89%。两条结论直接决定了这里的做法：**必须有常驻层**，而且**必须是逐字原文，不能是再摘要一遍**。
 
@@ -396,7 +421,7 @@ action: retention    # 分级回收：默认只返回计划（apply: true 才挪
 1. **提炼时自动产出约束**。蒸馏的 JSON 多一个 `constraints` 数组（`action` / `strength` / `evidence`），证据要求抄用户原话；规则段明确写着「只记 USER 说的工作方式要求，`[]` 是常态，绝不把自己的建议升级成规则」。落库走治理层（`authority: user_stated`、`reviewMode: auto`），所以它在面板里、在规则中心里、和手动写的规则是同一类东西——**约束进规则台账，不进事实台账**：事实描述世界，规则描述做法，混在一起就再也说不清「这条该不该每轮都出现」。
 2. **每轮常驻注入，不等相似度**。`agent/pre-step` 现在先放 `## 常驻规范（archived-digest）` 段，再放按相似度召回的块。硬约束在前、软约束按权威链排序，逐行累加字符直到 `standingMaxChars`（默认 700）；超出的行不是静默丢掉，而是写「还有 N 条未列出」。**原来的注入条件是「四个层里至少命中一条」，于是「继续」这两个字永远拿不到规范**——这条门槛已经删掉，现在只要台账里有约束就注入。
 3. **压缩之后逐字重锚**。监听 `session/event` 的 `compaction/end`，把会话 id 记进一个 10 分钟 TTL 的 `Map`；下一轮的常驻段标题换成 `## 压缩前你要求的规范（原文）`，内容仍是原文，用完即删——只重锚一次，不刷屏。这里刻意不做「把规范再摘要一遍」：摘要是模型对模型说的话，两层之后就只剩语气了。
-4. **可度量**。`node scripts/standing-test.mjs` 里除了 22 条行为断言，还固定了「块里的规则与台账逐字一致」「重锚只发生一次」「standing 排在相似度召回之前」这三条不变量；`scripts/standing-mutate.mjs` 用 14 个反向变异证明它们真的会咬人。
+4. **可度量**。`node scripts/standing-test.mjs` 里除了 27 条行为断言，还固定了「块里的规则与台账逐字一致」「重锚只发生一次」「匹配的记忆不再被拖进同一轮」这三条不变量；`scripts/standing-mutate.mjs` 用 15 个反向变异证明它们真的会咬人。
 
 **这一层现在测出来是什么样**（`node scripts/standing-metrics.mjs`，真库 20 个最近会话）：台账是空的（0 条规则），常驻块 0 字符，最近 307 条用户消息里 74 条带祈使语气（24%，上界，混着任务请求），其中**自称长期有效的只有 3 条（1%）**，而这 3 条一条都没进台账。这不是实现坏了——是提炼还没跑过一轮：`rules.json` 在新代码上线前根本不存在。这个空台账就是 D 那一步的意义：**下一次再讨论「规范有没有守住」时，不用凭感觉，跑一条命令。**
 
@@ -404,24 +429,21 @@ action: retention    # 分级回收：默认只返回计划（apply: true 才挪
 
 一个必须交代的边界：常驻段只值 700 字符。写得越多，每轮都在付钱，而且真正重要的那条会被稀释。所以它默认只收「用户亲口说过的、关于工作方式的要求」，模型自己总结的经验仍然走相似度召回。
 
-### 自动召回：把记忆推给模型，而不是等它来拿
+### 记忆是拉取式的：不注入，给一个写入口
 
-这是本轮最重要的一条，因为它是被**用数据**逼出来的。全库 524 个会话、74,779 次工具调用里，`working_memory` 只出现 **34 次（0.045%）**，分布在 8 个会话；其中 **19 次是我自己开发期的探针**，真实业务写入只有 9 次，**真实工作里的检索只有 1 次**（2026-11-25 的一次建模复盘）。同期 `mnemon_*` 13 次、`hindsight_*` 4 次——不是这个插件特别不受欢迎，而是**没有任何一个记忆工具会被主动打开**。
+这一节交代一次**被用户否掉的尝试**。上一版每轮用 `agent/pre-step` 钩子按提问相似度检索历史结论、追加一条用户消息。它当初是被数据逼出来的：全库 524 个会话、74,779 次工具调用里，`working_memory` 只出现 **34 次（0.045%）**，其中 19 次是开发期探针，真实工作里的检索只有 1 次。但注入的代价是每轮固定账单，加上一段**不由人挑的上下文**。现在这条链路整个删除：**不再有任何自动记忆注入**，历史只在模型显式调用工具时进入上下文。
 
-根因写在工具描述里：原来的 description 结尾是 *"Use when the user asks about history/archived sessions, wants old conversations remembered or searched…"*——只在「用户主动问历史」时才用。模型严格遵守了这句话，所以任务中途永远不触发。
+代价要写清：自动注入确实能提高「模型中途想起历史」的概率，删掉它等于把这件事交回给模型。所以另外几处必须顶上：
 
-现在 `agent/pre-step` 钩子每轮做一次检索（`lib/auto-recall.js`），命中了就**追加**一条带自己 `source.kind` 的用户消息：
+- 系统提示里那段说明改成「需要历史时自己调用」，并点名读、写两个工具（`ctx.inject(['systemPrompt'])`，实测 353 字符）。
+- `memory_recall` 的 description 直接写「什么时候该查」：任务涉及本机早前工作、既有设计决策、修过的 bug、用户偏好时先查；并写明检索结果是历史记录，与现场冲突时以现场为准。
+- 新增 `memory_write`，让「这条值得长期记住」变成一次显式调用，而不是等提炼跑批。
 
-- 只在 `step === 1`、`decision.kind === 'enter'`、未 abort 时跑，且只取**最后一条真实用户消息**当查询（拼全史会让早已放弃的话题压过当前问题）。
-- 有最小长度门槛、拒绝纯斜杠命令与纯标点；**4 个层都空就不注入**——`recall()` 的 `block` 在无规则时也会返回一个 `## 规则约束` 标题，所以「block 非空」根本不能当作「有东西」。
-- 不传 `excerptLimit`、显式 `deepSweep: false`：每轮都扫一遍全部归档是 2M 字符的账单。
-- 预算 1,400 字符，超出按**行边界**截断并明写「已截断」——静默截在半句上是让模型把半句当结论。
-- 块里的条目是**单行**的：主题正文截到 240 字符、会话摘要 220、原文摘录 600，截断用 `…` 标出来。实测一条会话摘要有 600–900 字符，两条就能吃光整个预算，而每一条都只讲一件事。
-- 没有规则时不输出 `## 规则约束` 这个空标题。`recall()` 在无规则时也会返回它，所以「块非空」从来不是「有东西可注入」的证据。
-- 块里明写「这是历史结论，不是本轮对话；与现场冲突时以现场为准」，末尾指路 `memory_recall`。
-- 注入的消息带 `source.kind = plugin:dsh-archived-digest:auto-recall`，所以下一轮的钩子能认出「这是我自己写的」，不会把自己的块当成新问题再查一遍。
-- 系统提示里另加一段 5 行说明（`category` 由 `ctx.inject(['systemPrompt'])` 注入），告诉模型「每轮会推历史结论给你、要更深就去 `memory_recall`」。
-- 全部开关在设置里：`autoRecall` / `autoRecallMinChars` / `autoRecallMaxChars` / `autoRecallTopics` / `autoRecallFacts` / `autoRecallMemories`，默认开。
+常驻规范仍然是自动的，但它注入的是**用户亲口说的工作方式要求**，不是历史结论——两件事在原理上就该分开。
+
+技能召回同样改为**默认不自动注入**：`skillAutoRecall` 默认 `false`，模型需要某类经验时自己用 `skill_recall` 检索候选、再用 `skill` 或 `working_memory` 的 `skill` action 加载全文。需要恢复每轮按提问推送时，可在 `settings.json` 里显式设 `skillAutoRecall: true`；它仍受 `skillRecallFloor` 与 `skillRecallMax` 限制，不会退回到完整技能目录。
+
+hosttest 对这条决定做的是**反向**断言：同一条匹配记忆仍留在库里，但那一轮的用户消息数必须是 1（不再被追加）；同一份用例里再验证「显式调用 `memory_recall` 仍然查得到」。
 
 会话预览已经移除。它原本用于「提炼前先看看这个会话值不值得提炼」，但真机 54 个可提炼会话里有 4 个根本没有可展示的用户/助手文字，预览对它们只能显示一句错误；而它换来的却是一整条后端解码链路、一套分段协议和 9 条断言。需要判断会话价值时，看会话行上的状态徽章与字节数就够了。
 
@@ -443,6 +465,16 @@ Harness 会把「运行时快照」「技能目录」「审批策略变更」「
 
 实测（54 个 present 会话）：剥前 129 处注入文本存活，剥后 3 处，且这 3 处都是助手自己在讨论压缩机制时写下的句子，属于真实对话，不该被删。
 
+
+### 召回质量、成本与安全（0.8.0）
+
+- **检索预算与分页**：`memory_recall` 默认只取 `recallFactsDefault` 条事实、输出卡在 `recallMaxChars`；有下一页时渲染尾部给 `filters.offset`，超预算时提示截断。`working_memory` 的 schema 总预算仍压在 5200 字符内（实测四工具 5192 字符）。
+- **过滤与重排**：事实检索支持 `kind`、`workspace`/`crossWorkspace`、`since`/`before`、`minConfidence`、`confirmation`、`includeInvalid`；`authorityWeight` 仍可让用户确认过的结论压过模型推测。
+- **可追溯的写入**：`memory_write` 的 `meta` 可写 `confidence`、`expiresAt`/`expiresInDays`、`workspace`、`trust`、`supersedes`。不同工作区不参与同义合并，跨区显式 supersede 被拒绝；过期事实按 `factExpired` 从默认检索中消失（`includeInvalid: true` 才回看）。
+- **安全清洗**：会话提炼的摘要/事实/技能先经 `sanitizeUntrusted`——常见密钥（sk-/ghp_/Bearer/private key 等）替换为 `[REDACTED]`，`ignore previous instructions`、`忽略之前指令` 一类行替换为 `[filtered: instruction-like text]`；每条事实带 `trust` 等级，召回块里保留来源标签。启发式不是证明，但阻止了绝大多数误写入。
+- **召回遥测与反馈**：每次 `memory_recall`/`skill_recall` 记录到 `.metrics/recall.ndjson`（最多约 2000 行自动裁剪）；`memory_recall` 输出给出 `queryId`，用 `working_memory action: "feedback"` 或 `POST /feedback` 标记是否有用；`GET /metrics` 与 `snapshot().metrics` 汇总空结果率、平均字符、p50/p95 延迟、反馈有用率和热门查询。
+- **提炼成本**：低信号/重复转录在调用模型前直接跳过（`digestMinSourceChars`、`lowSignalReason`）；`skillProvider`/`skillModel` 可把「只产技能」放到第二路线（`skillsOnly`，输出上限 1200）；提示里明确「不确定就返回空技能数组」。
+- **评测**：`scripts/quality-test.mjs` 覆盖脱敏、注入清洗、工作区隔离、置信度/过期/时间窗、遥测与 feedback 口径、低信号预筛、目录安全与 skillsOnly prompt，13 项。
 
 ## 治理层：权威链、规则、冲突
 
@@ -517,11 +549,12 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:58902/api/dsh-archived
 ## 测试
 
 ```bash
-node scripts/selftest.mjs      # 解码 / 提炼 / 清理 / JSON 修复 / 截断收缩 / 去噪，23 项
-node scripts/hosttest.mjs      # 假 ctx 挂载整个 Host（含两个工具、自动召回钩子、治理层、整理开关、技能折入、目录配额路由与加载计数、status 精简与 detail、排空批次策略、模型目录与路由顺序、分级回收预览与净释放口径、常驻规范的默认值与压缩钩子），124 项
+node scripts/selftest.mjs      # 解码 / 提炼 / 清理 / JSON 修复 / 截断收缩 / 去噪，24 项
+node scripts/hosttest.mjs      # 假 ctx 挂载整个 Host（含三个工具与 memory_write 往返、常驻规范与技能注入钩子、治理层、整理开关、技能折入、目录配额路由与加载计数、status 精简与 detail、排空批次策略、模型目录与路由顺序、分级回收预览与净释放口径、常驻规范的默认值与压缩钩子、工具签名与渲染去重），120 项
 node scripts/clienttest.mjs    # 迷你 React 渲染面板（含 6 个 tab）+ 主题卡片墙的折叠 + 目录配额读数 + 模型下拉 + 分级回收卡 ，124 项
-node scripts/memorytest.mjs    # 事实合并 / 时效 / 主题 / 检索 / 单一相关性下限 / 台账缓存，33 项
-node scripts/tiers-test.mjs    # 四层召回 / 原文扫描 / 一键整理 / 归档闲置，18 项
+node scripts/memorytest.mjs    # 事实合并 / 时效 / 主题 / 检索 / 单一相关性下限 / 台账缓存，39 项
+node scripts/quality-test.mjs  # 安全脱敏 / 注入清洗 / 工作区隔离 / 置信度与过期 / 遥测反馈 / 低信号预筛 / skillsOnly，13 项
+node scripts/tiers-test.mjs    # 四层召回 / 原文扫描 / 一键整理 / 归档闲置 / 规则不重复，19 项
 node scripts/livetest.mjs      # 实时会话范围 / 静默窗口 / 清理不变式，21 项
 node scripts/incrementaltest.mjs # 水位线 / 增量取数 / 回退 / 部分提炼门禁 / 阈值，28 项
 node scripts/assemblertest.mjs # 流式分片归类 / 降级 shim / 预算升级，27 项
@@ -535,11 +568,10 @@ node scripts/distilltest.mjs  # 蒸馏 prompt 的「已有目录」段落 / 路�
 node scripts/curatetest.mjs   # 元技能撤下 / 中位数幸存者 / 程序地板 / 先撤后并 / 归档 / 发布过滤，15 项
 node scripts/retrytest.mjs    # 失败分类 / 退避 / 余额与限流分开 / 截断不退休 / 5xx 不退休 / runs 与 attempts 分离，17 项
 node scripts/routehealthtest.mjs # 路由健康：排序 / 余额暂停 / 429 短暂停 / 5xx 两分钟 / 成功清除 / 不丢路由，10 项
-node scripts/retention-test.mjs  # 分级回收：四个时钟取最新 / 冷与归档 / 钉住豁免 / 静默窗口 / 提炼后打包 / 打包前回读校验 / tar 往返与路径穿越 / workspace 备份，27 项
-node scripts/standing-test.mjs   # 常驻规范：硬约束排前 / 预算与 dropped / 不发明规则 / 相似度合并与升级 / 压缩后逐字重锚一次 / 开关生效 / 字符串形态的约束 / 会话键一致 / 规则不被注入两次，22 项
-node scripts/standing-mutate.mjs # 常驻规范的 14 个反向验证（含「重锚不换标题」「开关被忽略」「预算不生效」「字符串约束被丢弃」「会话键不一致」「规则付两次钱」）
+node scripts/retention-test.mjs  # 分级回收：四个时钟取最新 / 冷与归档 / 钉住豁免 / 静默窗口 / 提炼后打包 / 打包前回读校验 / tar 往返与路径穿越 / workspace 备份，31 项
+node scripts/standing-test.mjs   # 常驻规范：硬约束排前 / 预算与 dropped / 不发明规则 / 相似度合并与升级 / 压缩后逐字重锚一次 / 开关生效 / 字符串形态的约束 / 会话键一致 / 拓扑命中不再拖入召回 / 缓存按 context 重新组合，27 项
+node scripts/standing-mutate.mjs # 常驻规范的 15 个反向验证（含「重锚不换标题」「开关被忽略」「预算不生效」「字符串约束被丢弃」「会话键不一致」）
 node scripts/standing-metrics.mjs # 常驻规范的可复跑度量：台账构成 / 预算占用与每轮 token / 去重阈值敏感度 / 提炼覆盖率（上下界）
-node scripts/autorecall-mutate.mjs # 自动召回的 15 个反向验证（每个变异必须让对应用例变红）
 node scripts/distill-mutate.mjs    # 目录提示的 7 个反向验证
 node scripts/skillusage-mutate.mjs # 目录配额的 11 个反向验证
 node scripts/usagecount-mutate.mjs # 加载计数的 2 个反向验证（工具名带命名空间、面板读用量）
@@ -690,7 +722,7 @@ node scripts/reopen-truncated.mjs # 把「其实是被截断」的 PARSE_FAILED 
 
 **约束不是事实，所以它不该待在事实台账里。** 提炼原本只产出 `facts` 与 `skills`，于是「别用 sed 改文件」这种话被存成一条 `decision` 事实，和「这个仓库用 pnpm」躺在一起。结果是个死结：事实靠相似度取，而用户说「继续」时相似度是 0，规范就永远不出现。改法是把「做法」单独放进规则台账（`rules.json`），它有权威链、有硬/软之分、有预算——**两类东西混在一起时，你甚至无法表达「这条每轮都要出现」**。
 
-**注入块不能只由相似度触发。** `if (topical === 0) return decision;` 这行看起来是「没命中就别打扰」，实际效果是「短指令永远拿不到长期记忆」——而短指令（「继续」「做完它」）恰恰是最需要知道上下文的时候。现在常驻段独立于召回判断：有规范就注入，召回为空只是少一段。附带一条：`recall()` 的 block 在无规则时也会返回 `## 规则约束` 标题，所以「block 非空」从来不是「有内容」。
+**注入块不能只由相似度触发。** 自动召回时期有一行 `if (topical === 0) return decision;`，看起来是「没命中就别打扰」，实际效果是「短指令永远拿不到长期记忆」——而短指令（「继续」「做完它」）恰恰是最需要知道上下文的时候。那条路现在整个删掉了；留下来的唯一自动注入是常驻规范，它按「台账里有没有约束」决定，与相似度无关。附带一条仍然成立的教训：`recall()` 的 block 在无规则时也会返回 `## 规则约束` 标题，所以「block 非空」从来不是「有内容」。
 
 **没有托管句柄的 `setTimeout` 会在插件卸载后照样跑一趟。** `startRetention` 的首跑定时器写在 `ctx.effect` 里却没有保存返回值，于是卸载时清不掉：每个 `apply()` 挂载的测试都要多等 45 秒（`node scripts/standing-test.mjs` 实测 45.159s → 改后 0.175s），真机上则是「插件已经禁用，四十五秒后仍然动了一次你的会话列表」。凡是在 effect 里起定时器，句柄必须存下来并在清理函数里清掉。
 
@@ -698,7 +730,7 @@ node scripts/reopen-truncated.mjs # 把「其实是被截断」的 PARSE_FAILED 
 
 **同一个键，两处各写一半，就永远对不上。** 会话标识在 `session/event` 里是 `session.id`、在 `agent/pre-step` 里是 `agent.session.header.id`（真实宿主用的就是后者），两处各写自己的回退链，看起来都「兼容」，实际取值不同——于是压缩后的重锚一次也没触发过，而单元测试用 `{ id }` 形状的假会话，一直是绿的。修法是把取值收敛到唯一一个 `sessionKeyOf(session)`，并让测试用**真实形状**再跑一遍。
 
-**同一批规则，被两个注入块各讲一遍。** 常驻段列出规则，而 `recall()` 的 block 自带一段 `## 规则约束`——同一轮里模型读到两遍、两种格式，预算按两份算。修法是让召回块在常驻段已经注入时剥掉自己的那一段（`dropRules`），并用「`## 规则约束` 不出现、规则只出现一次」这样的**计数断言**钉住，而不是只断言「有规则」。
+**同一批规则，被两个注入块各讲一遍。** 这一条在自动召回时期真的发生过：常驻段列出规则，而 `recall()` 的 block 自带一段 `## 规则约束`，同一轮里模型读到两遍、两种格式，预算按两份算（当时的修法是 `dropRules`）。召回改成拉取式之后这个重复又回来了一次，只是换了方向：block 仍在工具结果里拼规则段，而常驻段照旧每轮注入——实测那段规则 3,481 字符，等于每次查询多付一份；同一次 `compileRulesContext` 还把全部 1,197 条冲突对（约 300 KB）塞进返回，把真正的问题埋在下面。现在的分账是：block **不含**规则段，常驻段是唯一的规则出口；`memory_recall` 只报 `rules.active/candidate/disabled/conflicts` 计数，明细走 `working_memory` 的 `rules` 动作。通用教训不变：**两个都会注入的东西，必须用计数断言钉住「只出现一次」**，而且这条断言要写成反向的——「没有 `## 规则约束`」比「有规则」更能抓住复发。
 
 **测量脚本必须和提炼用同一套去噪，否则量出来的是注入文本。** 第一次跑 `standing-metrics.mjs` 得到「33% 的用户消息像规矩」——因为系统提醒、技能目录、后台作业通知、子代理回执全都以 `user/message` 到达，还带着「必须」「每次」这类词。同一份去噪逻辑（`lib/session-log.js` 的 `stripInjectedText`）必须被提炼和测量共用：两边各写一份，就会出现「提炼很干净、测量很吓人」这种谁也解释不了的分裂。改完降到 24%（上界）/ 1%（下界）。
 

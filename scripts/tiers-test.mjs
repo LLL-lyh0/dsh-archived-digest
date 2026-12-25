@@ -342,4 +342,30 @@ await check("a long session summary is clipped in the block", async () => {
   assert.ok(line.endsWith("…"), "the cut must be visible, not silent");
   return `${line.length} chars`;
 });
+
+// ── rules are governance, not memory ──────────────────────────────────────
+// The rendered block used to stitch in a `## 规则约束` section compiled from
+// the whole ledger: 3,481 characters on the live store, paid again on top of
+// the standing block that already carries the same rules each turn. The same
+// compile also made a plain read return all 1,197 conflict pairs (~300 KB).
+// Both are gone: the response reports counts and `working_memory rules` stays
+// the place that returns the detail.
+await check("recall reports rule counts, never the rules or the conflict list", async () => {
+  const { readRules, writeRules, createRule } = await load('lib/rules-store.js');
+  const store = await readRules(storeRoot);
+  const made = createRule(store, {
+    action: "回忆输出不得重复规则段",
+    condition: { op: "eq", path: "kind", value: "decision" },
+    strength: "must",
+  });
+  assert.ok(made.ok, "the fixture rule must be valid");
+  store.rules.push({ ...made.rule, status: "active" });
+  await writeRules(storeRoot, store);
+  const out = await call("recall", { query: "工作记忆 原文归档" });
+  assert.strictEqual(out.rules.active, 1, "the fixture rule must be active");
+  assert.strictEqual(typeof out.rules.conflicts, "number", "conflicts must be a count");
+  assert.ok(!Array.isArray(out.rules.conflicts), "the conflict list belongs to working_memory");
+  assert.ok(!out.block.includes("## 规则约束"), "the standing block already carries the rules");
+  return `${out.block.length} chars with an active rule, conflicts=${out.rules.conflicts}`;
+});
 process.exit(results.every((r) => r.ok) ? 0 : 1);

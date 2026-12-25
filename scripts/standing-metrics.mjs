@@ -96,7 +96,8 @@ async function ledger() {
 }
 
 async function budget() {
-  const block = await composeStanding(STORE, { maxChars: BUDGET });
+  const store = await readRules(STORE);
+  const block = composeStanding(store, { maxChars: BUDGET });
   section('注入预算');
   line('block chars', `${block.text.length} / ${BUDGET} (${pct(block.text.length, BUDGET)})`);
   line('hard / soft', `${block.hard} / ${block.soft}`);

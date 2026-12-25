@@ -85,9 +85,13 @@ import {
   coverage,
   FACT_KINDS,
   MIN_RELEVANCE,
+  factExpired,
+  confidenceOf,
 } from './lib/facts.js';
 import { relevanceOf, AUTHORITY_WEIGHT, similarity } from './lib/relevance.js';
-import { dedupeRecall, budgetSections } from './lib/recall-composer.js';
+import { dedupeRecall, budgetSections, clipLine, factMeta } from './lib/recall-composer.js';
+import { recordRecall, recordFeedback, summarizeMetrics, newQueryId } from './lib/recall-telemetry.js';
+import { normalizeWorkspace, workspaceVisible, sanitizeUntrusted, trustOf, redactSecrets } from './lib/safety.js';
 import { queryUnits, corpusStats, scoreAgainst } from './lib/retrieval.js';
 import { ensureIndex, indexStatus } from './lib/search-index.js';
 import {
@@ -107,10 +111,9 @@ import {
   withdrawRule,
   resolveConflict,
   listConflicts,
-  activeRules,
 } from './lib/rules-store.js';
 import { compileRulesContext } from './lib/rules.js';
-import { RECALL_KIND, RECALL_PLUGIN, promptTextOf, shouldRecall, composeRecallBlock, buildRecallMessage } from './lib/auto-recall.js';
+import { promptTextOf, buildRecallMessage } from './lib/auto-recall.js';
 import { readStanding, STANDING_HEADER, STANDING_REANCHOR_HEADER } from './lib/standing.js';
 
 export const inject = ['webServer', 'tools'];
@@ -155,50 +158,11 @@ const DEEP_SCAN_CHAR_BUDGET = 4_000_000;
  * four-character keyword matched everything, and both looked like policy.
  * @param {Array<{title?: string, summary?: string, tags?: string[], digestedAt?: string}>} entries
  * @param {string} query
- * @param {number} [minScore] Optional relevance floor. The automatic recall path
- * passes MIN_RELEVANCE: without it a row only has to clear the `passes` gate, so
- * five memories about Unity frame rates and AutoControl.cs were injected into a
- * turn about this plugin's recall (measured 2026-12-06, every one of the five
- * under the calibrated bar). The panel's list keeps the default so browsing
- * history stays as complete as before.
+ * @param {number} [minScore] Optional relevance floor. Production callers keep
+ * the default; the knob survives because a calibrated floor is still the right
+ * answer for any caller that wants a strict list.
  */
-/**
- * A project path in the one form two sources can be compared in.
- *
- * The memory index records `cwd` as DSH reported it (`E:\UnityHub\First`) while
- * the pre-step payload may use either separator, and Windows paths differ by
- * case. Comparing raw strings would make every project look different from
- * itself.
- */
-export function projectKey(dir) {
-  return String(dir ?? '').trim().replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase();
-}
-
-/**
- * Identify the project a turn belongs to.
- *
- * Two sources, in order:
- *  - `cwd` from the pre-step payload. The primary and always-available one.
- *  - the session directory's name, which DSH derives from the project path
- *    (`--D-DeepSeekHarness--`). Only works for live sessions — most archived
- *    sessions keep their memory but lose their directory (measured 2026-12-08:
- *    391 of 400 had no directory left), so it is a fallback, never the primary.
- *
- * Returns `{ key, slug, source }`. `key` and `slug` are both empty when neither
- * source resolved, and the recall layer then injects no memories rather than
- * guessing a project.
- */
-export function resolveProjectScope(sessionId, cwd) {
-  const key = projectKey(cwd);
-  if (key !== '') return { key, slug: '', source: 'cwd' };
-  if (sessionId) {
-    const found = findSessionDir(sessionId);
-    if (found?.workspaceSlug) return { key: '', slug: found.workspaceSlug, source: 'session-dir' };
-  }
-  return { key: '', slug: '', source: 'unknown' };
-}
-
-export function rankMemories(entries, query, minScore = 0, { scope = null } = {}) {
+export function rankMemories(entries, query, minScore = 0) {
   const haystacks = entries.map((entry) => `${entry.title ?? ''} ${entry.summary ?? ''} ${(entry.tags ?? []).join(' ')}`);
   const units = queryUnits(query);
   const stats = corpusStats(haystacks);
@@ -208,32 +172,7 @@ export function rankMemories(entries, query, minScore = 0, { scope = null } = {}
     .sort((a, b) => (b.score !== a.score
       ? b.score - a.score
       : String(b.entry.digestedAt ?? '').localeCompare(String(a.entry.digestedAt ?? ''))));
-  // Project scope. `scope === null` means no scope was asked for — the panel's
-  // listing and an explicit `memory_recall` still search every project, because
-  // the user is asking for history.
-  //
-  // When a scope IS given it is a hard filter: cross-project memories are not
-  // carried into an automatic recall at all, and there is deliberately no
-  // "fall back to the full ranking" escape. That fallback was what let a
-  // foreign project's summary leak into a turn when nothing local matched, and
-  // it is exactly the behaviour the user rejected (2026-12-08).
-  //
-  // Unknown provenance (no cwd, no workspace) is treated like a foreign row:
-  // it cannot be shown to belong to this project.
-  if (!scope) return ranked;
-  const key = String(scope.key ?? '').trim();
-  const slug = String(scope.slug ?? '').trim();
-  // A scope was requested but the project could not be identified. Silence is
-  // the correct answer — every row would be a guess about some other project.
-  // The caller records the reason in the response so this is observable.
-  if (key === '' && slug === '') return [];
-  // Normalise the slug the same way a cwd is, so `--D-DeepSeekHarness--` and
-  // the entry's `workspace` compare equal regardless of case.
-  const slugKey = projectKey(slug);
-  const match = key !== ''
-    ? (row) => projectKey(row.entry.cwd) === key
-    : (row) => projectKey(row.entry.workspace) === slugKey;
-  return ranked.filter(match);
+  return ranked;
 }
 
 const EXCERPT_BLOCK_BUDGET = 600;
@@ -376,29 +315,12 @@ const DEFAULT_SETTINGS = {
   /** Let a self-check purge quarantined trash directories. */
   selfCheckPurgeTrash: false,
   /**
-   * Push relevant memory into every turn instead of waiting to be asked.
-   *
-   * On because the pull model measurably did not work: over 524 sessions the
-   * tool was called 34 times, 19 of them by my own probes, and the real work
-   * used it once. A memory nobody queries is a write-only log.
-   */
-  autoRecall: true,
-  /** Prompts shorter than this carry no topic worth searching for. */
-  autoRecallMinChars: 6,
-  /** Hard character budget for the injected block, header and footer included. */
-  autoRecallMaxChars: 1400,
-  /** Rows per tier for the automatic lookup. Deliberately smaller than the tool. */
-  autoRecallTopics: 3,
-  autoRecallFacts: 6,
-  autoRecallMemories: 3,
-  /**
    * Re-state the session's standing constraints on every turn.
    *
-   * The auto-recall block only fires when a topical tier matches, which is right
-   * for answers and wrong for rules: "继续" matches nothing, and that is exactly
-   * the turn where a constraint set 40 turns ago has to survive. Measured on a
-   * public design thread: adherence 75% -> 15-28% after compaction, 42-50% with
-   * verbatim re-injection.
+   * This is the one block that must not depend on a topical match: "继续"
+   * matches nothing, and that is exactly the turn where a constraint set 40
+   * turns ago has to survive. Measured on a public design thread: adherence
+   * 75% -> 15-28% after compaction, 42-50% with verbatim re-injection.
    */
   standingInject: true,
   standingMaxChars: 420,
@@ -443,8 +365,12 @@ const DEFAULT_SETTINGS = {
    * and a two-character prompt like 「继续」 scores 1.00 for ten unrelated skills.
    * A fixed ten would therefore inject pure noise in both cases. An empty result
    * is the correct answer when nothing matches, and this setting allows that.
+   *
+   * Off by default: skills are a retrieval target, not context the plugin should
+   * choose for the model. `skill_recall` is the explicit entry point; enabling
+   * this restores the per-turn injection (still bounded by floor and max).
    */
-  skillAutoRecall: true,
+  skillAutoRecall: false,
   /** Queries shorter than this are not a topic; see RECALL_MIN_QUERY_CHARS. */
   skillRecallMinChars: 6,
   /** Relevance floor for an injected skill; below it, nothing is injected. */
@@ -472,6 +398,17 @@ const DEFAULT_SETTINGS = {
   /** Explicit route; empty = auto-pick among registered providers. */
   provider: '',
   model: '',
+  /** How many facts one memory_recall page returns before paging. */
+  recallFactsDefault: 8,
+  /** Character ceiling for the compact recall block. */
+  recallMaxChars: 1400,
+  /** Append one local telemetry line per recall call. */
+  recallTelemetry: true,
+  /** Sessions whose extracted text is shorter than this are not sent to the model. */
+  digestMinSourceChars: 40,
+  /** Optional separate route for skill extraction (empty = the main route). */
+  skillProvider: '',
+  skillModel: '',
 };
 
 function settingsFile(storeRoot) {
@@ -513,6 +450,9 @@ async function writeSettings(storeRoot, patch) {
   next.cleanupMinAgeDays = Math.min(3650, Math.max(0, Number(next.cleanupMinAgeDays) || 0));
   next.maxSourceChars = Math.min(120000, Math.max(2000, Number(next.maxSourceChars) || 14000));
   next.maxTokens = Math.min(16000, Math.max(400, Number(next.maxTokens) || 2400));
+  next.recallFactsDefault = Math.min(20, Math.max(1, Number(next.recallFactsDefault) || 8));
+  next.recallMaxChars = Math.min(6000, Math.max(400, Number(next.recallMaxChars) || 1400));
+  next.digestMinSourceChars = Math.min(20000, Math.max(0, Number(next.digestMinSourceChars) || 0));
   await ensureStore(storeRoot);
   const file = settingsFile(storeRoot);
   const tmp = `${file}.tmp`;
@@ -728,6 +668,7 @@ function buildOps(ctx, storeRootRef) {
         freed: Number(state.totals.freedBytes ?? 0),
         store: stats.memoryBytes + stats.skillBytes,
       },
+      metrics: await summarizeMetrics(root, { limit: 200 }),
       run: runs.get(),
       runs: detail === true ? state.runs : state.runs.slice(0, 5),
       failures: detail === true ? { total: failureRows.length, rows: failureRows.slice(0, 40) } : failureSummary,
@@ -948,6 +889,9 @@ function buildOps(ctx, storeRootRef) {
             extractSkills: settings.extractSkills,
             maxSourceChars: settings.maxSourceChars,
             maxTokens: settings.maxTokens,
+            minSourceChars: settings.digestMinSourceChars,
+            skillProvider: settings.skillProvider,
+            skillModel: settings.skillModel,
             cleanupMode: 'off', // cleanup happens in the separate, age-gated pass
           },
           signal: runs.signal(),
@@ -1067,6 +1011,8 @@ function buildOps(ctx, storeRootRef) {
    *    so the full text is reachable without scanning every archive.
    */
   async function recall(query, options = {}) {
+    const startedAt = Date.now();
+    const queryId = options.queryId ?? newQueryId();
     const root = storeRoot();
     const ledger = await readFacts(root);
     // Persisted document frequencies (`lib/search-index.js`): the first query
@@ -1079,28 +1025,32 @@ function buildOps(ctx, storeRootRef) {
     // Facts are ranked with the authority chain ahead of relevance: a
     // user-confirmed statement must not lose its slot to a model guess that
     // happens to share more words with the query.
-    // Automatic recall injects into every turn, so an `open` fact (a pending
-    // task from some other project/session) is actively misleading: it reads as
-    // "this is true of the current work" when it is only "somebody planned to
-    // do this". An explicit `memory_recall` call still sees them — a user who
-    // asks for history may want the open threads.
-    const auto = options.autoRecall === true;
-    const facts = searchFacts(ledger, q, {
-      limit: options.factLimit ?? 20,
+    // `open` facts are included on purpose: a task the plugin recorded as still
+    // open is exactly what a question about earlier work may be looking for, and
+    // the caller asked explicitly.
+    const pageLimit = Math.max(1, Math.min(50, Number(options.factLimit ?? 20) || 20));
+    const offset = Math.max(0, Math.floor(Number(options.offset) || 0));
+    const factMatches = searchFacts(ledger, q, {
+      // Ask one past the page so `hasMore`/`nextOffset` are truthful without a
+      // second ranking pass or an unbounded count.
+      limit: offset + pageLimit + 1,
       kind: options.kind ?? null,
-      excludeKinds: auto && !options.kind ? ['open'] : null,
-      authorityWeight: auto ? 0 : AUTHORITY_WEIGHT,
-      // The same calibrated bar the topic and excerpt tiers use. Without it the
-      // blended score's 0.05 floor let strength carry a 0.40-relevance row into
-      // the turn (see the minRelevance note in lib/facts.js).
-      minRelevance: auto ? MIN_RELEVANCE : 0,
+      authorityWeight: AUTHORITY_WEIGHT,
       index: factsIndex,
+      since: options.since ?? null,
+      before: options.before ?? null,
+      workspace: options.workspace ?? null,
+      crossWorkspace: options.crossWorkspace === true,
+      minConfidence: options.minConfidence ?? null,
+      confirmation: options.confirmation ?? null,
+      includeInvalid: options.includeInvalid === true,
     });
+    const facts = factMatches.slice(offset, offset + pageLimit);
+    const hasMoreFacts = factMatches.length > offset + pageLimit;
 
     const memoryIndex = await readMemoryIndex(root);
     const contentIndex = await readContentIndex(root);
     const rulesStore = await readRules(root);
-    const rulesCtx = activeRules(rulesStore);
     const needles = q === '' ? new Set() : tokensOf(q);
 
     const memories = [];
@@ -1114,14 +1064,9 @@ function buildOps(ctx, storeRootRef) {
       // every query returned five rows whether or not any of them were about
       // the question. Measured on the real store, 技能合并 matched 8 memories
       // at ratios of 0.009 and below — no floor could separate those.
-      // The floor is on the scorer, not on the slice: an automatic recall asks
-      // for MIN_RELEVANCE so a weak row is not carried into every turn, while
-      // an explicit `memory_recall` keeps the full ranking.
-      const scored = rankMemories(Object.values(memoryIndex.entries ?? {}), q, auto ? MIN_RELEVANCE : 0, {
-        // Only the automatic path is scoped, and it is a hard filter: an explicit
-        // `memory_recall` still searches the whole history when the user asks.
-        scope: auto ? (options.scope ?? null) : null,
-      });
+      // No relevance floor: the caller asked, so the full ranking is returned
+      // and the tool's own output says how weak each row is.
+      const scored = rankMemories(Object.values(memoryIndex.entries ?? {}), q, 0);
       memories.push(...scored.slice(0, options.memoryLimit ?? 5).map((row) => row.entry));
     }
 
@@ -1211,35 +1156,25 @@ function buildOps(ctx, storeRootRef) {
       excerpts.push(...await excerptsFrom(swept));
     }
 
-    // The injected block is paid for on every turn, so its unit is the line, not
-    // the document. Two measurements forced this shape: every block used to carry
-    // an empty rules heading (recall() returns a rules section even when no rule
-    // exists, so "block is non-empty" was never evidence that a rule was present),
-    // and one session summary is 600-900 characters: two of them ate the whole
-    // 1,400-character budget while saying one thing each.
-    const clipLine = (value, max) => {
-      const text = String(value ?? '').replace(/\s+/g, ' ').trim();
-      return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
-    };
+    // The rendered block is the compact view of the same answer, so its unit is
+    // the line, not the document: one session summary is 600-900 characters, and
+    // two of them used to eat the whole 1,400-character budget while saying one
+    // thing each. The rules are deliberately not in it — the standing block
+    // already carries them every turn, and a second copy was the measured
+    // "same rules, two blocks" defect (they cost 3,481 characters here).
     const clipBlock = (value, max) => {
       const text = String(value ?? '').trim();
       return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
     };
-    // Hard constraints (must / must_not) are carried ahead of prose; if the hard
-    // block alone blows the budget, say so instead of dropping a constraint.
-    // A heading with no bullet under it is not a constraint, it is noise.
-    const rulesSection = rulesCtx.ok
-      ? (String(rulesCtx.text ?? '').split('\n').some((line) => line.trim().startsWith('- ')) ? rulesCtx.text : '')
-      : `## 规则约束\n（硬约束超出预算，未注入：${rulesCtx.error}）`;
     // Cross-tier de-duplication: a topic, a fact and a session summary often
     // describe the same fix (measured similarity 0.75 on the live ledger).
     // Order encodes priority — fact is the answer, topic the signpost, memory
     // the raw material — so the first row of a duplicate cluster wins.
     //
     // Inside `recall()` there is no `settings` object: the caller passes its
-    // limits in `options`. Reuse the hook's block budget so the per-section caps
-    // and the final composeRecallBlock cut stay in step.
-    const budget = budgetSections(Math.max(0, (options.maxChars ?? 1400) - 200), {
+    // limits in `options`.
+    const maxChars = Math.max(400, Math.min(6000, Number(options.maxChars ?? 1400) || 1400));
+    const budget = budgetSections(Math.max(0, maxChars - 200), {
       topics: 1, facts: 3, memories: 2, excerpts: 1,
     });
     const topicRows = topics.map((topic) => ({
@@ -1273,9 +1208,11 @@ function buildOps(ctx, storeRootRef) {
         ? `## Topics\n${shownTopics.map((row) => row.render()).join('\n')}`
         : '',
       shownFacts.length > 0
-        ? `## Facts\n${shownFacts.map((row) => `- [${row.entry?.fact?.kind ?? 'fact'}] ${clipLine(row.text, budget.facts)}`).join('\n')}`
+        ? `## Facts\n${shownFacts.map((row) => {
+          const meta = factMeta(row.entry?.fact);
+          return `- [${row.entry?.fact?.kind ?? 'fact'}] ${clipLine(row.text, Math.min(budget.facts, 220))}${meta ? ` (${meta})` : ''}`;
+        }).join('\n')}`
         : '',
-      rulesSection,
       shownMemories.length > 0
         ? `## Session memories\n${shownMemories.map((row) => row.render()).join('\n')}`
         : '',
@@ -1283,9 +1220,44 @@ function buildOps(ctx, storeRootRef) {
         ? `## Original transcript excerpts\n${renderExcerpts(excerpts, clipBlock)}`
         : '',
     ].filter(Boolean).join('\n\n');
+    let blockOut = block;
+    let blockTruncated = false;
+    if (blockOut.length > maxChars) {
+      blockOut = `${blockOut.slice(0, maxChars - 1).trimEnd()}…`;
+      blockTruncated = true;
+    }
+
+    const returned = facts.length + topics.length + memories.length + excerpts.length;
+    if (options.telemetry === true) {
+      await recordRecall(root, {
+        id: queryId,
+        tool: options.tool ?? 'memory_recall',
+        query: q,
+        filters: {
+          kind: options.kind ?? null,
+          workspace: options.workspace ?? null,
+          crossWorkspace: options.crossWorkspace === true,
+          since: options.since ?? null,
+          before: options.before ?? null,
+          minConfidence: options.minConfidence ?? null,
+          offset,
+        },
+        returned,
+        facts: facts.length,
+        topics: topics.length,
+        memories: memories.length,
+        excerpts: excerpts.length,
+        chars: blockOut.length,
+        empty: returned === 0,
+        latencyMs: Date.now() - startedAt,
+        truncated: hasMoreFacts || blockTruncated,
+        deepScan,
+      }).catch(() => {});
+    }
 
     return {
       ok: true,
+      queryId,
       query: q,
       topics,
       facts: facts.map((entry) => ({
@@ -1293,6 +1265,7 @@ function buildOps(ctx, storeRootRef) {
         relevance: Number(entry.relevance.toFixed(3)),
         strength: Number(entry.strength.toFixed(3)),
         score: Number(entry.score.toFixed(3)),
+        trust: trustOf(entry.fact),
       })),
       memories: memories.map((entry) => ({
         sessionId: entry.sessionId,
@@ -1308,22 +1281,25 @@ function buildOps(ctx, storeRootRef) {
       // a deep hit is weaker evidence than a fact or summary that matched on its
       // own, and because the sweep costs a bounded read of every archive.
       deepScan,
-      block,
-      // Recorded so that "memories came back empty" is explainable rather than a
-      // silent failure: a scoped automatic recall with no project identified
-      // injects nothing, and this says why.
-      scope: {
-        ...(options.scope ?? { key: '', slug: '', source: 'unset' }),
-        applied: options.scope != null,
-        memoriesScoped: options.scope != null,
+      block: blockOut,
+      blockChars: blockOut.length,
+      blockTruncated,
+      pagination: {
+        offset,
+        limit: pageLimit,
+        returned: facts.length,
+        hasMore: hasMoreFacts,
+        nextOffset: hasMoreFacts ? offset + facts.length : null,
       },
       rules: {
         active: rulesStore.rules.filter((rule) => rule.status === 'active').length,
         candidate: rulesStore.rules.filter((rule) => rule.status === 'candidate').length,
         disabled: rulesStore.rules.filter((rule) => rule.status === 'disabled').length,
-        conflicts: rulesCtx.conflicts ?? [],
-        adjudications: rulesCtx.adjudications ?? [],
-        injected: rulesCtx.ok,
+        // Counts, not the lists. At 93 rules the conflict set is 1,197 pairs
+        // (~300 KB), which buried the memories the caller asked for; governance
+        // detail belongs to working_memory's `rules` action, which returns it
+        // on demand.
+        conflicts: listConflicts(rulesStore).length,
       },
       stats: {
         ...factStats(ledger),
@@ -1341,14 +1317,22 @@ function buildOps(ctx, storeRootRef) {
     const items = Array.isArray(payload?.facts) ? payload.facts : [payload];
     const applied = [];
     for (const item of items) {
+      const { text: cleanText } = redactSecrets(String(item?.text ?? ''));
       const result = applyWrite(ledger, {
-        text: item?.text,
+        text: cleanText,
         kind: FACT_KINDS.includes(item?.kind) ? item.kind : 'fact',
         topic: typeof item?.topic === 'string' ? item.topic : null,
         tags: Array.isArray(item?.tags) ? item.tags : [],
         source: typeof item?.source === 'string' && item.source !== '' ? item.source : 'manual',
         authority: typeof item?.authority === 'string' ? item.authority : undefined,
         confirmation: typeof item?.confirmation === 'string' ? item.confirmation : undefined,
+        confidence: item?.confidence,
+        expiresAt: item?.expiresAt,
+        expiresInDays: item?.expiresInDays,
+        observedAt: item?.observedAt,
+        workspace: typeof item?.workspace === 'string' ? item.workspace : undefined,
+        trust: typeof item?.trust === 'string' ? item.trust : 'user',
+        supersedes: typeof item?.supersedes === 'string' ? item.supersedes : undefined,
       });
       applied.push({ op: result.op, id: result.fact?.id ?? null, text: result.fact?.text ?? '' });
     }
@@ -2068,6 +2052,20 @@ function buildOps(ctx, storeRootRef) {
     return { ok: true, settings: next };
   }
 
+  /** Recall usage summary (local only), with optional tool/queryId filters. */
+  async function metrics({ limit, tool, queryId } = {}) {
+    return summarizeMetrics(storeRoot(), {
+      limit: Number(limit) > 0 ? Number(limit) : 500,
+      tool: typeof tool === 'string' && tool !== '' ? tool : null,
+      queryId: typeof queryId === 'string' && queryId !== '' ? queryId : null,
+    });
+  }
+
+  /** Mark whether a returned queryId was actually used by the caller. */
+  async function feedback({ queryId, useful, note } = {}) {
+    return recordFeedback(storeRoot(), { queryId, useful: useful === true, note });
+  }
+
   async function forget({ sessionId, slug, purgeTrashToo }) {
     const root = storeRoot();
     const out = {};
@@ -2148,6 +2146,9 @@ function buildOps(ctx, storeRootRef) {
                 extractSkills: settings.extractSkills,
                 maxSourceChars: settings.maxSourceChars,
                 maxTokens: settings.maxTokens,
+                minSourceChars: settings.digestMinSourceChars,
+                skillProvider: settings.skillProvider,
+                skillModel: settings.skillModel,
               },
               signal: runs.signal(),
             });
@@ -2328,6 +2329,7 @@ function buildOps(ctx, storeRootRef) {
 
   return {
     runs, snapshot, sessions, memories, memory, skills, skill, mirrorQuota, digest, cleanup, updateSettings, forget,
+    metrics, feedback,
     // the chat composer's own model catalogue (Settings picker + route order)
     modelOptions,
     // memory layer
@@ -2418,6 +2420,8 @@ function routeHandler(ops) {
     let offsetParam = 0;
     let lightMode = false;
     let rowId = '';
+    let metricsTool = '';
+    let metricsQueryId = '';
     try {
       const url = new URL(req.url, 'http://localhost');
       pathname = url.pathname.replace(/\/+$/, '') || '/';
@@ -2427,6 +2431,8 @@ function routeHandler(ops) {
       offsetParam = Number(url.searchParams.get('offset') ?? 0) || 0;
       lightMode = url.searchParams.get('light') === '1';
       rowId = url.searchParams.get('id') ?? '';
+      metricsTool = url.searchParams.get('tool') ?? '';
+      metricsQueryId = url.searchParams.get('queryId') ?? '';
       if (pathname.startsWith(ROUTE_BASE)) pathname = pathname.slice(ROUTE_BASE.length) || '/';
     } catch {
       sendJson(res, 400, { ok: false, code: 'error.proto.url', error: 'bad url' });
@@ -2502,6 +2508,16 @@ function routeHandler(ops) {
           return;
         case '/run/stop':
           sendJson(res, 200, { ok: true, stopped: ops.runs.stop() });
+          return;
+        case '/metrics':
+          sendJson(res, 200, await ops.metrics({
+            limit: Number(limitParam) > 0 ? Number(limitParam) : undefined,
+            tool: metricsTool,
+            queryId: metricsQueryId || search,
+          }));
+          return;
+        case '/feedback':
+          sendJson(res, 200, await ops.feedback(body ?? {}));
           return;
         // ── memory layer ──
         case '/topics':
@@ -2591,7 +2607,63 @@ function textRender(_args, value) {
   if (value && value.ok === false) {
     return [{ type: 'text', text: `工作记忆失败${typeof value.code === 'string' ? ` (${value.code})` : ''}: ${value.error ?? value.message ?? '未知错误'}` }];
   }
-  return [{ type: 'text', text: JSON.stringify(value, null, 2) }];
+  return [{ type: 'text', text: JSON.stringify(value) }];
+}
+
+/**
+ * Tool renders used to pretty-print the same answer twice: `memory_recall`
+ * returned a ready-made `block` AND every raw tier, `skill_recall` returned
+ * `lines` AND `hits`, and indentation inflated all of it. These renderers send
+ * the compact view we already built and drop the duplicate structured copies.
+ */
+function memoryRecallRender(_args, value) {
+  if (value && value.ok === false) return textRender(_args, value);
+  const lines = [];
+  if (typeof value?.block === 'string' && value.block.trim() !== '') lines.push(value.block.trim());
+  const page = value?.pagination && typeof value.pagination === 'object' ? value.pagination : null;
+  if (page?.hasMore) {
+    lines.push(`还有更多事实：下一批用 filters.offset=${page.nextOffset ?? (Number(page.offset) || 0) + (Number(page.returned) || 0)}（每页 ${page.limit ?? '?'} 条）`);
+  } else if (value?.blockTruncated) {
+    lines.push('（输出已按字符预算截断；可提高 filters.maxChars 或分页查看）');
+  }
+  if (typeof value?.queryId === 'string' && value.queryId !== '') {
+    lines.push(`召回追踪 id: ${value.queryId}（可用 working_memory action "feedback" 标记是否有用）`);
+  }
+  if (Array.isArray(value?.results)) {
+    lines.push(`已归档 ${value.total ?? value.results.length} 个会话，命中 ${value.results.length} 个`);
+    for (const result of value.results) {
+      lines.push(`## ${result.sessionId}${result.title ? ` — ${result.title}` : ''} (${result.chars ?? 0} chars)`);
+      if (typeof result.transcript === 'string') lines.push(result.transcript);
+      else if (Array.isArray(result.excerpts) && result.excerpts.length > 0) {
+        for (const excerpt of result.excerpts) lines.push(String(excerpt?.text ?? excerpt));
+      } else lines.push('(无匹配片段)');
+    }
+  }
+  if (lines.length === 0) {
+    lines.push(value?.query ? `未找到匹配（query: ${value.query}）` : '未找到匹配');
+  }
+  return [{ type: 'text', text: lines.join('\n') }];
+}
+
+function memoryWriteRender(_args, value) {
+  if (value && value.ok === false) return textRender(_args, value);
+  const applied = Array.isArray(value?.applied) ? value.applied : [];
+  const counts = Object.entries(value?.counts ?? {}).map(([op, count]) => `${op}×${count}`).join(', ');
+  const live = Number.isFinite(value?.liveBefore) && Number.isFinite(value?.liveAfter)
+    ? ` · 在库 ${value.liveBefore}→${value.liveAfter}`
+    : '';
+  const lines = [`写入 ${applied.length} 条${counts ? `（${counts}）` : ''}${live}`];
+  for (const entry of applied) lines.push(`- ${entry.op} ${entry.id ?? ''}: ${entry.text ?? ''}`.trimEnd());
+  return [{ type: 'text', text: lines.join('\n') }];
+}
+
+function skillRecallRender(_args, value) {
+  if (value && value.ok === false) return textRender(_args, value);
+  const lines = Array.isArray(value?.lines) ? value.lines : [];
+  if (lines.length === 0) {
+    return [{ type: 'text', text: `未匹配到技能（已搜索 ${value?.searched ?? 0} 条）` }];
+  }
+  return [{ type: 'text', text: [`匹配 ${value?.found ?? lines.length}/${value?.searched ?? '?'} 条技能`, ...lines].join('\n') }];
 }
 
 function registerTools(ctx, ops, storeRootRef) {
@@ -2603,22 +2675,23 @@ function registerTools(ctx, ops, storeRootRef) {
   // to configure is what an agent will actually call mid-task.
   ctx.effect(() => ctx.tools.register({
     name: 'memory_recall',
-    description: 'Search this machine\'s long-term working memory, grown from past DSH conversations on this machine. Four tiers, coarse→fine: topics (consolidated themes), facts (decisions, preferences, pitfalls, procedures), memories (per-session digests), and original transcript windows. Call it unprompted whenever a task touches earlier work here — a design decision, why something was chosen, a bug fixed before, a user preference — and before telling the user you have no record of something. mode:"transcript" reads one archived session back.',
+    description: 'Search this machine\'s long-term memory from past DSH sessions: topics, facts (decisions, preferences, pitfalls, procedures), per-session memories, and original transcript windows. Call unprompted when a task touches earlier work, a design decision, a prior bug, or a user preference — and before saying you have no record. exact ids/names/errors retrieve best. mode:"transcript" reads an archived session back.',
     parameters: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'What to look for, in the language of the question. Ordinary keywords work; exact ids, file names and error strings work better.' },
-        limit: { type: 'number', description: 'Max facts to return (default 20; transcript mode: max sessions, default 2).' },
-        kind: { type: 'string', enum: ['decision', 'fact', 'preference', 'pitfall', 'procedure', 'open'], description: 'Only return facts of this kind.' },
-        deep: { type: 'boolean', description: 'Also scan original transcripts when the consolidated tiers find nothing. Default true — pass false to keep the call fast.' },
-        mode: { type: 'string', enum: ['search', 'transcript'], description: 'search (default) = four-tier lookup; transcript = read archived sessions back in full.' },
-        sessionId: { type: 'string', description: 'transcript mode: which archived session to read. Omit to let the query choose.' },
-        full: { type: 'boolean', description: 'transcript mode: return the whole transcript instead of the matching windows. Default false — a full session can be a megabyte.' },
+        query: { type: 'string', description: 'Keywords or exact id/file/error, in the question\'s language.' },
+        limit: { type: 'number', description: 'Max facts per page (default 8); transcript: max sessions (default 2).' },
+        kind: { type: 'string', enum: ['decision', 'fact', 'preference', 'pitfall', 'procedure', 'open'], description: 'Only this fact kind.' },
+        filters: { type: 'object', description: 'Optional: {workspace, crossWorkspace, since, before, minConfidence, confirmation, offset, limit, maxChars} for fact filtering and paging.' },
+        deep: { type: 'boolean', description: 'Also scan transcripts if shallow tiers miss; default true, false = faster.' },
+        mode: { type: 'string', enum: ['search', 'transcript'], description: 'search (default) | transcript (read archived session).' },
+        sessionId: { type: 'string', description: 'transcript: session id; omit to let query pick.' },
+        full: { type: 'boolean', description: 'transcript: whole transcript instead of matching windows (can be ~1 MB).' },
       },
       required: ['query'],
       additionalProperties: false,
     },
-    output: { schema: { type: 'object' }, render: textRender },
+    output: { schema: { type: 'object' }, render: memoryRecallRender },
     async execute(args) {
       const query = String(args?.query ?? '').trim();
       // An empty query is not "everything": it would return whatever happens to be
@@ -2634,13 +2707,78 @@ function registerTools(ctx, ops, storeRootRef) {
           limit: Number(args?.limit) > 0 ? Number(args.limit) : 2,
         });
       }
+      const filters = args?.filters && typeof args.filters === 'object' ? args.filters : {};
+      const settings = await readSettings(storeRootRef.value);
+      const limit = Number(args?.limit) > 0 ? Number(args.limit) : Number(filters?.limit);
       return ops.recall(query, {
-        kind: typeof args?.kind === 'string' ? args.kind : undefined,
-        factLimit: Number(args?.limit) > 0 ? Number(args.limit) : undefined,
+        kind: typeof args?.kind === 'string' ? args.kind : (typeof filters?.kind === 'string' ? filters.kind : undefined),
+        factLimit: limit > 0 ? limit : Number(settings.recallFactsDefault) || 8,
+        offset: Number(filters?.offset) > 0 ? Number(filters.offset) : 0,
+        maxChars: Number(filters?.maxChars) > 0 ? Number(filters.maxChars) : Number(settings.recallMaxChars) || 1400,
+        workspace: typeof filters?.workspace === 'string' ? filters.workspace : undefined,
+        crossWorkspace: filters?.crossWorkspace === true,
+        since: typeof filters?.since === 'string' ? filters.since : undefined,
+        before: typeof filters?.before === 'string' ? filters.before : undefined,
+        minConfidence: Number.isFinite(Number(filters?.minConfidence)) ? Number(filters.minConfidence) : undefined,
+        confirmation: typeof filters?.confirmation === 'string' ? filters.confirmation : undefined,
+        includeInvalid: filters?.includeInvalid === true,
         deepSweep: args?.deep !== false,
+        telemetry: settings.recallTelemetry !== false,
+        tool: 'memory_recall',
       });
     },
   }), `${NS}: memory_recall tool`);
+
+  // Writing got its own tool for the same reason reading did: a write is what a
+  // model does mid-task right after the user states something worth keeping, and
+  // it must not require picking one of 18 management actions first. The write
+  // still goes through `remember()`, so the merge pipeline (de-duplication,
+  // authority, topic folding) is shared with the digest.
+  ctx.effect(() => ctx.tools.register({
+    name: 'memory_write',
+    description: 'Store durable conclusions in this machine\'s long-term memory so later sessions need not rediscover them: decisions with reasons, preferences, pitfalls, procedures, open items. Use before context is compacted. Same meaning updates the existing fact instead of duplicating; pass `facts` for several at once.',
+    parameters: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: 'One self-contained sentence; include the reason when there is one.' },
+        kind: { type: 'string', enum: ['decision', 'fact', 'preference', 'pitfall', 'procedure', 'open'], description: 'Default fact.' },
+        topic: { type: 'string', description: 'Optional topic label.' },
+        meta: { type: 'object', description: 'Optional: {confidence 0..1, expiresAt ISO or expiresInDays, supersedes id, authority, confirmation, workspace, trust}.' },
+        facts: {
+          type: 'array',
+          description: 'Batch form; each {text, kind?, topic?, confidence?, expiresAt?, supersedes?, workspace?}; when present, `text` is ignored.',
+          items: {
+            type: 'object',
+            properties: {
+              text: { type: 'string', description: 'One conclusion.' },
+            },
+            required: ['text'],
+            additionalProperties: true,
+          },
+        },
+      },
+      additionalProperties: false,
+    },
+    output: { schema: { type: 'object' }, render: memoryWriteRender },
+    async execute(args) {
+      const batch = Array.isArray(args?.facts) ? args.facts : null;
+      const meta = args?.meta && typeof args.meta === 'object' ? args.meta : {};
+      if (batch !== null) {
+        const rows = batch.filter((item) => item && String(item.text ?? '').trim() !== '')
+          .map((item) => ({ ...meta, ...item }));
+        if (rows.length === 0) return { ok: false, code: 'error.input.text', message: 'facts entries need text' };
+        return ops.remember({ facts: rows });
+      }
+      const text = String(args?.text ?? '').trim();
+      if (text === '') return { ok: false, code: 'error.input.text', message: 'text is required' };
+      return ops.remember({
+        text,
+        kind: typeof args?.kind === 'string' ? args.kind : undefined,
+        topic: typeof args?.topic === 'string' && args.topic.trim() !== '' ? args.topic.trim() : undefined,
+        ...meta,
+      });
+    },
+  }), `${NS}: memory_write tool`);
 
   // The catalog no longer rides every turn (see `suppressSkillCatalog`), so the
   // model needs a way to go and look. This is that way, and it is the *primary*
@@ -2650,28 +2788,43 @@ function registerTools(ctx, ops, storeRootRef) {
   // simply a better query writer than the raw prompt is a query.
   ctx.effect(() => ctx.tools.register({
     name: 'skill_recall',
-    description: 'Search this machine\'s skill library (the long-term memory\'s distilled skills plus every skill registered in this session) and get the few that match a task. Call it before starting work that might already have a written procedure here — a debugging recipe, a build gate, a verification method — and before concluding that no such procedure exists. It searches the WHOLE library, including skills not visible in the current turn. Returns names, one-line descriptions and which source each came from; load the full instructions afterwards with the `skill` tool when the name is available in the session, or with `working_memory` action "skill" when it is a store-only entry.',
+    description: 'Search the whole skill library (long-term memory skills plus session skills) for procedures matching a task; call before work that may already have a written recipe (debugging, build gate, verification). Searches even skills not visible this turn. Returns names, one-line descriptions and source. Load full text with the `skill` tool, or `working_memory` action "skill" for store-only entries.',
     parameters: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'What the task is about, written as its own technical terms rather than as a sentence. Exact tool names, file kinds, platform and symptom words work best — e.g. "tauri android 构建 NDK linker 失败" rather than "我打包一直失败帮我看看".' },
-        limit: { type: 'number', description: 'Max skills to return (default from settings, capped at 50).' },
+        query: { type: 'string', description: 'Task technical terms, not a sentence (tool names, file kinds, platform, symptoms).' },
+        limit: { type: 'number', description: 'Max results (default from settings, cap 50).' },
       },
       required: ['query'],
       additionalProperties: false,
     },
-    output: { schema: { type: 'object' }, render: textRender },
+    output: { schema: { type: 'object' }, render: skillRecallRender },
     async execute(args) {
       const query = String(args?.query ?? '').trim();
       if (query === '') {
         return { ok: false, code: 'error.input.query', message: 'query is required' };
       }
+      const startedAt = Date.now();
       const settings = await readSettings(storeRootRef.value);
       const candidates = await collectSkillCandidates(ctx, storeRootRef);
       const limits = recallLimits(settings, args?.limit);
       const rows = rankSkillCandidates(candidates, query, limits);
+      const lines = renderSkillRecall(rows);
+      const queryId = newQueryId();
+      if (settings.recallTelemetry !== false) {
+        await recordRecall(storeRootRef.value, {
+          id: queryId,
+          tool: 'skill_recall',
+          query,
+          returned: rows.length,
+          chars: lines.join('\n').length,
+          empty: rows.length === 0,
+          latencyMs: Date.now() - startedAt,
+        }).catch(() => {});
+      }
       return {
         ok: true,
+        queryId,
         query,
         searched: candidates.length,
         // An empty `hits` is a real answer, not a failure: nothing in the library
@@ -2680,44 +2833,45 @@ function registerTools(ctx, ops, storeRootRef) {
         found: rows.length,
         floor: limits.floor,
         hits: rows,
-        lines: renderSkillRecall(rows),
+        lines,
       };
     },
   }), `${NS}: skill_recall tool`);
 
   ctx.effect(() => ctx.tools.register({
     name: 'working_memory',
-    description: 'Manage this machine\'s long-term working memory: the store grown by distilling past DSH conversations. status = overview + settings; sessions = archived list; digest = distil sessions into memories plus reusable skills and keep their full transcripts; memories/skills/topics/facts = read the store; remember = add a fact through the merge pipeline; compact = one-click tidy (re-cluster topics, merge duplicates, retire stale facts); cleanup = reclaim log disk space (refused unless the full transcript is archived); rules = the rule centre; archive-idle/archive = keep full transcripts of chosen sessions; retention = the graded ladder (cold 3d / archive 7d / digest 3d after archiving / pack 7d after archiving) that turns a huge active list into a small one, and unpacks sessions named in sessionIds; live/live-digest = incremental capture of running sessions. Reading memory is memory_recall\'s job — this tool writes and maintains it.',
+    description: 'Maintain this machine\'s long-term memory store: status/sessions/digest/cleanup; memories/skills/skill/topics/facts; remember; rules; feedback; compact/organize; archive-idle/archive; retention; live/live-digest. Use memory_recall to read memory and memory_write to store one conclusion.',
     parameters: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['status', 'sessions', 'digest', 'cleanup', 'memories', 'skills', 'skill', 'topics', 'facts', 'remember', 'rules', 'compact', 'organize', 'archive-idle', 'archive', 'retention', 'live', 'live-digest'],
-          description: 'status = overview + settings; sessions = archived list; digest = distill sessions into memories and archive their full transcripts; cleanup = reclaim log bytes (refused unless the full transcript is archived); memories/skills = read the store. Memory layer (coarse→fine): topics/facts = consolidated memory; remember = add one fact through the merge pipeline; compact = one-click tidy (re-cluster topics, merge duplicates, retire stale facts); archive-idle = archive full transcripts of sessions not opened for N days; archive = archive specific sessions. Incremental: live = progress of running sessions (read-only cursors); live-digest = digest only the events a running session accumulated since its last pass. Governance: rules = the rule centre (list/add/approve/withdraw/conflicts/resolve/context), where a `rule` object carries the detail. Searching the store is memory_recall, not this.',
+          enum: ['status', 'sessions', 'digest', 'cleanup', 'memories', 'skills', 'skill', 'topics', 'facts', 'remember', 'rules', 'feedback', 'compact', 'organize', 'archive-idle', 'archive', 'retention', 'live', 'live-digest'],
+          description: 'status=overview; sessions=archived list; digest=distil sessions (memories+skills+transcripts); cleanup=reclaim logs (needs archived transcript); memories/skills/skill/topics/facts=read; remember=add fact; rules=rule centre (list/add/approve/withdraw/conflicts/resolve/context); feedback=mark a recall queryId useful or not; compact/organize=tidy; archive(-idle)=archive transcripts; retention=ladder or unpack named sessionIds; live(-digest)=running sessions.',
         },
-        sessionIds: { type: 'array', items: { type: 'string' }, description: 'Target session ids. Omit for digest=next-pending and cleanup=digested-only. live-digest: which running sessions to take.' },
-        limit: { type: 'number', description: 'Max sessions to process in this call (digest, live-digest).' },
-        mode: { type: 'string', enum: ['logs', 'dir', 'trash'], description: 'cleanup mode: logs deletes .zstd payloads only; dir removes the session directory; trash moves it to the store\'s trash.' },
-        force: { type: 'boolean', description: 'digest: include already-cleaned sessions. cleanup: allow cleaning sessions with no stored memory (destructive).' },
-        detail: { type: 'boolean', description: 'status: also return every digested session id and the full failure rows with attempt logs. Default false — the compact answer is counts plus failures grouped by code, which is what "is anything wrong" needs.' },
-        apply: { type: 'boolean', description: 'selfcheck/retention: actually do it. Default false reports the plan (selfcheck) or the ladder (retention) without touching anything.' },
-        mergeSkills: { type: 'boolean', description: 'compact/organize: fold near-duplicate skills together. On by default in the background pass; pass false to leave the catalogue alone.' },
-        curate: { type: 'boolean', description: 'compact: retire skills that only describe the delegation protocol itself, then fold near-duplicates. Skills that were ever loaded are never retired; removals are archived to skill-trash/.' },
-        purgeTrash: { type: 'boolean', description: 'selfcheck: also delete everything in the store\'s trash directory.' },
-        query: { type: 'string', description: 'memories: optional filter over the memory list.' },
-        skill: { type: 'string', description: 'skill action: exact skill name returned by skill_recall, to read its full SKILL.md text. Required for store-only entries, which the `skill` tool cannot load.' },
-        text: { type: 'string', description: 'remember: the fact text. Passed through the same merge pipeline as digested facts, so a restatement updates the existing fact instead of duplicating it.' },
-        kind: { type: 'string', enum: ['decision', 'fact', 'preference', 'pitfall', 'procedure', 'open'], description: 'remember: fact kind (decides decay and ranking).' },
-        authority: { type: 'string', description: 'remember: override the authority grade (current_instruction/task_constraint/project_rule/domain_rule/personal_preference/model_suggestion/imported_unconfirmed).' },
-        confirmation: { type: 'string', description: 'remember: confirmation state (stated/suggested/ambiguous).' },
-        topic: { type: 'string', description: 'remember: optional topic label to file the fact under.' },
-        facts: { type: 'array', items: { type: 'object' }, description: 'remember: batch form, each {text, kind?, topic?}.' },
+        sessionIds: { type: 'array', items: { type: 'string' }, description: 'Target ids. Omit for digest=next-pending, cleanup=digested-only; live-digest=running.' },
+        limit: { type: 'number', description: 'Max items (digest/live-digest/archive-idle) or retention max.' },
+        mode: { type: 'string', enum: ['logs', 'dir', 'trash'], description: 'cleanup: logs=remove .zstd; dir=remove session dir; trash=move to trash.' },
+        force: { type: 'boolean', description: 'digest: include cleaned sessions. cleanup: allow without stored memory (destructive).' },
+        detail: { type: 'boolean', description: 'status: include all session ids and failure logs (default false: counts).' },
+        apply: { type: 'boolean', description: 'retention: apply (default preview).' },
+        mergeSkills: { type: 'boolean', description: 'compact/organize: fold duplicate skills (background default on).' },
+        curate: { type: 'boolean', description: 'compact: retire delegation-meta skills (loaded ones never retired).' },
+        purgeTrash: { type: 'boolean', description: 'selfcheck: delete trash.' },
+        query: { type: 'string', description: 'memories: filter.' },
+        skill: { type: 'string', description: 'skill: exact name from skill_recall.' },
+        text: { type: 'string', description: 'remember: fact text.' },
+        kind: { type: 'string', enum: ['decision', 'fact', 'preference', 'pitfall', 'procedure', 'open'], description: 'remember: kind.' },
+        authority: { type: 'string', description: 'remember: authority grade override.' },
+        confirmation: { type: 'string', description: 'remember: stated|suggested|ambiguous.' },
+        topic: { type: 'string', description: 'remember: topic label.' },
+        facts: { type: 'array', items: { type: 'object' }, description: 'remember: batch, each {text, kind?, topic?}.' },
         rule: {
           type: 'object',
-          description: 'rules: the payload. { action: list|add|approve|withdraw|conflicts|resolve|context, text?, type?, strength?, scope?, reason?, condition?, id?, key?, resolution?, maxChars? }. text is the rule body (not the operation); condition is a restricted tree over ontology fields, e.g. {op:"eq",path:"kind",value:"decision"}. resolution is prefer_a|prefer_b|keep_both|disable_both. Adjudicating never deletes a rule.',
+          description: 'rules payload: {action: list|add|approve|withdraw|conflicts|resolve|context, text?, type?, strength?, scope?, reason?, condition?, id?, key?, resolution?, maxChars?}. text=rule body (not op); condition={op,path,value} tree; resolution=prefer_a|prefer_b|keep_both|disable_both; adjudication never deletes.',
         },
-        days: { type: 'number', description: 'archive-idle: archive sessions not opened for this many days (default 30).' },
+        feedback: { type: 'object', description: 'feedback: {queryId, useful, note}' },
+        days: { type: 'number', description: 'archive-idle: not opened for N days (default 30).' },
       },
       required: ['action'],
       additionalProperties: false,
@@ -2755,6 +2909,8 @@ function registerTools(ctx, ops, storeRootRef) {
             text: args?.text,
             kind: args?.kind,
             topic: args?.topic,
+            authority: args?.authority,
+            confirmation: args?.confirmation,
             facts: Array.isArray(args?.facts) ? args.facts : undefined,
           });
         case 'rules':
@@ -2770,6 +2926,12 @@ function registerTools(ctx, ops, storeRootRef) {
             reason: args?.rule?.reason,
             condition: args?.rule?.condition,
             maxChars: args?.rule?.maxChars,
+          });
+        case 'feedback':
+          return ops.feedback({
+            queryId: args?.feedback?.queryId,
+            useful: args?.feedback?.useful === true,
+            note: args?.feedback?.note,
           });
         case 'topics':
           return ops.topics();
@@ -3054,19 +3216,19 @@ function startRetention(ctx, ops, storeRootRef) {
 /**
  * The guidance paragraph put into the system prompt.
  *
- * The memory is now pushed automatically, so this section's job is narrow: say
- * that the block comes from history rather than this conversation, and name the
- * two tools so the model knows where to go when the block is not enough. It is
- * deliberately short — it is paid for on every turn of every session.
+ * The memory is pull-only — nothing is injected into a turn — so this section's
+ * whole job is to say the store exists, that it is not injected, and which tool
+ * does what. It is deliberately short: it is paid for on every turn of every
+ * session.
  */
 const MEMORY_SECTION = [
   '## 工作记忆（archived-digest）',
-  '本机接入了一套长期工作记忆。每轮开始时，插件会用当前提问检索历史会话并把相关结论以「工作记忆自动召回」为标题注入到对话末尾。',
-  '- 那段内容是**历史记录**，不是本轮对话，也不是当前代码的事实。与现场冲突时以现场为准。',
-  '- 召回只覆盖历史会话的结论；需要原文片段、更多条数、跨会话细节 → `memory_recall`。',
-  '- 需要写入记忆、整理/压缩记忆库、查看技能库、规则中心或三维视图 → `working_memory`。',
-  '- 技能清单不保证随每轮注入：需要技能时先用 `working_memory` 的 `skills` action 查到确切名字，再用 `skill` 工具按名加载全文（目录注入可由 `suppressSkillCatalog` 开关恢复）。',
-  '- 值得长期记住的结论（取舍理由、踩过的坑、用户偏好）应当写入记忆，而不是留在上下文里等它被压缩掉。',
+  '本机接入了一套长期工作记忆，**不会自动注入**：需要历史结论时自己调用工具。',
+  '- 读：`memory_recall`（主题 / 事实 / 会话摘要 / 原文片段四层；`mode:"transcript"` 读回整段会话）。',
+  '- 写：`memory_write`（与已有事实同义会合并而不是并存；可用 `facts` 一次写多条）。',
+  '- 管理记忆库、技能库、规则中心 → `working_memory`；按任务找技能 → `skill_recall`，再用 `skill` 加载全文。',
+  '- 检索结果是历史记录，不是当前代码的事实；与现场冲突时一律以现场为准。',
+  '- 值得长期记住的取舍理由、踩过的坑、用户偏好，应当当场写入，而不是留在上下文里等它被压缩掉。',
 ].join('\n');
 
 /**
@@ -3091,15 +3253,17 @@ async function loadUserMessageFactory() {
 }
 
 /**
- * Register the push side of the memory.
+ * Register the turn hooks.
  *
  * Two hooks, both of which had to be measured before they were written:
  *
  *  - `agent/pre-step` is where a turn's message list can still be extended.
- *    Injecting on *every* step would pay for a lookup once per tool call and
- *    would stack several recall blocks into one turn, so this fires on step 1
- *    only. Appending (rather than prepending) keeps the block next to the
- *    prompt, which is where the model actually reads.
+ *    Two things are appended there, and neither is a memory lookup: the standing
+ *    block (a rule set behind the prompt must not need a similarity match to
+ *    survive) and the skills the prompt points at. Injecting on *every* step
+ *    would pay for both once per tool call, so this fires on step 1 only.
+ *    Appending (rather than prepending) keeps the block next to the prompt,
+ *    which is where the model actually reads.
  *  - `systemPrompt.section` is the plugin-level way to add a paragraph; the
  *    `system-prompt/assemble` waterfall would mean re-implementing section
  *    ordering for one paragraph.
@@ -3335,52 +3499,15 @@ function registerHooks(ctx, ops, storeRootRef) {
         }
       }
 
-      const wantsRecall = settings.autoRecall === true
-        && shouldRecall(prompt, { minChars: settings.autoRecallMinChars });
-      const found = wantsRecall
-        ? await ops.recall(prompt, {
-          topicLimit: settings.autoRecallTopics,
-          factLimit: settings.autoRecallFacts,
-          memoryLimit: settings.autoRecallMemories,
-          autoRecall: true,
-          // The project this turn belongs to. Resolved here, where the session id
-          // and the payload directory are both available; passed down so the
-          // memory tier can hard-filter to it. `unknown` means neither resolved,
-          // in which case the memory tier injects nothing rather than guessing.
-          scope: resolveProjectScope(sessionId, standingContext.cwd),
-          // Handed to recall() so the section budgets match the block budget.
-          maxChars: settings.autoRecallMaxChars,
-          // Excerpts are the expensive tier and the one most likely to be wrong
-          // out of context; the tool is one call away when a window is needed.
-          excerptLimit: 0,
-          // The deep sweep reads every archive. Fine for an explicit query, never
-          // for one that fired by itself on every turn.
-          deepSweep: false,
-        })
-        : null;
-      // Only a topical hit is worth the recall block. It used to carry an empty
-      // rules heading even when nothing matched, so "non-empty string" was never
-      // evidence of an answer.
-      const topical = (found?.topics?.length ?? 0) + (found?.facts?.length ?? 0)
-        + (found?.memories?.length ?? 0) + (found?.excerpts?.length ?? 0);
-
+      // Memory itself is pull-only: nothing from the ledger is injected into a
+      // turn. Only the standing rules and the skills the prompt points at are.
       const parts = [];
       if (typeof standing?.text === 'string' && standing.text !== '') {
         parts.push(reanchoring
           ? standing.text.replace(STANDING_HEADER, STANDING_REANCHOR_HEADER)
           : standing.text);
       }
-      if (topical > 0) {
-        const block = composeRecallBlock(found?.block ?? '', {
-          maxChars: settings.autoRecallMaxChars,
-          // The standing block above already lists the rules, in the shorter
-          // form. A second copy here costs budget and reads as a different set.
-          dropRules: parts.length > 0,
-        });
-        if (block !== '') parts.push(block);
-      }
-      // After the memory block: the recall block answers "what happened before",
-      // this one answers "what is written down for doing it".
+      // Rules first, then what is written down for doing the work.
       if (skillBlock !== '') parts.push(skillBlock);
       if (parts.length === 0) return decision;
       const message = buildRecallMessage(parts.join('\n\n'), { createUserMessage: await loadUserMessageFactory() });

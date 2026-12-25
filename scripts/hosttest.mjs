@@ -10,8 +10,7 @@
 import { apply, planSchedule, DRAIN_MIN_BACKLOG } from '../index.js';
 import { writeSkill, writeMemory, unmirrorSkill, removeSkill } from '../lib/memory-store.js';
 import { archiveTranscript } from '../lib/content-archive.js';
-import { RECALL_KIND, promptTextOf, shouldRecall, composeRecallBlock, buildRecallMessage } from '../lib/auto-recall.js';
-import { readFacts, writeFacts, applyWrite } from '../lib/facts.js';
+import { RECALL_KIND, promptTextOf, buildRecallMessage } from '../lib/auto-recall.js';
 import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -157,6 +156,8 @@ try {
   // Automatic digesting is on out of the box: a memory plugin that only remembers
   // when someone presses a button is not a memory. The switch still turns it off.
   check('/status exposes settings', status.json?.settings?.autoEnabled === true, 'autoEnabled defaults to on');
+  check('skill auto-recall is off by default (skills are pull-only)',
+    status.json?.settings?.skillAutoRecall === false, `skillAutoRecall=${status.json?.settings?.skillAutoRecall}`);
   check('/status reports llm readiness as a boolean', typeof status.json?.llm?.ready === 'boolean', `ready=${status.json?.llm?.ready}`);
 
   // ── /sessions ────────────────────────────────────────────────────────────
@@ -261,10 +262,10 @@ try {
     `${bread.json?.memories?.length} entries for a nonsense query`
   );
 
-  // ── auto-recall ───────────────────────────────────────────────────────────
-  // The memory used to be pull-only, and measurably nobody pulled: 34 calls in
-  // 74,779, 19 of them my own probes. These checks pin the push side — that it
-  // exists, that it appends, and that it stays inside its budget.
+  // ── turn injection ────────────────────────────────────────────────────────
+  // Memory is pull-only now: the pre-step hook may only carry the standing rules
+  // and the skills the prompt points at. The block builder survives for those,
+  // so its shape is still pinned here.
   const preStep = registered.listeners.find((entry) => entry.name === 'agent/pre-step');
   check('apply() registered the pre-step hook', Boolean(preStep), registered.listeners.map((e) => e.name).join(','));
 
@@ -273,137 +274,40 @@ try {
   check('the system prompt gains a memory section', guidanceText.includes('工作记忆'), guidance?.name);
   check('the memory section is cheap enough to pay every turn', guidanceText.length > 0 && guidanceText.length <= 900,
     `${guidanceText.length} chars`);
+  check('the section says the memory is not injected', guidanceText.includes('不会自动注入'), guidanceText.slice(0, 40));
+  check('the section names the read and the write tool',
+    guidanceText.includes('memory_recall') && guidanceText.includes('memory_write'));
 
   const userTurn = (text) => ({
     kind: 'enter',
     messages: [{ id: 'u1', role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } }],
   });
   const nextOf = (decision) => async () => decision;
-  // The hook resolves the project from `payload.cwd` (and falls back to the
-  // session directory). A drive without a cwd now yields a hard-filtered, empty
-  // memory tier — which is the behaviour this change is meant to lock in, so the
-  // fixture must carry one and the seeded memories must belong to it.
-  const TEST_CWD = 'D:\\host-test-project';
-  const drive = (step, decision, cwd = TEST_CWD) =>
+  const drive = (step, decision, cwd = 'D:\\host-test-project') =>
     preStep.listener({ step, signal: { aborted: false }, cwd, sessionId: 'session-host-test' }, nextOf(decision));
 
-  const recalled = await drive(1, userTurn('统一 zstd 帧校验'));
-  const injected = recalled.messages?.[recalled.messages.length - 1];
-  const injectedText = String(injected?.content?.[0]?.text ?? '');
-  check('the turn gains one appended message', recalled.messages?.length === 2, `${recalled.messages?.length} messages`);
-  // Appended, not prepended: the block belongs next to the prompt. Length alone
-  // cannot tell the two apart, so the original turn must still be first.
-  check('the block is appended after the prompt', recalled.messages?.[0]?.id === 'u1' && recalled.messages?.[1]?.source?.kind === RECALL_KIND,
-    `first is ${recalled.messages?.[0]?.id}`);
-  check('the injected message is stamped as ours', injected?.source?.kind === RECALL_KIND, injected?.source?.kind);
-  check('the block says where it came from', injectedText.includes('工作记忆自动召回') && injectedText.includes('历史'),
-    injectedText.slice(0, 40));
-  check('the block carries the memory that matches the prompt', injectedText.includes('统一 zstd 帧校验'),
-    injectedText.includes('zstd') ? 'matched zstd' : 'no zstd at all');
-  check('the block stays inside its character budget',
-    injectedText.length <= 1400, `${injectedText.length} chars of a 1400 budget`);
-  check('automatic recall never pays for the excerpt tier',
-    !injectedText.includes('Original transcript excerpts'), injectedText.includes('excerpts') ? 'excerpts present' : 'none');
-
-  // The hook must ask the fact tier for the calibrated relevance floor. A small
-  // synthetic corpus cannot prove that by planting a "weak" row: with only a
-  // dozen facts the rarity table is flat, so the row is rejected by the retrieval
-  // gate before relevance is ever consulted and the check passes either way
-  // (measured — removing `minRelevance` kept it green). What IS observable here
-  // is that the on-topic row still gets through with the floor in place, so a
-  // caller that asks for a floor it cannot satisfy would show up as an empty
-  // block. The live-ledger proof lives in memorytest's
-  // "the floor strips weak rows from a real ledger".
-  {
-    const factsLedger = await readFacts(storeRoot);
-    applyWrite(factsLedger, {
-      kind: 'fact',
-      text: '统一 zstd 帧校验先按 magic 切帧再解压，否则只解第一帧。',
-      source: 'strong',
-    });
-    await writeFacts(storeRoot, factsLedger);
-    const onTopic = await drive(1, userTurn('统一 zstd 帧校验的错误如何定位'));
-    const onTopicText = String(onTopic.messages?.[onTopic.messages.length - 1]?.content?.[0]?.text ?? '');
-    check('the recall still answers when the floor is in force',
-      onTopicText.includes('统一 zstd 帧校验'),
-      onTopicText.includes('zstd') ? 'matched zstd' : 'the floor emptied the block');
-  }
-
-  // The project filter, end to end: a memory that would match the prompt exactly
-  // but belongs to another project must not reach the injected block. This is the
-  // behaviour the user asked for (2026-12-08): automatic recall stays within the
-  // project it was called from.
-  {
-    const foreign = await writeMemory(storeRoot, {
-      ...seedBase,
-      cwd: 'E:\\UnityHub\\First',
-      sessionId: 'session-host-foreign',
-      title: '统一 zstd 帧校验的 Unity 侧记录',
-      summary: '在 Unity 项目里做的 zstd 帧校验记录，与当前项目无关。',
-      tags: ['zstd'],
-    });
-    const scopedTurn = await drive(1, userTurn('统一 zstd 帧校验'));
-    const scopedText = String(scopedTurn.messages?.[scopedTurn.messages.length - 1]?.content?.[0]?.text ?? '');
-    check('a cross-project memory is not injected automatically',
-      !scopedText.includes('Unity 侧记录'),
-      scopedText.includes('Unity') ? 'the foreign row leaked into the block' : 'kept out');
-    check('the local memory still reaches the block',
-      scopedText.includes('统一 zstd 帧校验'),
-      scopedText.includes('zstd') ? 'matched zstd' : 'the local row was dropped too');
-    check('the foreign memory is reachable explicitly',
-      Boolean(foreign?.entry), 'an explicit read must still find it');
-  }
+  // The seeded memory still matches the prompt, and it must not be injected any
+  // more. That is the behaviour this change removes, so it is pinned negatively.
+  const recalledTurn = await drive(1, userTurn('统一 zstd 帧校验'));
+  check('a matching memory is no longer injected', recalledTurn.messages?.length === 1,
+    `${recalledTurn.messages?.length} messages`);
 
   const idle = await drive(1, userTurn('继续'));
   check('a prompt with no topic is left alone', idle.messages?.length === 1, `${idle.messages?.length} messages`);
   const later = await drive(2, userTurn('统一 zstd 帧校验'));
-  check('only the first step of a turn recalls', later.messages?.length === 1, `${later.messages?.length} messages`);
+  check('only the first step of a turn is considered', later.messages?.length === 1, `${later.messages?.length} messages`);
   const skipped = await preStep.listener({ step: 1, signal: { aborted: true } }, nextOf(userTurn('统一 zstd 帧校验')));
   check('an aborted turn is left alone', skipped.messages?.length === 1, `${skipped.messages?.length} messages`);
-  // The halted decision carries messages on purpose: with an empty one the
-  // prompt guard alone would stop the hook, and the check would pass whether or
-  // not the halt guard exists.
   const halted = await preStep.listener({ step: 1, signal: {} }, nextOf({ kind: 'halt', messages: userTurn('统一 zstd 帧校验').messages }));
   check('a halted decision passes through untouched', halted?.kind === 'halt' && halted.messages?.length === 1, halted?.kind);
-  // Isolate the length gate: "继续" is now also caught by the no-topic list, so
-  // using it here would keep this check green even with minChars gone.
-  // Isolate the length gate: the structural gate below would reject a bare
-  // continuation anyway, so this uses a short subject word that would otherwise
-  // pass, with a minChars above its length.
-  check('a two-character prompt is not a query', shouldRecall('zstd', { minChars: 10 }) === false, 'minChars gate');
 
   // Our own block must never become the next query, or a turn with no fresh
-  // question would recall its own recall.
+  // question would inject on account of its own injection.
   const echo = promptTextOf([
     { role: 'user', content: [{ type: 'text', text: '真实问题：zstd 帧校验' }], source: { kind: 'user' } },
-    { role: 'user', content: [{ type: 'text', text: '## 工作记忆自动召回' }], source: { kind: RECALL_KIND } },
+    { role: 'user', content: [{ type: 'text', text: '## 常驻规范（archived-digest）' }], source: { kind: RECALL_KIND } },
   ]);
   check('the injected block is not reused as a query', echo === '真实问题：zstd 帧校验', echo);
-  check('a slash command is not a query', shouldRecall('/compact', { minChars: 1 }) === false, 'slash command');
-  check('punctuation alone is not a query', shouldRecall('？？？', { minChars: 1 }) === false, 'punctuation');
-  // A continuation has no topic of its own: the older gate let "继续（上一轮…请接着…）"
-  // through and it ranked unrelated open tasks highest (measured 2026-12-05,
-  // score 1.27 / 1.26). Rejecting it is the cheapest way to stop the misleading block.
-  check('a continuation prompt is not a query', shouldRecall('继续（上一轮的回复在输出上限处被截断，任务没有做完。请接着被截断的地方继续完成。）', { minChars: 1 }) === false, 'continuation');
-  check('a bare continuation is still not a query', shouldRecall('继续', { minChars: 1 }) === false, 'continuation');
-  // A meta-discussion is still a real topic when the work itself is about that
-  // plugin — the structural gate keeps it. The old keyword blacklist rejected it
-  // on sight. Verified on the live ledger: all five rows it recalls are relevant.
-  check('a meta-discussion with a real subject is a query', shouldRecall('关于工作记忆这个插件的自动召回的规范要求', { minChars: 1 }) === true, 'meta with subject');
-  // And the reason for going structural: a continuation word in front of a real
-  // task must NOT be rejected. The old blacklist killed both of these.
-  check('a continuation word with a real task is a query', shouldRecall('请继续做unity的碰撞检测', { minChars: 1 }) === true, '继续 + task');
-  check('接着 with a real task is a query', shouldRecall('接着处理 zstd 多帧解压', { minChars: 1 }) === true, '接着 + task');
-  check('a real question about the work still recalls', shouldRecall('统一 zstd 帧校验的错误如何定位', { minChars: 1 }) === true, 'real question');
-
-  // Truncation must be visible and must cut on a line boundary, not mid-sentence.
-  const long = Array.from({ length: 200 }, (_, i) => `- 历史${i}：一条足够长的历史结论，用来撑爆这一轮的预算。`).join('\n');
-  const tight = composeRecallBlock(long, { maxChars: 600 });
-  check('an oversized block is truncated', tight.length <= 600 && tight.includes('已截断'), `${tight.length} chars`);
-  const keptLines = tight.split('\n').filter((line) => line.startsWith('- 历史'));
-  check('truncation lands on a line boundary',
-    tight.includes('已截断') && keptLines.length > 0 && keptLines.every((line) => line.endsWith('预算。')),
-    `${keptLines.length} kept, last: ${(keptLines[keptLines.length - 1] ?? '').slice(-12)}`);
 
   const plain = buildRecallMessage('hi', { id: 'fixed' });
   check('the fallback message keeps the host shape', plain.role === 'user' && plain.id === 'fixed' && plain.source?.kind === RECALL_KIND,
@@ -411,30 +315,31 @@ try {
   const built = buildRecallMessage('hi', { createUserMessage: (spec) => ({ viaHost: true, ...spec }) });
   check('the host constructor is used when present', built.viaHost === true && built.source?.kind === RECALL_KIND, String(built.viaHost));
 
-  // The decision is shared with every other listener on the waterfall. Growing
-  // its array in place would leak this turn's recall into whatever runs next,
-  // and the fresh-literal comparison below cannot see that — so hold one
-  // decision object across the call and measure the same array twice.
-  const shared = userTurn('统一 zstd 帧校验');
-  const before = shared.messages.length;
-  const grown = await drive(1, shared);
-  check('the hook does not mutate the decision it was handed',
-    shared.messages.length === before && grown.messages.length === before + 1,
-    `${before} -> ${shared.messages.length}, returned ${grown.messages.length}`);
-
   // A transcript-only match proves the fixture is real: the tool's own lookup
-  // finds it in the archive. The automatic one must not, because the sweep reads
-  // every archive and that is a price a per-turn lookup may not pay.
+  // finds it in the archive. Nothing automatic may sweep it, because the sweep
+  // reads every archive and a tool call is where that price belongs.
   await archiveTranscript(storeRoot, {
     sessionId: 'session-host-deep',
     extracted: { transcript: '我们把 eelgrass 锚点改成二次曲线，解决了大风浪下的漂移。' },
     digestedAt: at(0),
   });
-  const deepTurn = await drive(1, userTurn('eelgrass 锚点 漂移'));
-  check('a transcript-only match is not swept automatically', deepTurn.messages?.length === 1, `${deepTurn.messages?.length} messages`);
   const deepTool = await registered.tools.find((tool) => tool.name === 'memory_recall')?.execute({ query: 'eelgrass 锚点 漂移' });
   check('the same query does reach the archive when asked explicitly',
     (deepTool?.excerpts ?? []).length > 0, `${(deepTool?.excerpts ?? []).length} excerpts`);
+
+  // ── memory_write ──────────────────────────────────────────────────────────
+  const writeTool = registered.tools.find((tool) => tool.name === 'memory_write');
+  check('apply() registered memory_write', Boolean(writeTool), registered.tools.map((tool) => tool.name).join(','));
+  const written = await writeTool.execute({ text: '稳定性优先：先冻结需求再改界面。', kind: 'decision', topic: '流程' });
+  check('memory_write stores a conclusion through the merge pipeline',
+    written?.ok === true && written.applied?.[0]?.op === 'ADD', JSON.stringify(written?.counts ?? null));
+  const batch = await writeTool.execute({ facts: [{ text: '临时结论 A' }, { text: '临时结论 B' }] });
+  check('memory_write accepts a batch', batch?.ok === true && batch.applied?.length === 2, String(batch?.applied?.length));
+  const emptyWrite = await writeTool.execute({});
+  check('memory_write refuses an empty write', emptyWrite?.ok === false && emptyWrite.code === 'error.input.text', emptyWrite?.code);
+  const readBack = await registered.tools.find((tool) => tool.name === 'memory_recall').execute({ query: '稳定性优先 冻结需求' });
+  check('a written conclusion is reachable through memory_recall',
+    (readBack?.facts ?? []).some((fact) => String(fact.text ?? '').includes('稳定性优先')), `${(readBack?.facts ?? []).length} facts`);
 
   // A withdrawn skill must stop counting as a per-turn cost but keep being listed:
   // the panel's whole point is showing what exists next to what is billed.
@@ -586,6 +491,19 @@ try {
     typeof readFull?.results?.[0]?.transcript === 'string'
       && readFull.results[0].transcript.includes('eelgrass'),
     `${String(readFull?.results?.[0]?.transcript ?? '').length} chars`);
+  const readHitRender = recallTool?.output?.render({ query: 'eelgrass 锚点 漂移' }, readHit);
+  const readHitText = String(readHitRender?.[0]?.text ?? '');
+  check('recall render sends the compact block without the duplicate tiers',
+    readHitText.includes(String(readHit?.block ?? '').trim())
+      && readHitText.length < JSON.stringify(readHit ?? {}).length
+      && !readHitText.includes('"topics"') && !readHitText.includes('"facts"'),
+    `${readHitText.length} rendered vs ${JSON.stringify(readHit ?? {}).length} structured chars`);
+  const recallFullRender = recallTool?.output?.render({}, readFull);
+  check('transcript render carries the matched windows without the JSON wrapper',
+    String(recallFullRender?.[0]?.text ?? '').includes('eelgrass')
+      && String(recallFullRender?.[0]?.text ?? '').includes('## session-host-deep')
+      && !String(recallFullRender?.[0]?.text ?? '').includes('"results"'),
+    `${String(recallFullRender?.[0]?.text ?? '').length} chars`);
   const manageTool = registered.tools.find((entry) => entry.name === 'working_memory');
   const manageActions = manageTool?.parameters?.properties?.action?.enum ?? [];
   check('the management tool no longer hides the read actions', !manageActions.includes('recall') && !manageActions.includes('content'),
@@ -697,6 +615,26 @@ try {
   const signatureChars = JSON.stringify(tool.parameters ?? {}).length;
   check('the tool signature stays small', workingProps.length <= 22 && signatureChars <= 5100,
     `${workingProps.length} properties, ${signatureChars} chars`);
+  const toolSignatureChars = ['memory_recall', 'memory_write', 'skill_recall', 'working_memory']
+    .reduce((total, name) => total + JSON.stringify(registered.tools.find((entry) => entry.name === name)?.parameters ?? {}).length, 0);
+  check('all four tool signatures fit one turn budget', toolSignatureChars <= 5200,
+    `${toolSignatureChars} chars across 4 tools`);
+  const skillTool = registered.tools.find((entry) => entry.name === 'skill_recall');
+  const skillRendered = skillTool?.output?.render({ query: 'zstd' }, {
+    ok: true, found: 1, searched: 4, lines: ['- zstd-frame-walker: walk zstd frames'], hits: [{ slug: 'zstd-frame-walker', description: 'walk zstd frames' }],
+  });
+  check('skill render sends lines without repeating hits',
+    String(skillRendered?.[0]?.text ?? '').includes('zstd-frame-walker')
+      && !String(skillRendered?.[0]?.text ?? '').includes('"hits"')
+      && !String(skillRendered?.[0]?.text ?? '').includes('{'),
+    String(skillRendered?.[0]?.text ?? '').slice(0, 80));
+  const writeRendered = registered.tools.find((entry) => entry.name === 'memory_write')?.output?.render({}, {
+    ok: true, applied: [{ op: 'ADD', id: 'f1', text: 'keep it short' }], counts: { ADD: 1 }, liveBefore: 2, liveAfter: 3,
+  });
+  check('write render reports the applied change once',
+    String(writeRendered?.[0]?.text ?? '').includes('ADD×1') && String(writeRendered?.[0]?.text ?? '').includes('f1: keep it short')
+      && !String(writeRendered?.[0]?.text ?? '').includes('"applied"'),
+    String(writeRendered?.[0]?.text ?? '').slice(0, 80));
   check('the tool lists the same rules the route added',
     toolRules?.ok === true && (toolRules?.rules ?? []).some((rule) => rule.id === addedId),
     `${toolRules?.rules?.length} rules via tool`);

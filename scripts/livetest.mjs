@@ -174,7 +174,7 @@ check('live rows carry no cleanup marker to act on',
 // The claim "no hooks needed" rests on the on-disk log being complete. Prove the
 // decoder reads a live session's file and extracts real content from it.
 const { readSessionSource } = await load('lib/digester.js');
-const read = readSessionSource(path.join(sessionsDir, SETTLED));
+const read = await readSessionSource(path.join(sessionsDir, SETTLED));
 check('a live session log decodes into a usable digest source',
   read.ok === true && read.source.chars > 10,
   read.ok ? `${read.events} events, ${read.source.chars} chars` : `${read.code}: ${read.message}`);

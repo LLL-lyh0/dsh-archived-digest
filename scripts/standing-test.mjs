@@ -21,6 +21,7 @@ import {
   composeStanding,
   normalizeConstraint,
   normalizeConstraints,
+  readStanding,
   STANDING_HEADER,
   STANDING_MAX_CHARS,
   STANDING_REANCHOR_HEADER,
@@ -130,6 +131,15 @@ try {
   await check('an empty rule center produces no block at all', () => {
     const empty = composeStanding(ledger);
     return { ok: empty.text === '' && empty.shown === 0 };
+  });
+  await check('a cached standing block is recomposed for each turn context', async () => {
+    const here = await readStanding(storeRoot, { context: testOrigin });
+    const elsewhere = await readStanding(storeRoot, { context: { sessionId: 'other', cwd: 'D:/code/other' } });
+    const back = await readStanding(storeRoot, { context: testOrigin });
+    return {
+      ok: here.shown === seeded.added && elsewhere.shown === 0 && back.shown === here.shown,
+      detail: `${here.shown}/${elsewhere.shown}/${back.shown} shown`,
+    };
   });
 
   // ── 2. what is heard ─────────────────────────────────────────────────────
@@ -262,7 +272,7 @@ try {
     return { ok: rean.includes(STANDING_REANCHOR_HEADER), detail: rean.slice(0, 24) };
   });
 
-  // ── 5. it can be turned off, and it does not swallow recall ──────────────
+  // ── 5. it can be turned off, and recall no longer rides along ────────────
   await writeMemory(storeRoot, {
     sessionId: 'session-recall-1',
     title: 'zstd 帧校验',
@@ -277,15 +287,15 @@ try {
   });
   const both = await turn('zstd 帧校验');
   const bothText = injectedText(both);
-  await check('the standing block comes before the recalled history', () => ({
-    ok: bothText.includes('常驻规范') && bothText.indexOf('常驻规范') < bothText.indexOf('自动召回'),
+  await check('a topical match no longer drags recalled history in', () => ({
+    // Recall is pull-only now. A memory whose title matches the prompt must not
+    // produce a second injected message.
+    ok: bothText.includes(STANDING_HEADER) && !bothText.includes('自动召回'),
     detail: `${bothText.length} chars`,
   }));
-  await check('the rules are not paid for twice when recall also matches', () => ({
-    // `recall()` embeds its own `## 规则约束` section. With the standing block
-    // above it, the model read the same rules twice in two formats.
-    ok: bothText.includes('【必须】') && !bothText.includes('## 规则约束'),
-    detail: `${bothText.length} chars, 规则约束=${bothText.includes('## 规则约束')}`,
+  await check('the standing block still arrives without a topical match', () => ({
+    ok: plainText.includes(STANDING_HEADER),
+    detail: `${plainText.length} chars`,
   }));
 
   await writeFile(join(storeRoot, 'settings.json'), JSON.stringify({
